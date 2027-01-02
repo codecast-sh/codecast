@@ -1,4 +1,4 @@
-// A Kaneo or Jira project's webhook (docs/architecture/issue-sync.md S13, S14).
+// A Kaneo or Jira project's webhook (docs/architecture/issue-sync.md S13, S15).
 // The tracker can't be told where to send events, so the person adds one there with the URL
 // and secret shown here. The secret is shown once: after the reveal is closed
 // the row says only "set" or "not set", and Rotate is the way to see a new one.

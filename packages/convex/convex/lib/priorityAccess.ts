@@ -13,7 +13,7 @@ import { sessionVisibility, type SessionVisibility } from "./prioritySessionVisi
 import { teamOwnershipJudge } from "../sessionOwners";
 import type { PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { refsOf } from "./priorityRefs";
-import { prioritySessionsOn } from "./prioritySessionGate";
+import { orchestratorLeftAsleep } from "./prioritySessionGate";
 import type { Doc, Id } from "../_generated/dataModel";
 import { canReadCall } from "./callReadAccess";
 
@@ -111,8 +111,8 @@ export type Reader = {
    * 0: neither a pass nor its session has written it, so its title and summary hold nothing
    * from the owner's sessions), or, in a team, sees at least one of the
    * owner's own newest TEAMMATE_SESSIONS sessions on it listed to that team
-   * (a teammate's session on it never counts), or, for an owner in the
-   * priority-sessions rollout, one of its first TEAMMATE_REFS links is a task
+   * (a teammate's session on it never counts), or, for one with an
+   * orchestrator, one of its first TEAMMATE_REFS links is a task
    * or plan in its team's workspace that they may read. Judged once a call per priority, looking further back within the call's ACCESS_WIDEN_BUDGET.
    * `narrow` reads TEAMMATE_SESSIONS + 1 sessions first instead of
    * ACCESS_SESSIONS_READ, for a rank judging a whole group (lib/priorityGroup
@@ -138,7 +138,8 @@ export type Reader = {
   refsCut: (p: Priority) => boolean;
 };
 
-export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number } = {}): Promise<Reader> {
+/** `leftOut`: a session an agent is not told of (sessionLeftOut, lib/searchSelf), which `listed` then answers no for: its title, its chip and its count are the three things that name it. */
+export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number; leftOut?: (c: Doc<"conversations">) => boolean } = {}): Promise<Reader> {
   const held = await heldKeysFor(ctx, viewer);
   const vis = sessionVisibility(ctx);
   const reads = new Map<string, { n: number; rows: Promise<Doc<"conversations">[]> }>();
@@ -214,9 +215,9 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       if (owners.length >= TEAMMATE_SESSIONS || window.length < n) break;
     }
     for (const c of owners.slice(0, TEAMMATE_SESSIONS)) if (await vis.listedTo(c, ws.teamId)) return true;
-    // A priority its session runs (an owner in the rollout) is listed by its work too: its transcripts stay private, so
+    // A priority with an orchestrator, a closed one included and one left asleep not, is listed by its work too: its transcripts stay private, so
     // a task or plan it links in its team's workspace, which the viewer may read, is the evidence.
-    if (!(await prioritySessionsOn(ctx, p))) return false;
+    if (!p.session_id || (await orchestratorLeftAsleep(ctx, p))) return false;
     for (const ref of refsOf(p).slice(0, TEAMMATE_REFS)) if (await refShown(ref, p.workspace)) return true;
     return false;
   };
@@ -271,5 +272,6 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
     if (refused > refusedBefore) cutIds.add(String(p._id));
     return Promise.all(verdicts).then((ok) => refs.filter((_, i) => ok[i]));
   };
-  return { viewer, held, vis, sessionsOf, listed, owns, canRead, prefetch, linkRow, refsFor, refsCut: (p) => cutIds.has(String(p._id)) };
+  const hidden = opts.leftOut;
+  return { viewer, held, vis, sessionsOf, listed: hidden ? async (c) => !hidden(c) && (await listed(c)) : listed, owns, canRead, prefetch, linkRow, refsFor, refsCut: (p) => cutIds.has(String(p._id)) };
 }

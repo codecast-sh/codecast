@@ -1,13 +1,13 @@
 // Jira through the sync engine: a reconcile pulls the project, a push writes what changed and nothing
 // else, our own write coming back changes nothing, a stale read never undoes a newer local edit, a
 // workflow with no way to a status says why, a deleted issue and a token that stopped working are told
-// without a secret in them (issue-sync.md S14).
+// without a secret in them (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
+import { connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { normalizeJiraComment, normalizeJiraIssue } from "./lib/issueProviders/jiraMapping";
 import { BASE, CONN, EMAIL, SECRETS, sid, TOKEN, adf, alive, fakeJira, issue, transition, type JiraCall } from "./lib/issueProviders/jira.testkit";
@@ -37,8 +37,8 @@ async function world() {
     const project = await ctx.db.insert("projects", { user_id: user, team_id: team, workspace: `team:${team}`, short_id: "pj-1", title: "Engineering", status: "active" } as any);
     await ctx.db.insert("app_installations", {
       provider: "jira", team_id: team, connected_by: user,
-      access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-      endpoint_enc: await encryptConnectionSecret(serializeEndpoint(CONN.endpoint!), KEY),
+      access_token_enc: await connectionEnc(TOKEN, KEY),
+      endpoint_enc: await connectionEnc(serializeEndpoint(CONN.endpoint!), KEY),
       endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
     } as any);
     const source = await ctx.db.insert("issue_sync_sources", {
@@ -228,7 +228,7 @@ describe("push", () => {
     await w.edit({ title: "Edit" });
     await w.t.run(async (ctx) => {
       const install = (await ctx.db.query("app_installations").collect())[0];
-      await ctx.db.patch(install._id, { endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ base_url: "https://127.0.0.1", headers: {} }), KEY) } as any);
+      await ctx.db.patch(install._id, { endpoint_enc: await connectionEnc(serializeEndpoint({ base_url: "https://127.0.0.1", headers: {} }), KEY) } as any);
     });
     const fake = play();
     const log = quiet();

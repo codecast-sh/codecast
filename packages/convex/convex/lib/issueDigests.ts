@@ -1,4 +1,4 @@
-// What Jira said and what we said to it, as digests, kept apart from the task (issue-sync.md S14, "The digests"). A plain hash of a short title can be guessed, so these never ride
+// What Jira said and what we said to it, as digests, kept apart from the task (issue-sync.md S15, "The digests"). A plain hash of a short title can be guessed, so these never ride
 // on the task record, which every client query, the sync log and the CLI send: they are one row a task in `issue_sync_digests`, read and written only by the sync engine.
 import type { Id } from "../_generated/dataModel";
 

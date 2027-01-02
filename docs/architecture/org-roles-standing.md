@@ -119,7 +119,9 @@ through `orgRoles.markBriefRead`).
   hands under a paused role. Resume flushes held rows as one wake.
 - Restart: `orgRoles.restart` kills and resumes the standing conversation in
   place (`enqueueKillAndResume`); the first frame after a restart carries the
-  brief in full and the charter text. `fresh: true` (`cast role restart <h>
+  brief in full and the charter text. It does not send the role's opening
+  again: `cast role rebrief <h...>` does, into the session as it stands, so a
+  change to the standing instructions reaches a running role. `fresh: true` (`cast role restart <h>
   --fresh`) starts a new standing session instead. It refuses a paused role
   (resume it first), a seat whose runner has left the team (`cast role
   move` it first), and a seat holding queued messages on the fenced delivery

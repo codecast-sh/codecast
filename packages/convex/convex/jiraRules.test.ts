@@ -1,4 +1,4 @@
-// The small rules of a security level and of the pushes around it (issue-sync.md S5, S14), each held by a case of its own: which comment is marked, when a level that is
+// The small rules of a security level and of the pushes around it (issue-sync.md S5, S15), each held by a case of its own: which comment is marked, when a level that is
 // old news is asked for again, which texts a read counts as Jira's, what the history says of what waited, and what a deletion keeps.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { api, internal } from "./_generated/api";

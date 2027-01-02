@@ -29,6 +29,18 @@ export function locateWorktree(cwd: string): { repoRoot: string; name: string } 
 }
 
 /**
+ * The checkout a worktree was made in and its name there, for the worktree's own path. locateWorktree answers with the
+ * outermost worktree on a path, so for one made inside another it names the wrong tree: whatever removes or judges a
+ * tree asks here.
+ */
+export function worktreeOwner(tree: string): { repoRoot: string; name: string } | null {
+  const full = path.resolve(tree);
+  const name = path.basename(full);
+  const end = `${WORKTREE_SEGMENT}${name}`;
+  return full.endsWith(end) ? { repoRoot: full.slice(0, -end.length), name } : null;
+}
+
+/**
  * The repo root whose main checkout carries a `shared-checkout` record, for a
  * cwd at or below it: a cloud session in shared mode runs in the root itself,
  * so there is no worktree segment to find — the state file is the only mark.

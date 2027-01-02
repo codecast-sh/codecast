@@ -2,7 +2,7 @@
 //
 // Teams on codecast form on day one or not at all: nobody has ever invited a
 // second person into a one-person team, and coworkers kept signing up alone
-// (seven littlebird.ai accounts outside the Littlebird team on 2026-10-06).
+// (seven meadowlark.example accounts outside the Meadowlark team on 2026-10-06).
 // So a team admin can let people at the company's email domain find the team
 // and ask to join; an admin approves each request.
 //
@@ -19,10 +19,12 @@ import { mutation, query, internalAction } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isTeamAdmin } from "./privacy";
+import { adminPageViewer, emailFor, emailHidden, joinRequestViewer, personNameFor } from "./lib/personNaming";
 import { addTeamMember } from "./teams";
 import { deliver } from "./emails/send";
-import { confirmNewEmail, verifyEmail } from "./emails/templates";
+import { confirmNewEmail, connectAccount, verifyEmail } from "./emails/templates";
 import { emailProven, workDomain } from "./lib/workDomain";
+import { humanMembers } from "./lib/teamSeats";
 import { CODE_TTL_MS, confirmEmailCode, sendEmailCode } from "./lib/emailProof";
 
 export { workDomain };
@@ -141,7 +143,6 @@ export const teamsForMyDomain = query({
     const open: Array<{ _id: Id<"teams">; name: string; icon?: string; icon_color?: string; member_count: number; request: "none" | "pending" | "declined" }> = [];
     for (const team of teams) {
       if (team.deleted_at || (await isMember(ctx, userId, team._id))) continue;
-      const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", team._id)).collect();
       const request = await ctx.db
         .query("team_join_requests")
         .withIndex("by_user_team", (q) => q.eq("user_id", userId).eq("team_id", team._id))
@@ -151,7 +152,7 @@ export const teamsForMyDomain = query({
         name: team.name,
         icon: team.icon,
         icon_color: team.icon_color,
-        member_count: members.length,
+        member_count: (await humanMembers(ctx, team._id)).length,
         request: request?.status === "pending" ? "pending" : request?.status === "declined" ? "declined" : "none",
       });
     }
@@ -174,12 +175,17 @@ export const sendWorkEmailCode = mutation({
 });
 
 /** Mails a code lib/emailProof issued: to prove the account's own address,
- *  or, with `moving`, to move the account to this one (accountEmail.ts). */
+ *  with `moving`, to move the account to this one, or with `connecting`, to
+ *  open the account that has it (accountEmail.ts). */
 export const deliverWorkEmailCode = internalAction({
-  args: { email: v.string(), code: v.string(), moving: v.optional(v.boolean()) },
+  args: { email: v.string(), code: v.string(), moving: v.optional(v.boolean()), connecting: v.optional(v.boolean()) },
   handler: async (_ctx, args) => {
     if (args.moving) {
       await deliver(args.email, confirmNewEmail({ code: args.code, email: args.email, expiryMinutes: CODE_TTL_MS / 60_000 }), "change-email");
+      return;
+    }
+    if (args.connecting) {
+      await deliver(args.email, connectAccount({ code: args.code, email: args.email, expiryMinutes: CODE_TTL_MS / 60_000 }), "connect-account");
       return;
     }
     await deliver(args.email, verifyEmail({ code: args.code, email: args.email }), "verify-email");
@@ -219,7 +225,7 @@ export const requestToJoin = mutation({
     if (existing) await ctx.db.patch(existing._id, { status: "pending", created_at: Date.now(), decided_at: undefined, decided_by: undefined });
     else await ctx.db.insert("team_join_requests", { team_id: team._id, user_id: user._id, status: "pending", created_at: Date.now() });
     const admins = (await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", team._id)).collect()).filter((m) => m.role === "admin");
-    const who = user.name && user.email ? `${user.name} (${user.email})` : user.name || user.email || "Someone";
+    const who = personNameFor(user, null); // stored on every admin's notification: no address, ever
     for (const admin of admins) {
       await ctx.scheduler.runAfter(0, internal.notificationRouter.emit, {
         event_type: "team_join_request" as const,
@@ -244,10 +250,30 @@ export const pendingRequests = query({
       .query("team_join_requests")
       .withIndex("by_team_status", (q) => q.eq("team_id", args.team_id).eq("status", "pending"))
       .collect();
+    // The admin is deciding whether this person joins: they read an address that is shown, and one a person hides stays hidden.
+    const viewer = await joinRequestViewer(ctx, userId, args.team_id, rows);
     const out = [];
     for (const r of rows) {
       const u = await ctx.db.get(r.user_id);
-      if (u) out.push({ _id: r._id, user_id: u._id, name: u.name ?? null, email: u.email ?? null, image: u.github_avatar_url ?? u.image ?? null, created_at: r.created_at });
+      if (u) out.push({ _id: r._id, user_id: u._id, name: u.name ?? null, display_name: u.name?.trim() ? undefined : personNameFor(u, viewer), email: emailFor(u, viewer), image: u.github_avatar_url ?? u.image ?? null, created_at: r.created_at });
+    }
+    return out;
+  },
+});
+
+/** The addresses the team page shows, one per member: every member's for an admin of the team (the one page that
+ *  may read a hidden address), the ones not hidden for a member. Nobody else gets a row. */
+export const teamPageEmails = query({
+  args: { team_id: v.id("teams") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    const viewer = await adminPageViewer(ctx, userId, args.team_id);
+    if (!viewer?.proof) return [];
+    const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", args.team_id)).collect();
+    const out: { user_id: Id<"users">; email: string }[] = [];
+    for (const m of members) {
+      const email = emailFor(await ctx.db.get(m.user_id), viewer);
+      if (email) out.push({ user_id: m.user_id, email });
     }
     return out;
   },
@@ -266,7 +292,7 @@ export const decideRequest = mutation({
     if (!team || team.deleted_at) throw new Error("That team is gone");
     await ctx.db.patch(req._id, { status: args.approve ? "approved" : "declined", decided_at: Date.now(), decided_by: user._id });
     if (args.approve) {
-      await addTeamMember(ctx, req.user_id, team, `Approved by ${user.name || user.email || "an admin"} (found by work email)`, user._id);
+      await addTeamMember(ctx, req.user_id, team, `Approved by ${user.name || user.github_username || "an admin"} (found by work email)`, user._id);
       await ctx.scheduler.runAfter(0, internal.notificationRouter.emit, {
         event_type: "team_join_approved" as const,
         actor_user_id: user._id,

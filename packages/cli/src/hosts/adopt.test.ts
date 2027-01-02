@@ -157,8 +157,8 @@ describe("adoptForCheck: a machine with no host, or none with room, adds one of 
     expect(ids(await currentCheckHosts(async () => [row("a")]))).toEqual(["i-a"]);
     expect(await currentCheckHosts(async () => [row("a", {}, { reserved_for: "CI" })])).toEqual([]);
     expect(await currentCheckHosts(async () => [])).toEqual([]);
-    // The last answer stands when the server is out of reach.
-    expect(ids(await currentCheckHosts(async () => { throw new Error("offline"); }))).toEqual(["i-a"]);
+    // With the server out of reach nobody can say it is still unreserved, so no check goes there.
+    expect(await currentCheckHosts(async () => { throw new Error("offline"); })).toEqual([]);
   }));
 
   test("each host the key was put on can be undone, and one it could not be taken off can be tried again", () => scratch(async () => {

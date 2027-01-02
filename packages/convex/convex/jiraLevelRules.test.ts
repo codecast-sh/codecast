@@ -1,4 +1,4 @@
-// Small rules around a security level (issue-sync.md S5, S14): which read takes a task out, a write Jira refused, an issue that comes back
+// Small rules around a security level (issue-sync.md S5, S15): which read takes a task out, a write Jira refused, an issue that comes back
 // to the project, and the comments of one time that a sweep has to clean however big they are.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";

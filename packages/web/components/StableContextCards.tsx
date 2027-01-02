@@ -27,7 +27,7 @@ import {
   type StableContextItem,
 } from "@codecast/shared/contracts";
 import { relTimeShort } from "@/lib/utils";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useInboxStore, useTrackedStore } from "../store/inboxStore";
 import { useDevices } from "./DeviceBadge";
 import { LivenessDot, type LivenessState } from "./LivenessDot";
@@ -35,6 +35,7 @@ import { SegmentedToggle } from "./SegmentedToggle";
 import {
   resolveStableContextPreview,
   selectStableContextPreviewItems,
+  stableContextMachine,
   stableContextPreviewFeedParams,
 } from "./stableContextPreview";
 
@@ -202,17 +203,39 @@ const MODE_ITEMS = [
  * New-session context adjustment: preview the cards that will be injected and
  * let the user swap the mode or drop individual sessions for THIS session.
  */
-export function StableContextPicker({ conversationId, trailing, className = "w-full max-w-2xl mx-auto mt-4" }: {
+export function StableContextPicker(props: {
   conversationId: string;
   className?: string;
   // Rendered at the right end of the header line — the new-session surface
   // parks its machine picker here so the two quiet controls share one row.
   trailing?: React.ReactNode;
 }) {
+  // While No memory is on, the daemon gives the session no recent sessions at all (no-memory.md NM5), so the control and its feed query
+  // are not drawn: "Context auto · 15 sessions" would promise what does not happen. The machine picker stays where it was. The pick
+  // stays on the stub, and the control is back (its query with it) when the switch goes off. One boolean is read here, so a heartbeat or
+  // any other change of the row wakes nothing, and the body's hooks are not conditional: the body is a component of its own.
+  const noMemory = useInboxStore((s) => ((s.sessions[props.conversationId] ?? s.conversations[props.conversationId]) as { no_memory?: boolean } | undefined)?.no_memory === true);
+  if (noMemory) {
+    return (
+      <div className={props.className ?? "w-full max-w-2xl mx-auto mt-4"} data-stable-context-hidden>
+        <div className="flex items-center justify-end gap-3 flex-shrink-0">{props.trailing}</div>
+      </div>
+    );
+  }
+  return <StableContextPickerBody {...props} />;
+}
+
+function StableContextPickerBody({ conversationId, trailing, className = "w-full max-w-2xl mx-auto mt-4" }: {
+  conversationId: string;
+  className?: string;
+  trailing?: React.ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const state = useTrackedStore([
     (store) => store.sessions[conversationId]?.stable_mode,
     (store) => store.sessions[conversationId]?.stable_exclude,
+    (store) => store.sessions[conversationId]?.target_device_id,
+    (store) => store.sessions[conversationId]?.owner_device_id,
     (store) => store.sessions[conversationId]?.project_path ?? store.conversations[conversationId]?.project_path,
   ]);
   const row = state.sessions[conversationId] ?? state.conversations[conversationId];
@@ -224,11 +247,9 @@ export function StableContextPicker({ conversationId, trailing, className = "w-f
   const projectPath = row?.project_path || undefined;
 
   // "Auto" = whatever the machine that spawns the session has configured.
-  // Auto-routing lands on the most-recently-active local device, so its
-  // heartbeat-reported stable settings are the honest default to preview.
-  const { mostRecentOnlineLocal } = useDevices();
-  const deviceDefault = mostRecentOnlineLocal?.settings?.stable_mode ?? "off";
-  const deviceGlobal = mostRecentOnlineLocal?.settings?.stable_global === true;
+  const machine = stableContextMachine(row, useDevices());
+  const deviceDefault = machine?.settings?.stable_mode ?? "off";
+  const deviceGlobal = machine?.settings?.stable_global === true;
 
   const { effectiveMode, globalScope } = resolveStableContextPreview(
     chosenMode,
@@ -247,10 +268,12 @@ export function StableContextPicker({ conversationId, trailing, className = "w-f
           ),
     [effectiveMode, globalScope, projectPath, exclude.length],
   );
-  const { data: feed, error: feedError } = useQueryNoThrow(
+  const { data: feed, error: feedError } = useStoredQuery(
     api.conversations.feedForCLI,
     feedArgs,
-    { breakAfterMs: 20_000 },
+    // Folded, this is one line with a count: kept live it re-ran the feed on every message of any listed session,
+    // 14,000 times an hour (2027-01-01). The agent reads the feed for itself when it starts.
+    { breakAfterMs: 20_000, once: !open },
   );
 
   const items: StableContextItem[] = useMemo(() => {

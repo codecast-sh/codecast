@@ -6,6 +6,8 @@ import { canReadConnector, secretFor, type ModManifest } from "@codecast/shared/
 import { appCall } from "./sources/app";
 import { reachesMod } from "./modLocal";
 import { decryptModSecret } from "./modSecrets";
+import { modSecretPlace } from "./lib/sealedPlaces";
+import { orKeyServiceError } from "./lib/keyService";
 import { guardedFetch } from "./lib/guardedFetch";
 
 /**
@@ -65,7 +67,8 @@ export const call = action({
     if (!allowed.ok) return { ok: false, error: allowed.error };
     const enc = await ctx.runQuery(internal.modSecrets.secretValueEnc, { mod_id: mod._id, name: allowed.secret.name });
     if (!enc) return { ok: false, error: `${allowed.secret.name} is not set: its author sets it on the Mods page (or cast mod secret set ${mod.name} ${allowed.secret.name})` };
-    const value = await decryptModSecret(enc);
+    const value = await orKeyServiceError(() => decryptModSecret(enc, modSecretPlace(String(mod._id), allowed.secret.name)));
+    if (value && typeof value === "object") return { ok: false, error: value.error };
     if (!value) return { ok: false, error: `${allowed.secret.name} can no longer be read (the deployment key changed): set it again` };
     const header = allowed.secret.header ?? "Authorization";
     const headers: Record<string, string> = {};

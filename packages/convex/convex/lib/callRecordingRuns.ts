@@ -36,6 +36,7 @@ import {
 import { livekitConfigFromEnv, recordingFieldsFromEgress, type LivekitEgress, type LivekitParticipant, screenShareTracks } from "./livekitServer";
 import { callRecordingCallPrefix, callRecordingsBucketFromEnv } from "./r2";
 import { displayName } from "./displayNames";
+import { namerFor } from "./personNaming";
 import { postEvent } from "../callChat";
 import { isTeamAdmin } from "../privacy";
 
@@ -692,17 +693,19 @@ export async function forgetRecordingOutage(ctx: any, since?: number): Promise<v
   if (row && (since === undefined || row.updated_at === since)) await ctx.db.delete(row._id);
 }
 
-export async function teammateName(ctx: any, userId: Id<"users"> | string): Promise<string> {
+export async function teammateName(ctx: any, userId: Id<"users"> | string, readerId?: Id<"users">): Promise<string> {
   const id = ctx.db.normalizeId("users", String(userId));
-  return displayName(id ? await ctx.db.get(id) : null);
+  const user = id ? await ctx.db.get(id) : null;
+  // Named to the reader a screen has: an address only for a teammate who shows it. Stored text and a caller with no reader name for nobody.
+  return readerId ? namerFor(ctx, readerId).name(user) : displayName(user);
 }
 
 /** Who pressed Record for a file, as the team sees them: the name the run
  *  kept, read from their users row only for a row written before it kept
  *  one. A query that names the presser this way does not re-run whenever
  *  that row moves (a daemon heartbeat, every message they send). */
-export async function runStarterName(ctx: any, row: Pick<RecordingRow, "started_by" | "started_by_name">): Promise<string> {
-  return row.started_by_name ?? (await teammateName(ctx, row.started_by));
+export async function runStarterName(ctx: any, row: Pick<RecordingRow, "started_by" | "started_by_name">, readerId?: Id<"users">): Promise<string> {
+  return row.started_by_name ?? (await teammateName(ctx, row.started_by, readerId));
 }
 
 /** Whether a run's video goes out with its call's public link: the link

@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-not-on-person",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-not-on-person"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-not-on-person",
+    "title": "guidance internal-not-on-person"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-not-on-person.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "389493dc-2a6b-43bf-89ea-1a8353fdb9ed",
+  "createdAt": "2027-01-01T05:02:31.971Z"
+}

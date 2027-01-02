@@ -1,4 +1,4 @@
-// What a Jira push records of what Jira holds (`external.seen`, issue-sync.md S14) and how a read uses it: a field Jira still
+// What a Jira push records of what Jira holds (`external.seen`, issue-sync.md S15) and how a read uses it: a field Jira still
 // holds as we last saw it brings nothing new, so a local edit that never got there (a rate limit, a refused status) stays ours,
 // and a field Jira really moved applies. Title, description, status, labels and assignee, on the real write path (applyRemote,
 // pushTask, stampPushed) with Jira's own normalizer, as Kaneo's are in kaneoSeen.test.ts.

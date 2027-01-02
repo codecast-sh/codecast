@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { freshDeliveryStartVerdict, pickReusableConversationTmux, startedSessionGuard, STARTED_SESSION_BOOT_WINDOW_MS } from "./daemon.js";
+import { missingPaneAgent, isDeliveryVerdict, freshDeliveryStartVerdict, pickReusableConversationTmux, startedSessionGuard, STARTED_SESSION_BOOT_WINDOW_MS } from "./daemon.js";
 import { BLANK_START_HOLD_RECHECK_MS, BlankStartHoldError } from "./terminalHold.js";
 
 // Regression coverage for the web new-session double-start (root-caused 2026-05-25).
@@ -149,13 +149,31 @@ describe("double-start fix invariants", () => {
     expect(body).not.toContain('"claude", ...safeBlankArgs');
   });
 
-  test("a declared agent whose CLI is missing holds instead of starting a bare shell", () => {
-    const start = daemonSource.indexOf("async function startFreshSessionForDelivery");
-    const body = daemonSource.slice(start, start + 6000);
-    const check = body.indexOf("!whichBin(launchBinary(agentType");
-    expect(check).toBeGreaterThan(-1);
-    expect(body.slice(check, check + 400)).toContain("throw new BlankStartHoldError(agentType");
-    expect(check).toBeLessThan(body.indexOf("launchBlankAgentPane("));
+  test("a missing Grok holds delivery before repair and recovers when installed", async () => {
+    const { resumeOrRepair } = await import("./resumeClaim.js");
+    const dir = fs.mkdtempSync(path.join((await import("node:os")).tmpdir(), "agent-path-"));
+    try {
+      let repairs = 0;
+      const resume = () => resumeOrRepair("test-grok", async () => {
+        const missing = missingPaneAgent("grok", dir);
+        if (missing) throw missing;
+        return true;
+      }, async () => { repairs++; return false; });
+      expect(isDeliveryVerdict(missingPaneAgent("grok", dir))).toBe(true);
+      await expect(resume()).rejects.toThrow("grok is not installed");
+      expect(repairs).toBe(0);
+      fs.writeFileSync(path.join(dir, "grok"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      expect(await resume()).toBe("resumed");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("fresh delivery and resume check the executable before replacing a pane", () => {
+    const fresh = daemonSource.slice(daemonSource.indexOf("async function startFreshSessionForDelivery"));
+    const resume = daemonSource.slice(daemonSource.indexOf("async function autoResumeSessionInner"));
+    expect(fresh.slice(0, fresh.indexOf("launchBlankAgentPane("))).toContain("missingPaneAgent(agentType)");
+    expect(resume.slice(resume.lastIndexOf("await reuseLiveSession", resume.indexOf("await relocateForeignOccupant")), resume.indexOf("await relocateForeignOccupant"))).toContain("missingPaneAgent(agentType)");
   });
 
   // A Grok role start that failed left its launch prompt pending; every pass
@@ -208,7 +226,7 @@ describe("startedSessionGuard", () => {
     const body = source.slice(start, start + 3000);
     expect(body).toContain("startedSessionGuard(");
     expect(body).toContain('"replace_stale"');
-    expect(body.indexOf("teardownConversationBackendsLive(conversationId)")).toBeGreaterThan(body.indexOf('"replace_stale"'));
+    expect(body.indexOf('teardownConversationBackendsLive(conversationId, "continues")')).toBeGreaterThan(body.indexOf('"replace_stale"'));
   });
 
   test("the blank restart shares the boot window and reschedules delivery", () => {

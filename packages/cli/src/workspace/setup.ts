@@ -15,6 +15,8 @@ import { childDone, spawn } from "../proc.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeInstallStamp } from "./installStamp.js";
+import { noteBeforeSetup } from "./ownCopy.js";
+import { dropLinksSetupFills } from "./share.js";
 import type { WorkspaceManifest } from "./types.js";
 
 export type SetupPhase = "install" | "generate" | "migrate";
@@ -69,6 +71,8 @@ export async function runSetup(
   fs.mkdirSync(logDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const logPath = path.join(logDir, `setup-${ts}.log`);
+  // After the time in the log's name: what is written between the two is then noted.
+  noteBeforeSetup(worktreePath, path.basename(logPath));
   const logStream = fs.createWriteStream(logPath, { flags: "w" });
 
   const env = { ...process.env, ...(opts.env ?? {}) };
@@ -83,6 +87,8 @@ export async function runSetup(
   logStream.write(`detected: ${manifest.detected ?? "(none)"}\n\n`);
 
   try {
+    const willRun = PHASE_ORDER.filter((phase) => !skip.has(phase)).flatMap((phase) => manifest.setup[phase]);
+    for (const rel of dropLinksSetupFills(worktreePath, willRun)) logStream.write(`unlinked ${rel}: this setup may fill it\n`);
     for (const phase of PHASE_ORDER) {
       if (skip.has(phase)) {
         logStream.write(`--- ${phase}: SKIPPED (per options) ---\n\n`);

@@ -1,5 +1,5 @@
 // What a Jira Cloud issue means for a task, and the other way round
-// (docs/architecture/issue-sync.md S14). Pure: no Convex imports, no network.
+// (docs/architecture/issue-sync.md S15). Pure: no Convex imports, no network.
 //
 //  - Status: Jira says where an issue is by its workflow status, and each status
 //    sits in one of three categories (To Do, In Progress, Done). Those map to our
@@ -33,7 +33,7 @@ export function textHash(text: string): string {
 
 /**
  * What `seen.labels` holds: a digest of each label, sorted. The record compares sets and never keeps the names, so a label of an
- * issue that is later restricted is nowhere in plain text (docs S14).
+ * issue that is later restricted is nowhere in plain text (docs S15).
  */
 export const labelsSeen = (labels: readonly string[]): string => [...new Set(labels.map(textHash))].sort().join(" ");
 /** The digests `labelsSeen` wrote. */
@@ -247,7 +247,7 @@ function siteOf(self: unknown): string {
 }
 
 /**
- * What Jira holds of each field now, as a record to compare later (docs S14): a read leaves our value alone while Jira's is the one
+ * What Jira holds of each field now, as a record to compare later (docs S15): a read leaves our value alone while Jira's is the one
  * we last saw, and our own push records what it wrote in the same form. A field the answer does not carry has no record.
  */
 export function seenOf(f: any): Record<string, string> | undefined {

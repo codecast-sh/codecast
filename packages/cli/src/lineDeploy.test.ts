@@ -5,12 +5,18 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
-import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
-import { LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
+import { CLI_SEND_MS, FINALIZE_PUBLISHING, DEPLOY_CANCELLED, LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
+import { checkoutTargets, deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep as realRunDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { diskProbe } from "./diskFull";
+import { awaitFinalize, LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 import { expandScriptVars } from "./workflow/commandStation";
+
+// These tests isolate reports and commands; deployAtCommit.test.ts covers real checkout selection.
+const runDeployStep: typeof realRunDeployStep = opts => realRunDeployStep({
+  checkout: async root => ({ cwd: root, said: null, release: async () => {} }), ...opts,
+});
 
 // The line's deploy stage (deploys.md DP2, DP8, DP9): each step runs a
 // profile command with no model keys, judges one sha, and a failed one comes
@@ -64,7 +70,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "line-deploy-"));
 
 function fakeServer(deploy: Record<string, any>) {
   const posts: Array<[string, any]> = [];
-  const row: Record<string, any> = { short_id: "dp-3", status: "requested", target: "production", carries: [], started_by: { name: "@release" }, ...deploy };
+  const row: Record<string, any> = { short_id: "dp-3", status: "requested", target: "production", carries: [], started_by: { name: "Ana" }, ...deploy };
   const post = async (p: string, b: any) => {
     posts.push([p, b]);
     if (p === "/cli/line/deploy/report") {
@@ -78,6 +84,21 @@ function fakeServer(deploy: Record<string, any>) {
   };
   return { row, posts, post, read: async () => ({ ...row }) };
 }
+
+test("the running and entering reports identify a guarded send before checkout", async () => {
+  const targets = await checkoutTargets(path.resolve(import.meta.dir, "../../.."));
+  for (const name of ["mobile", "desktop", "legacy"]) {
+    const command = name === "legacy" ? "packages/mobile/scripts/ota.sh $sha" : targets.find(t => t.name === name)!.command;
+    const s = fakeServer({ sha: "a".repeat(40), target: name });
+    for (const step of ["ci", "send"] as const) {
+      await runDeployStep({ step, deploy: "dp-3", root: tmp(), profile: { command }, read: s.read, post: s.post, log: () => {},
+        checkout: async () => ({ error: "test stopped at checkout" }) });
+    }
+    expect(s.posts.map(([, body]) => [body.entering, body.claims_publication])).toEqual([
+      [undefined, name === "legacy" ? undefined : true], ["send", name === "legacy" ? undefined : true],
+    ]);
+  }
+});
 
 describe("a deploy step", () => {
   test("finish runs on a live deploy with the version that went out, and marks a marker target live first", async () => {
@@ -193,6 +214,31 @@ describe("a deploy step", () => {
     expect(busy.posts.filter(([, b]) => b.sent)).toEqual([]);
   });
 
+  test("a full checkout or temporary disk stops Send before checkout and reports a movable failure", async () => {
+    const original = diskProbe.read;
+    const root = tmp();
+    try {
+      for (const full of [root, os.tmpdir()]) {
+        diskProbe.read = dir => ({ free: (dir === full ? 1 : 50) * 1024 ** 3, size: 500 * 1024 ** 3 });
+        const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
+        const result = await runDeployStep({ step: "send", deploy: "dp-3", root, profile: { command: "./release.sh" },
+          read: s.read, post: s.post, checkout: async () => { throw new Error("started checkout"); } });
+        expect(result.code).toBe(1);
+        expect(result.note).toStartWith("device short of disk:");
+        expect(s.posts.some(([, body]) => body.sent)).toBe(false);
+        const returned = await returnDeploy({ deploy: "dp-3", runId: "r", note: result.note!, read: s.read,
+          readRun: async () => ({ node_statuses: [{ node_id: "send", status: "failed" }] }),
+          post: async (_, body) => {
+            expect(body.note).toStartWith("Stopped at Send: device short of disk:");
+            return { moved_to: "standby" };
+          } });
+        expect(returned.movedTo).toBe("standby");
+      }
+    } finally {
+      diskProbe.read = original;
+    }
+  });
+
   test("a send that exits SEND_NOTHING_SENT (the CLI release's CI never answered) says it tried nothing", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
     const r = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "exit 75" }, read: s.read, post: s.post, report: s.post, log: () => {} });
@@ -302,6 +348,53 @@ describe("watch and return", () => {
     expect(s.posts).toHaveLength(1);
     expect(s.posts[0][1]).toMatchObject({ status: "failed", no_runner: true });
     expect(s.posts[0][1].note.split("\n")[0]).toBe(`Stopped at Live: ${why}`);
+  });
+
+  // dp-9543 and dp-9546, Dec 29: stopped by hand while they waited behind another run of the same commit, and recorded failed.
+  test("a Gate whose run was cancelled before it rolled out ends the deploy cancelled, and files no regression", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "completed" }, { node_id: "gate", status: "failed" }] } };
+    const gate = async (code: number, print = "echo '==> run dp-3: cancelled: stopped by Ana'; ") => {
+      const s = fakeServer({ sha: "abc1234def", status: "running", target: "production" });
+      const step = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x", gate: `${print}exit ${code}` }, runId: "r", read: s.read, post: s.post, log: () => {} });
+      s.posts.length = 0;
+      return { s, r: await returnDeploy({ deploy: "dp-3", runId: "r", note: step.note!, read: s.read, readRun: async () => run, post: s.post }) };
+    };
+    const { s, r } = await gate(DEPLOY_CANCELLED);
+    expect(r).toEqual({ step: "gate", signal: null, cancelled: true });
+    expect(s.posts).toHaveLength(1);
+    expect(s.posts[0][1]).toMatchObject({ status: "cancelled" });
+    expect(s.posts[0][1].note.split("\n")[0]).toBe("Stopped at Gate: ==> run dp-3: cancelled: stopped by Ana");
+    // A step that says nothing before it exits is cancelled too.
+    const quiet = await gate(DEPLOY_CANCELLED, "");
+    expect(quiet.r).toEqual({ step: "gate", signal: null, cancelled: true });
+    expect(quiet.s.posts.map(([p, b]) => [p, b.status])).toEqual([["/cli/line/deploy/report", "cancelled"]]);
+    // Any other exit is still a failure the line hears of.
+    const failed = await gate(3);
+    expect(failed.s.posts[0][1]).toMatchObject({ status: "failed" });
+    expect(failed.s.posts.some(([p]) => p === "/cli/signal/add")).toBe(true);
+  });
+
+  test("Linux gets only the remaining Send time and a claim hands the wait to Live", async () => {
+    const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES["line-deploy"]);
+    expect(graph.nodes.get("send")!.timeout! * 1000).toBe(CLI_SEND_MS);
+    for (const publishing of [true, false]) {
+      let now = 60 * 60_000;
+      const read = async () => ({ status: "running", publishing, finalize_deadline: 85 * 60_000 });
+      const code = await awaitFinalize("dp-2", read, () => now, async ms => { now += ms; });
+      expect(now).toBe(85 * 60_000);
+      expect(code).toBe(publishing ? FINALIZE_PUBLISHING : 1);
+    }
+    expect(await awaitFinalize("dp-2", async () => ({ status: "live" }))).toBe(0);
+    expect(await awaitFinalize("dp-2", async () => ({ status: "failed" }))).toBe(1);
+  });
+
+  test("a timed-out Mac files no failure while Linux owns publication", async () => {
+    const s = fakeServer({ status: "running" });
+    const run = { run: { node_statuses: [{ node_id: "send", status: "failed" }] } };
+    const result = await returnDeploy({ deploy: "dp-3", runId: "r", read: s.read, readRun: async () => run,
+      post: async (path, body) => { await s.post(path, body); return { status: "running", waiting_for: "dp-4" }; } });
+    expect(result).toEqual({ step: "send", signal: null, waitingFor: "dp-4" });
+    expect(s.posts.map(([path]) => path)).toEqual(["/cli/line/deploy/report"]);
   });
 
   test("a Send the server moved to a standby machine files nothing: it did not fail", async () => {
@@ -573,9 +666,12 @@ describe("cast line deploy targets", () => {
   test("waiting commits say why they wait: the pause, or what the automatic deploy last said", () => {
     const q = { ...queue, commits: 4, shown: 0 };
     const t = { name: "production", repository: "acme/app", runs: "here", policy: "auto", live, open: null, queue: q, dev_push: null, auto_held: { why: "dp-8 failed on 1a2b3c4", at: NOW - 2 * 3_600_000 }, behind: null };
-    const pause = { repository: "acme/app", by: "Ana", reason: "work goes out in batches", at: NOW - 3 * 3_600_000, lifts: "Ana or the Release Captain lifts it.", rollback: null, until: null };
+    const pause = { repository: "acme/app", by: "Ana", reason: "work goes out in batches", at: NOW - 3 * 3_600_000, lifts: "Ana lifts it.", rollback: null, until: null };
+    const unknown = formatTargets({ targets: [{ ...t, queue: { ...q, known: false, commits: 0, shown: 0, groups: [] }, auto_held: { why: "main is being read back from GitHub", at: NOW - 60_000 } }] }, NOW);
+    expect(unknown).toContain("waiting: unknown");
+    expect(unknown).toContain("not sent: main is being read back from GitHub (since 1m ago)");
     const paused = formatTargets({ targets: [t, { ...t, name: "box", runs: "push", policy: "press", auto_held: null }], productions: [{ repository: "acme/app", pause }] }, NOW);
-    expect(paused).toStartWith("acme/app: production paused by Ana: work goes out in batches. Ana or the Release Captain lifts it. Paused 3h ago");
+    expect(paused).toStartWith("acme/app: production paused by Ana: work goes out in batches. Ana lifts it. Paused 3h ago");
     expect(paused.match(/held: production is paused/g)).toHaveLength(1);
     expect(paused).not.toContain("not sent");
     const open = formatTargets({ targets: [{ ...t, behind: { sha: "9f8e7d6c5b4a", passed_at: NOW - 4 * 3_600_000, running: live.sha, told_at: NOW } }], productions: [{ repository: "acme/app", pause: null }] }, NOW);

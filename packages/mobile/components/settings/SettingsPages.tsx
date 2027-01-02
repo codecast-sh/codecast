@@ -8,6 +8,8 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { api } from '@codecast/convex/convex/_generated/api';
 import type { Id } from '@codecast/convex/convex/_generated/dataModel';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
+import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { resolveImageThumbs, resolveShowCharacters } from '@codecast/web/lib/uiPrefDefaults';
 import { useSettingsData } from '@codecast/web/hooks/useSyncSettings';
 import { LANE_COPY } from '@codecast/web/components/simple/lane';
@@ -15,7 +17,7 @@ import { PlanPage } from '@/components/hosted/PlanPage';
 import { MailPage } from '@/components/hosted/MailPage';
 import { VaultPage } from './VaultPage';
 import { VoicePage } from './VoicePage';
-import { PhonePage } from './PhonePage';
+import { PhonePage, PhoneRow, PHONE_TITLE } from './PhonePage';
 import { useTeamRosterIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { peopleOf } from '@codecast/shared/team/memberKind';
 import { decisionAreasPushOn, decisionPrefPins, decisionPushOn, sessionIdleOn } from '@codecast/shared/contracts';
@@ -23,6 +25,7 @@ import { PRIORITY_FOCUS_TOPS, focusTopFor, focusTopLabel, type PriorityFocus } f
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
+import { editedProfileValue } from '@/lib/profileEdit';
 import { webLink } from '@/lib/links';
 import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
@@ -35,6 +38,7 @@ import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
 import { LanguageRow } from './LanguageRow';
 import { TextSizeRow } from './TextSizeRow';
 import { ClearOnPrGroup } from './ClearOnPrGroup';
+import { TemporarySessionsGroup } from './TemporarySessionsGroup';
 import { TelemetryOptOutGroup } from './TelemetryOptOutGroup';
 import { RecapDefaultRow } from './RecapDefaultRow';
 import { serverImageSource } from '@/lib/serverSources';
@@ -132,18 +136,25 @@ function ProfilePage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [editingField, setEditingField] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [editStart, setEditStart] = useState('');
 
   const startEditing = useCallback((field: string, currentValue?: string | null) => {
     setEditingField(field);
     setEditValue(currentValue || '');
+    setEditStart(currentValue || '');
   }, []);
 
   const saveField = useCallback(() => {
     if (!editingField) return;
-    // An emptied field is a real edit: send "" (updateProfile skips undefined).
-    updateMyProfile({ [editingField]: editValue.trim() });
+    // An emptied field is a real edit: send "" (updateProfile skips undefined). A field left as it was shown sends nothing.
+    const value = editedProfileValue(editStart, editValue);
+    if (value !== null) {
+      updateMyProfile({ [editingField]: value }).catch((e: unknown) => {
+        if (!isParkedDispatchError(e) && !wasDispatchFailureReported(e)) showNotice("Couldn't save. Try again");
+      });
+    }
     setEditingField(null);
-  }, [editingField, editValue, updateMyProfile]);
+  }, [editingField, editStart, editValue, updateMyProfile]);
 
   const showStatusPicker = useCallback(() => {
     showActionSheet('Set Status', STATUS_OPTIONS.map((s) => ({
@@ -168,6 +179,7 @@ function ProfilePage() {
             confirm: 'Delete account',
             destructive: true,
             accepts: (text) => text.trim().toUpperCase() === 'DELETE',
+            input: 'capitals',
             onSubmit: async () => {
               setIsDeleting(true);
               try {
@@ -221,6 +233,8 @@ function ProfilePage() {
       </SettingsGroup>
 
       <ClearOnPrGroup />
+
+      <TemporarySessionsGroup />
 
       <TelemetryOptOutGroup />
 
@@ -317,18 +331,21 @@ function NotificationsPage() {
         />
       </SettingsGroup>
 
+      <SettingsGroup title="Delivery">
+        <PhoneRow source="notifications" />
+        {enabled && (
+          <ToggleRow
+            label="Wait Until I'm Away From My Mac"
+            description="Hold phone notifications while you're using your Mac at all, not just Codecast. They arrive a few minutes after you step away, or after an hour regardless. Needs an up-to-date Codecast daemon running on a Mac."
+            value={currentUser?.machine_wide_presence ?? true}
+            onValueChange={() => updatePrefs({ machine_wide_presence: !(currentUser?.machine_wide_presence ?? true) })}
+          />
+        )}
+        {enabled && Platform.OS === 'ios' && toggleRow({ type: 'live_activity', label: 'Lock Screen', description: 'A Live Activity with every running agent, on the Lock Screen and in the Dynamic Island' })}
+      </SettingsGroup>
+
       {enabled && (
         <>
-          <SettingsGroup title="Delivery">
-            <ToggleRow
-              label="Wait Until I'm Away From My Mac"
-              description="Hold phone notifications while you're using your Mac at all, not just Codecast. They arrive a few minutes after you step away, or after an hour regardless. Needs an up-to-date Codecast daemon running on a Mac."
-              value={currentUser?.machine_wide_presence ?? true}
-              onValueChange={() => updatePrefs({ machine_wide_presence: !(currentUser?.machine_wide_presence ?? true) })}
-            />
-            {Platform.OS === 'ios' && toggleRow({ type: 'live_activity', label: 'Lock Screen', description: 'A Live Activity with every running agent, on the Lock Screen and in the Dynamic Island' })}
-          </SettingsGroup>
-
           <SettingsGroup title="Sessions">
             {SESSION_NOTIFICATIONS.map(toggleRow)}
             <PriorityFocusRows />
@@ -341,7 +358,7 @@ function NotificationsPage() {
                 <RNView key={member._id} style={settingsStyles.row}>
                   <UserAvatar user={member} size={32} />
                   <RNText style={[settingsStyles.label, { flex: 1, marginLeft: Spacing.sm, marginRight: Spacing.md }]} numberOfLines={1}>
-                    {member.name || member.email}
+                    {member.name || member.display_name || member.email}
                   </RNText>
                   <SettingsSwitch value={!muted.includes(member._id)} onValueChange={() => toggleMuteMember(member._id)} />
                 </RNView>
@@ -640,7 +657,7 @@ export const SETTINGS_PAGES: Record<string, { title: string; Page: ComponentType
   plan: { title: 'Plan', Page: PlanPage },
   mail: { title: LANE_COPY.connections.mail, Page: MailPage },
   voice: { title: 'Voice', Page: VoicePage },
-  phone: { title: 'Phone', Page: PhonePage },
+  phone: { title: PHONE_TITLE, Page: PhonePage },
 } satisfies Record<MobileSettingsSection, { title: string; Page: ComponentType }>;
 
 const styles = themedStyles((Theme) => StyleSheet.create({

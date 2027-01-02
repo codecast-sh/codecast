@@ -29,11 +29,17 @@ import { withoutOthersPending } from "./codeComments";
 import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, type CheckEntry } from "./lib/gitRefs";
 import { withPrParts } from "./lib/prParts";
 import { tokenForPR } from "./lib/prAppAccess";
+import { appMergeRefusal, HELD_BY_PROTECTION, heldMessage, mergeStandingFor } from "./lib/mergeStanding";
+import { mergeAsked } from "./lib/mergeAsked";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
+import { sessionLeftOut } from "./lib/searchSelf";
+import { isLinked, shepherdOwner } from "./lib/prWakeAuthor";
 import { teamRepositories } from "./lib/teamRepositories";
-import { githubAccessAdvice, githubAccessGap, githubTokenFor } from "@codecast/shared/contracts/githubScopes";
+import { tasksOfPull } from "./lib/changeTasks";
+import { githubAccessAdvice, githubAccessGap } from "@codecast/shared/contracts/githubScopes";
+import { githubTokenFor } from "./lib/sealedPlaces";
 
 const EVENT_LIMIT = 10;
 const LIST_LIMIT = 20;
@@ -293,8 +299,8 @@ async function compactRow(ctx: any, row: PR, session?: any) {
   };
 }
 
-/** Everything `show` prints, in one shape. */
-async function fullRow(ctx: any, row: PR) {
+/** Everything `show` prints, in one shape. The shepherd session's title only to a caller who may read it. */
+async function fullRow(ctx: any, userId: Id<"users">, row: PR) {
   const pr = await withPrParts(ctx, row, ["merge", "checks"]);
   const shepherdSession = await shepherdSessionFor(ctx, pr);
   const compact = await compactRow(ctx, pr, shepherdSession);
@@ -315,7 +321,7 @@ async function fullRow(ctx: any, row: PR) {
     shepherd: {
       session_id: pr.shepherd_conversation_id ? String(pr.shepherd_conversation_id) : null,
       session_short_id: shepherdSession?.short_id ?? null,
-      session_title: shepherdSession?.title ?? null,
+      session_title: shepherdSession && (await canAccessConversation(ctx, userId, shepherdSession)) ? shepherdSession.title ?? null : null,
       enabled: pr.shepherd_enabled ?? false,
       state: compact.shepherd_state,
       state_at: pr.shepherd_state_at ?? null,
@@ -323,6 +329,8 @@ async function fullRow(ctx: any, row: PR) {
       last_wake_reason: pr.shepherd_last_wake_reason ?? null,
       wake_count: pr.shepherd_wake_count ?? 0,
       trigger_short_id: trigger?.short_id ?? null,
+      // Only teammates with a linked GitHub account wake it until its owner links one (lib/prWakeAuthor).
+      owner_unlinked: !!shepherdSession && !isLinked(await shepherdOwner(ctx, pr)),
     },
   };
 }
@@ -387,7 +395,8 @@ export const resolve = query({
 });
 
 export const show = query({
-  args: { api_token: v.optional(v.string()), ...locatorArgs },
+  // agent_read and no_memory: the gate's (lib/noMemory.ts), which sessions the answer leaves out (sessionLeftOut).
+  args: { api_token: v.optional(v.string()), ...locatorArgs, agent_read: v.optional(v.boolean()), no_memory: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
     const pr = await resolvePullRequest(ctx, userId, args);
@@ -422,6 +431,7 @@ export const show = query({
     }
 
     const sessions = [];
+    const leftOut = sessionLeftOut(args);
     const seen = new Set<string>();
     const sessionIds = [
       ...(pr.shepherd_conversation_id ? [pr.shepherd_conversation_id] : []),
@@ -433,7 +443,7 @@ export const show = query({
       const conversation = await ctx.db.get(id);
       // Reading the pull request is team membership; a linked session keeps its
       // own rule, so a private one never shows its title here.
-      if (!conversation || !(await canAccessConversation(ctx, userId, conversation))) continue;
+      if (!conversation || leftOut?.(conversation) || !(await canAccessConversation(ctx, userId, conversation))) continue;
       sessions.push({
         id: String(conversation._id),
         short_id: conversation.short_id ?? null,
@@ -443,7 +453,7 @@ export const show = query({
     }
 
     const tasks = [];
-    for (const id of pr.task_ids ?? []) {
+    for (const id of await tasksOfPull(ctx, pr)) {
       const task = await ctx.db.get(id);
       // Reading the pull request is team membership; a linked task keeps its own rule.
       if (!task || !(await canAccessTask(ctx, userId, task))) continue;
@@ -451,7 +461,7 @@ export const show = query({
     }
 
     return {
-      pull_request: await fullRow(ctx, pr),
+      pull_request: await fullRow(ctx, userId, pr),
       unresolved_comments: unresolved,
       sessions,
       tasks,
@@ -521,7 +531,7 @@ export const shepherd = mutation({
     if (!pr) return { pull_request: null };
 
     if (args.action === "status") {
-      return { pull_request: await fullRow(ctx, pr), changed: false };
+      return { pull_request: await fullRow(ctx, userId, pr), changed: false };
     }
 
     let conversationId: Id<"conversations"> | undefined;
@@ -542,7 +552,7 @@ export const shepherd = mutation({
       await ctx.db.patch(previous, { pr_status: undefined });
     }
 
-    return { pull_request: await fullRow(ctx, (await ctx.db.get(pr._id)) as PR), changed: true };
+    return { pull_request: await fullRow(ctx, userId, (await ctx.db.get(pr._id)) as PR), changed: true };
   },
 });
 
@@ -642,9 +652,9 @@ export function parseCommentLocation(selector: string): { file: string; line?: n
 }
 
 /**
- * The comment a caller named. A full id or its last 8 characters name exactly
- * one; a file and line can cover several, so an unresolved thread wins over a
- * settled one and a genuine tie comes back for the caller to break.
+ * The comment a caller named, by its id, the last 8 characters of it, or a file
+ * and line. Those can cover several, so an unresolved thread wins over a
+ * settled one, and a genuine tie comes back for the caller to break.
  */
 export const findComment = query({
   args: { api_token: v.optional(v.string()), ...locatorArgs, selector: v.string() },
@@ -663,7 +673,10 @@ export const findComment = query({
         (looksLikeShortId(selector) && shortCommentId(c._id) === selector),
     );
     if (byId.length) {
-      return { pull_request: await compactRow(ctx, pr), comment_id: String(byId[0]._id), matches: await shaped(byId) };
+      const matches = await shaped(byId);
+      if (byId.length === 1) return { pull_request: await compactRow(ctx, pr), comment_id: matches[0].id, matches };
+      // Two threads whose ids end alike: only the whole id names one.
+      return { pull_request: await compactRow(ctx, pr), comment_id: null, matches: matches.map((m) => ({ ...m, short_id: m.id })) };
     }
 
     const location = parseCommentLocation(selector);
@@ -805,27 +818,12 @@ const noTokenRefusal = (actor: any) => {
 const headGuard = { expected_head_sha: v.optional(v.string()) };
 const mergeMethod = v.optional(v.union(v.literal("merge"), v.literal("squash"), v.literal("rebase")));
 
-// GitHub's merge states that branch protection holds: required reviews or
-// checks unmet (BLOCKED), or a branch that must be up to date and is not
-// (BEHIND). Only these can be bypassed; conflicts and drafts cannot.
-const HELD_BY_PROTECTION = new Set(["BLOCKED", "BEHIND"]);
-
-/** Why GitHub is holding a pull request, and whether this identity may skip it. */
-export function heldMessage(pr: { repository: string; number: number }, mergeState: string, canBypass: boolean, as: string): string {
-  const why = mergeState === "BEHIND"
-    ? "its branch must be up to date with the base first"
-    : "required reviews or checks have not passed";
-  return `Branch protection holds ${pr.repository}#${pr.number}: ${why}. ` + (canBypass
-    ? `${as} may bypass it: cast pr merge --admin, or Bypass protection and merge on the pull request page.`
-    : `GitHub does not let ${as} bypass it.`);
-}
-
 /**
  * Merge on GitHub. A merge that branch protection holds goes through only when
  * the caller asked to bypass (`bypass`, what `--admin` sends) and GitHub says
  * their identity may; without the ask it is refused here, so an admin's token
  * never skips a team's required checks by accident, from the page or from an
- * agent running `cast pr merge`.
+ * agent running `cast pr merge`. Whoever asks, its change must be one that may land now (lib/mergeAsked.ts).
  */
 export const merge = action({
   args: {
@@ -842,27 +840,29 @@ export const merge = action({
   },
   handler: async (ctx, args): Promise<any> => args.as_app ? mergeAsApp(ctx, args) :
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
-      const access: any = await ctx.runAction(internal.githubApi.pullRequestMergeability, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
-        github_access_token: acting.token,
-      });
+      const at = { repository: actor.pr.repository, pr_number: actor.pr.number };
+      const access = await mergeStandingFor(ctx, actor.pr, acting.token, !actor.github_token);
       const held = HELD_BY_PROTECTION.has(access.merge_state);
       if (held && !(args.bypass && access.can_bypass)) {
         throw new Error(heldMessage(actor.pr, access.merge_state, access.can_bypass, acting.as));
       }
-      const result: any = await ctx.runAction(internal.githubApi.mergePullRequest, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
+      const refused = actor.github_token ? null : appMergeRefusal(actor.pr, access.merge_state);
+      if (refused) throw new Error(refused);
+      // What was asked about is what merges: GitHub refuses once the branch has moved on.
+      const head_sha = args.expected_head_sha ?? access.head_sha;
+      if (!head_sha) throw new Error(`GitHub did not say which commit ${actor.pr.repository}#${actor.pr.number} stands at: try again in a moment.`);
+      const result: any = await mergeAsked(ctx, { ...at, head_sha, pressed: !args.api_token }, () => ctx.runAction(internal.githubApi.mergePullRequest, {
+        ...at,
         method: args.method ?? "squash",
         github_access_token: acting.token,
         delete_branch: args.delete_branch,
         head_ref: actor.pr.head_ref ?? undefined,
-        expected_head_sha: args.expected_head_sha,
+        expected_head_sha: head_sha,
         bypass_node_id: held ? access.id : undefined,
         ...(args.commit_title !== undefined ? { commit_title: args.commit_title } : {}),
         ...(args.commit_message !== undefined ? { commit_message: args.commit_message } : {}),
-      });
+      }));
+      if (result.error) throw new Error(result.error);
       return {
         merged: result.merged,
         sha: result.sha,
@@ -915,11 +915,7 @@ export const mergeAccess = action({
   args: { api_token: v.optional(v.string()), ...locatorArgs },
   handler: async (ctx, args): Promise<any> =>
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
-      const access: any = await ctx.runAction(internal.githubApi.pullRequestMergeability, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
-        github_access_token: acting.token,
-      });
+      const access = await mergeStandingFor(ctx, actor.pr, acting.token, !actor.github_token);
       return {
         merge_state: access.merge_state,
         held: HELD_BY_PROTECTION.has(access.merge_state),
@@ -934,9 +930,11 @@ export const autoMerge = action({
   args: { api_token: v.optional(v.string()), ...locatorArgs, ...headGuard, enabled: v.boolean(), method: mergeMethod },
   handler: async (ctx, args): Promise<any> =>
     pullRequestVerb(ctx, args, { requireState: "open" }, async (actor, acting) => {
+      const at = { repository: actor.pr.repository, pr_number: actor.pr.number };
+      const refused: string | null = args.enabled ? await ctx.runQuery(internal.changeMerges.mayMerge, { ...at, head_sha: args.expected_head_sha, pressed: !args.api_token }) : null;
+      if (refused) throw new Error(`auto-merge stays off: ${refused}`);
       const result: any = await ctx.runAction(internal.githubApi.setAutoMerge, {
-        repository: actor.pr.repository,
-        pr_number: actor.pr.number,
+        ...at,
         enabled: args.enabled,
         method: args.method,
         expected_head_sha: args.enabled ? args.expected_head_sha : undefined,

@@ -1,3 +1,4 @@
+import { beforeOrNamed, namerFor, personNamer, type Namer } from "./lib/personNaming";
 import { query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -11,7 +12,10 @@ import { isOrphanOrSubagent, type WorkState } from "./inboxFilters";
 import { nestParentIdOf } from "./ccAccountsShared";
 import { derivePresenceState } from "./presenceState";
 import { WORKING_SET_RECENCY_MS, addressesAgent, inboxEpoch, extractRepoFromRemoteUrl, parseThreadStateStatus, threadStateHeadline, type ThreadStateStatus } from "@codecast/shared/contracts";
-import { accessJudgeFor, canAccessDoc, workspaceKey } from "./lib/access";
+import { pagePictureUrl } from "./lib/sessionMedia";
+import { storageUrl } from "./lib/storageUrl";
+import { type GateReads, mayNamePage } from "./lib/cardPages";
+import { accessJudgeFor, canAccessDoc, linkReaderFor, workspaceKey, type LinkReader } from "./lib/access";
 import { userCanAccessRole } from "./lib/orgAccess";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { avatarOf } from "@codecast/shared/contracts/orgAvatars";
@@ -28,11 +32,13 @@ import { computeReportingPeople, type BriefPerson } from "./orgGoals";
 import { roleProjectNumbers, roleServedInitiatives, servedMetricLines } from "./lib/roleInitiatives";
 import { type IntentSource } from "@codecast/shared/contracts/initiative";
 import { parseCallRef } from "@codecast/shared/entities";
+import { hiddenSessions, leavesNoMemory, sessionLeftOut } from "./lib/searchSelf";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { findInitiative } from "./lib/initiativeRef";
 import { canReadCall } from "./lib/callReadAccess";
 import { docLiveState, docRevision } from "./lib/docBody";
-import { roleCharterOf } from "./lib/roleCharter";
+import { shownCharterOf } from "./lib/roleCharter";
+import { openRoleDoc, readRoleDoc, shownRoleDoc } from "./lib/roleDocs";
 import { isPriorityCard } from "./lib/priorityCardAccess";
 
 // The org page's read side (docs/architecture/org-roles.md S3, S4): one query
@@ -50,7 +56,7 @@ export const ORG_ROW_CAP = 3000;
 const ORG_WINDOW_MS = WORKING_SET_RECENCY_MS;
 const PAGE_DEFAULT = 50;
 
-type Ctx = { db: any };
+type Ctx = { db: any; storage?: any };
 type StateCounts = Record<WorkState, number>;
 type OrgSession = {
   _id: Id<"conversations">;
@@ -93,6 +99,8 @@ export async function collectOrgSessions(
   userId: Id<"users">,
   teamId: Id<"teams"> | undefined,
   now: number,
+  /** An agent is reading: a session started without memory is left out (lib/noMemory.ts). */
+  leaveOutNoMemory?: boolean,
 ): Promise<{
   memberIds: Id<"users">[];
   memberships: any[];
@@ -142,7 +150,7 @@ export async function collectOrgSessions(
   const rows: any[] = [];
   const accept = (got: any[]) => {
     for (const c of got) {
-      if (c.inbox_killed_at || c.inbox_dismissed_at) continue;
+      if (c.inbox_killed_at || c.inbox_dismissed_at || (leaveOutNoMemory && leavesNoMemory(c))) continue;
       // A teammate's private row is theirs alone; the caller's own rows are
       // always theirs to see.
       if (teamFilter && c.user_id.toString() !== userId.toString() && !teamFilter.isVisible(c)) continue;
@@ -322,7 +330,9 @@ async function handsCountedCounters(ctx: Ctx, role: any) {
   return { ...countersFor(role, now), hands: await roleHandsToday(ctx, role, now) };
 }
 
-async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnchorRow>[], mine?: OrgSession[]) {
+/** `viewerId`: whoever the row is read for, whose charter access counts. `links` is theirs too: the scope names only
+ *  the plans and projects they may read. */
+async function orgRoleRow(ctx: Ctx, viewerId: Id<"users">, links: LinkReader, role: any, anchors: ReturnType<typeof orgAnchorRow>[], mine?: OrgSession[]) {
   // The last match wins, as a Map built over the anchors would have it.
   const lastOf = (hit: (a: ReturnType<typeof orgAnchorRow>) => boolean) => {
     for (let i = anchors.length - 1; i >= 0; i--) if (hit(anchors[i])) return anchors[i];
@@ -331,9 +341,9 @@ async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnc
   const standing = lastOf((a) => !!a.org_role_id && String(a.org_role_id) === String(role._id))
     ?? (role.anchor_id ? lastOf((a) => String(a.anchor_id) === String(role.anchor_id)) : undefined);
   const [projects, plans, charter] = await Promise.all([
-    Promise.all(role.scope.project_ids.map((id: any) => ctx.db.get(id))),
-    Promise.all(role.scope.plan_ids.map((id: any) => ctx.db.get(id))),
-    roleCharterOf(ctx, role),
+    Promise.all(role.scope.project_ids.map((id: any) => links.row("projects", id))),
+    Promise.all(role.scope.plan_ids.map((id: any) => links.row("plans", id))),
+    shownCharterOf(ctx, role, viewerId),
   ]);
   const live = standing as (typeof standing & { short_id?: string; state?: any; state_line?: any; state_status?: any; state_at?: any }) | undefined;
   return {
@@ -361,13 +371,13 @@ async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnc
 // A standing agent's bot account sits on the roster for routing; it is a
 // seat's identity, drawn once under its role or anchor, never a person.
 // `managers` is who each member reports to (orgPeople.managersMap).
-function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, membershipById: Map<string, any>, managers: Map<string, OrgParty[]>) {
+async function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, membershipById: Map<string, any>, managers: Map<string, OrgParty[]>, namer: Namer) {
   if (!user || user.is_bot) return null;
   // Everyone they report to, people and roles alike (org-people.md P2, P3).
   const mine = managers.get(uid.toString()) ?? [];
   return {
     user_id: uid,
-    name: user.name ?? user.email ?? "",
+    name: user.name ?? await beforeOrNamed(namer, user, user.email ?? ""),
     handle: memberHandle(user) ?? undefined,
     image: user.image ?? undefined,
     role: membershipById.get(uid.toString())?.role ?? "member",
@@ -383,16 +393,17 @@ function orgWorkspaceOf(userId: Id<"users">, teamId: Id<"teams"> | undefined, te
     : { kind: "user" as const, id: userId.toString(), name: caller?.name ?? "" };
 }
 
-export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number) {
-  const scan = await collectOrgSessions(ctx, userId, teamId, now);
+export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, leaveOutNoMemory?: boolean) {
+  const scan = await collectOrgSessions(ctx, userId, teamId, now, leaveOutNoMemory);
   const team = teamId ? await ctx.db.get(teamId) : null;
   const caller = await ctx.db.get(userId);
+  const namer = personNamer(ctx, userId);
   const membershipById = new Map<string, any>(scan.memberships.map((m: any) => [m.user_id.toString(), m]));
   const managers = managersMap(scan.memberships, new Set<string>(scan.roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), scan.roles);
 
   const people = await Promise.all(scan.memberIds.map(async (uid) => {
     const user = uid.toString() === userId.toString() ? caller : await ctx.db.get(uid);
-    const person = orgPersonRow(user, uid, userId, membershipById, managers);
+    const person = await orgPersonRow(user, uid, userId, membershipById, managers, namer);
     if (!person) return null;
     const mine = scan.byParent.get(`user:${uid.toString()}`) ?? [];
     return {
@@ -414,8 +425,9 @@ export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"
     const raw = convId ? scan.sessions.get(convId)?.raw ?? await ctx.db.get(a.conversation_id) : null;
     return orgAnchorRow(a, { session, raw });
   }));
+  const links = linkReaderFor(ctx, userId);
   const roles = await Promise.all(scan.roles.map((role: any) =>
-    orgRoleRow(ctx, role, anchors, scan.byParent.get(`role:${role._id.toString()}`) ?? [])));
+    orgRoleRow(ctx, userId, links, role, anchors, scan.byParent.get(`role:${role._id.toString()}`) ?? [])));
 
   return {
     workspace: orgWorkspaceOf(userId, teamId, team, caller),
@@ -445,11 +457,11 @@ export async function requireWorkspaceCaller(ctx: any, apiToken: string | undefi
 }
 
 export const tree = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    return computeOrgTree(ctx, userId, args.team_id, Date.now());
+    return computeOrgTree(ctx, userId, args.team_id, Date.now(), args.agent_read);
   },
 });
 
@@ -486,16 +498,18 @@ export async function computeOrgRoles(ctx: Ctx, userId: Id<"users">, teamId: Id<
   // The members, as identity only: who they are and which is the caller (the
   // role pickers and the chat listeners read that). Presence and the sessions
   // filed under each person are the full tree's.
+  const namer = personNamer(ctx, userId);
   const membershipById = new Map<string, any>(memberships.map((m: any) => [m.user_id.toString(), m]));
   const memberIds: Id<"users">[] = teamId ? memberships.map((m: any) => m.user_id) : [userId];
   const managers = managersMap(memberships, new Set<string>(roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), roles);
   const people = await Promise.all(memberIds.map(async (uid) =>
-    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, membershipById, managers)));
+    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, membershipById, managers, namer)));
   const anchorRows = anchors.map((a: any) => orgAnchorRow(a));
+  const links = linkReaderFor(ctx, userId);
   return {
     workspace: orgWorkspaceOf(userId, teamId, team, caller),
     people: people.filter(Boolean),
-    roles: await Promise.all(roles.map((role: any) => orgRoleRow(ctx, role, anchorRows))),
+    roles: await Promise.all(roles.map((role: any) => orgRoleRow(ctx, userId, links, role, anchorRows))),
     anchors: anchorRows,
     roles_only: true as const,
     generated_at: inboxEpoch(now),
@@ -512,11 +526,12 @@ export const sessionsUnder = query({
     team_id: v.optional(v.id("teams")),
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return { sessions: [], next_cursor: undefined };
-    const scan = await collectOrgSessions(ctx, userId, args.team_id, Date.now());
+    const scan = await collectOrgSessions(ctx, userId, args.team_id, Date.now(), args.agent_read);
     const all = scan.byParent.get(parentKeyOf(args.parent)) ?? [];
     const offset = Math.max(0, Number(args.cursor ?? 0) || 0);
     const limit = Math.min(Math.max(1, args.limit ?? PAGE_DEFAULT), 200);
@@ -531,7 +546,7 @@ export const sessionsUnder = query({
 // starts a hand, and the hand renders under that message as a card. The card
 // is a render of rows that already exist: a hand is a conversation whose
 // `spawned_by_conversation_id` is the standing session and whose
-// `org_role_id` is set (spawn.ts recordHandStart). The web places each hand
+// `org_role_id` is set (lib/roleStart.ts recordHandStart). The web places each hand
 // under the wake whose turn started it by `started_at`, so the rows come with
 // that and with the same live state the org tree paints. Capped: a standing
 // session that has started more hands than this keeps only the newest, and
@@ -565,6 +580,8 @@ export const handsStartedBy = query({
     const now = Date.now();
     const states = await classifyWorkStates(ctx, userId, hands, new Map(), now);
     const out: HandStarted[] = [];
+    // A hand names its task only to a reader who may open the task.
+    const mayRead = await accessJudgeFor(ctx, userId);
     for (const c of hands) {
       // The wrapped ctx.db.get widens to a union of every table, so the id
       // cast alone does not narrow the RESULT — assert the doc type too, or
@@ -579,7 +596,7 @@ export const handsStartedBy = query({
         state: states.get(c._id.toString()) ?? "idle",
         started_at: c.started_at,
         updated_at: c.updated_at,
-        task_short_id: task?.short_id ?? null,
+        task_short_id: task && (await mayRead("tasks", task)) ? task.short_id : null,
         ...stateOf(c),
       });
     }
@@ -761,9 +778,9 @@ export async function resolveScope(
 // or plan in scope, or filed under the role. A scope project's folder puts
 // nothing in scope: folders decide nothing.
 export type OrgScan = Awaited<ReturnType<typeof collectOrgSessions>>;
-export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: number, scanIn?: OrgScan): Promise<Array<{ session: OrgSession; raw: any }>> {
+export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: number, scanIn?: OrgScan, leaveOutNoMemory?: boolean): Promise<Array<{ session: OrgSession; raw: any }>> {
   if (isScopeless(resolved.scope) && !resolved.role) return [];
-  const scan = scanIn ?? await collectOrgSessions(ctx, resolved.userId, resolved.teamId, now);
+  const scan = scanIn ?? await collectOrgSessions(ctx, resolved.userId, resolved.teamId, now, leaveOutNoMemory);
   const taskIds = new Set([...resolved.tasks.map((t) => t._id.toString()), ...(resolved.ephemeral_task_ids ?? [])]);
   const planIds = new Set(resolved.plans.map((p) => p._id.toString()));
   const roleId = resolved.role?._id?.toString();
@@ -795,7 +812,8 @@ export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: nu
 }
 
 // Actor lookups cached per query: a feed page names the same few people.
-function actorCache(ctx: Ctx) {
+function actorCache(ctx: Ctx, readerId: Id<"users">) {
+  const namer = namerFor(ctx, readerId); // named to the reader: an address only for a teammate who shows it
   const users = new Map<string, Promise<FeedActor | undefined>>();
   return (userId: any): Promise<FeedActor | undefined> => {
     if (!userId) return Promise.resolve(undefined);
@@ -805,16 +823,13 @@ function actorCache(ctx: Ctx) {
     // A task's assignee may be a role (org-roles-run-work.md R5): named as the
     // role, never read as if its id were a user's.
     const roleId = ctx.db.normalizeId("org_roles", key);
-    const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then((u: any) => !u ? undefined
+    const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then(async (u: any) => !u ? undefined
       : roleId ? { name: u.name ?? "", is_bot: true }
-      : { name: u.name ?? u.email ?? "", image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
+      : { name: u.name ?? (u.hide_email === true ? await namer.name(u) : u.email ?? ""), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
     users.set(key, p);
     return p;
   };
 }
-
-const storageUrl = async (ctx: any, storageId: any): Promise<string | undefined> =>
-  storageId && ctx.storage?.getUrl ? (await ctx.storage.getUrl(storageId)) ?? undefined : undefined;
 
 /** Whose rows the feed windows: every member of the scope's team, or the
  *  caller alone in a personal workspace. One read of the memberships. */
@@ -893,16 +908,16 @@ export async function computeScopeFeed(
   resolved: ResolvedScope,
   /** `scan`: the caller's org scan, when it holds one, so a caller looping
    *  over roles reads the sessions once rather than once per role. */
-  opts: { cursor?: string; limit?: number; kinds?: FeedKind[]; now: number; scan?: OrgScan },
+  opts: { cursor?: string; limit?: number; kinds?: FeedKind[]; now: number; scan?: OrgScan; leaveOutNoMemory?: boolean },
 ): Promise<{ rows: FeedRow[]; next_cursor?: string }> {
   const { now } = opts;
   const limit = Math.min(Math.max(1, opts.limit ?? FEED_LIMIT_DEFAULT), FEED_LIMIT_MAX);
   const kinds = new Set<FeedKind>(opts.kinds?.length ? opts.kinds : FEED_KINDS);
   const cursor = decodeFeedCursor(opts.cursor);
-  const actor = actorCache(ctx);
+  const actor = actorCache(ctx, resolved.userId);
   const want = (k: FeedKind) => kinds.has(k);
 
-  const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan) : [];
+  const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan, opts.leaveOutNoMemory) : [];
   const sessionIds = new Set(sessions.map((s) => s.session._id.toString()));
   const sessionRawById = new Map(sessions.map((s) => [s.session._id.toString(), s.raw]));
 
@@ -1173,12 +1188,15 @@ export async function computeScopeFeed(
       for (const r of legacy) if (!r.workspace) candidates.push(r);
     }
     for (const r of candidates) {
-      const short = (r.task_id && taskShortIds.get(r.task_id.toString())) || (r.plan_id && planShortIds.get(r.plan_id.toString()));
+      // A run that names no task is its change's task's (docs/architecture/changes.md CH11).
+      const of = r.task_id ?? (r.change_id ? (await ctx.db.get(r.change_id))?.task_id : undefined);
+      const short = (of && taskShortIds.get(of.toString())) || (r.plan_id && planShortIds.get(r.plan_id.toString()));
       if (!short) continue;
       runById.set(r._id.toString(), r);
       runShortId.set(r._id.toString(), short);
     }
     const workflowById = new Map<string, any>();
+    const links = linkReaderFor(ctx, resolved.userId);
     const rows: FeedRow[] = [];
     for (const r of runById.values()) {
       const wfKey = r.workflow_id ? r.workflow_id.toString() : "";
@@ -1197,7 +1215,7 @@ export async function computeScopeFeed(
         short_id: runShortId.get(r._id.toString()),
         title: r.workflow_name ?? workflow?.name ?? "run",
         state: nodeLabel ? `${r.status} · ${nodeLabel}` : r.status,
-        actor: spawner ? { name: spawner.title || spawner.short_id || "session", is_bot: true } : await actor(r.user_id),
+        actor: spawner ? { name: ((await links.may("conversations", spawner)) && spawner.title) || spawner.short_id || "session", is_bot: true } : await actor(r.user_id),
         updated_at: r.updated_at,
         href: `/workflows/runs/${r._id}`,
         preview: preview(r.fail_reason ?? (r.status === "paused" ? r.gate_prompt : node?.activity ?? node?.result_preview)),
@@ -1262,11 +1280,14 @@ export async function computeScopeFeed(
   const hasMore = merged.length > page.length || !!calls?.more;
 
   // Thumbnails only for the rows that ship: an image artifact or a page
-  // thumbnail, and the newest image a session showed.
+  // thumbnail, and the newest image a session showed. A page closed to this
+  // reader keeps its row and gives up its title.
+  const gateReads: GateReads = new Map();
   for (const row of page) {
     if (row.kind === "artifact") {
-      const a = await ctx.db.get(row.id as any);
-      row.image_url = a?.kind === "image" ? await storageUrl(ctx, a.storage_id) : await storageUrl(ctx, a?.thumb_storage_id);
+      const a: any = await ctx.db.get(row.id as any);
+      if (a && !(await mayNamePage(ctx as any, a, resolved.userId, gateReads))) row.title = "Protected page";
+      row.image_url = await pagePictureUrl(ctx, a);
     } else if (row.kind === "session") {
       const img = await ctx.db.query("conversation_images")
         .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", row.id))
@@ -1285,6 +1306,7 @@ export const scopeFeed = query({
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
     kinds: v.optional(v.array(v.string())),
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -1292,7 +1314,7 @@ export const scopeFeed = query({
     const resolved = await resolveScope(ctx, userId, args);
     if (!resolved) return { rows: [], next_cursor: undefined };
     const kinds = (args.kinds ?? []).filter((k): k is FeedKind => (FEED_KINDS as string[]).includes(k));
-    return computeScopeFeed(ctx, resolved, { cursor: args.cursor, limit: args.limit, kinds, now: Date.now() });
+    return computeScopeFeed(ctx, resolved, { cursor: args.cursor, limit: args.limit, kinds, now: Date.now(), leaveOutNoMemory: args.agent_read });
   },
 });
 
@@ -1318,7 +1340,7 @@ export type ScopeSummary = {
   generated_at: number;
 };
 
-export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now: number, scan?: OrgScan): Promise<ScopeSummary> {
+export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now: number, scan?: OrgScan, leaveOutNoMemory?: boolean): Promise<ScopeSummary> {
   const by_status: Record<string, number> = { backlog: 0, open: 0, in_progress: 0, in_review: 0, done: 0, dropped: 0 };
   const by_priority: Record<string, number> = { urgent: 0, high: 0, medium: 0, low: 0, none: 0 };
   let open = 0;
@@ -1341,7 +1363,7 @@ export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now
     return { id: p._id.toString(), short_id: p.short_id, title: p.title, status: p.status, updated_at: p.updated_at, progress };
   }).sort((a, b) => b.updated_at - a.updated_at);
 
-  const sessions = await sessionsInScope(ctx, resolved, now, scan);
+  const sessions = await sessionsInScope(ctx, resolved, now, scan, leaveOutNoMemory);
   const counts = tallyOf(sessions.map((s) => s.session));
 
   // One definition of "open": decisions on the scope's tasks, plus (for a
@@ -1382,13 +1404,13 @@ export async function computeScopeSummary(ctx: Ctx, resolved: ResolvedScope, now
 }
 
 export const scopeSummary = query({
-  args: scopeArgs,
+  args: { ...scopeArgs, agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const resolved = await resolveScope(ctx, userId, args);
     if (!resolved) return null;
-    return computeScopeSummary(ctx, resolved, Date.now());
+    return computeScopeSummary(ctx, resolved, Date.now(), undefined, args.agent_read);
   },
 });
 
@@ -1485,7 +1507,8 @@ async function wholeWorkspaceItems(ctx: Ctx, role: any): Promise<{ projects: any
 // `viewerId` is whose grants the facts are read with: the caller of
 // org.brief, or the role's host for the wake frame (the host runs the
 // session, so the frame carries what the host may see and nothing more).
-export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: any, now: number): Promise<BriefFacts> {
+// `leftOut`: the sessions an agent is not told of (sessionLeftOut): they are no hand of the brief, and the standing session's state line is not read for one.
+export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: any, now: number, leftOut?: (conv: any) => boolean): Promise<BriefFacts> {
   let resolved = await resolveScope(ctx, viewerId, { role_id: String(role._id) });
   const whole = isWholeWorkspaceRole(role);
   if (!resolved) {
@@ -1503,10 +1526,12 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
   const summary = await computeScopeSummary(ctx, resolved, now, scan);
 
   const hands: BriefHand[] = [];
+  const mayRead = await accessJudgeFor(ctx, viewerId);
   for (const session of scan.byParent.get(`role:${role._id.toString()}`) ?? []) {
     const c = scan.sessions.get(session._id.toString())?.raw;
-    if (!c) continue;
-    const task = c.active_task_id ? await ctx.db.get(c.active_task_id) : null;
+    if (!c || leftOut?.(c)) continue;
+    const bound = c.active_task_id ? await ctx.db.get(c.active_task_id) : null;
+    const task = bound && (await mayRead("tasks", bound)) ? bound : null;
     hands.push({
       _id: c._id,
       short_id: c.short_id ?? String(c._id).slice(0, 7),
@@ -1553,11 +1578,11 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
   // The numbers of the projects it looks after, read the same way.
   const project_numbers = (await roleProjectNumbers(ctx, role)).map((p) => ({ short_id: p.short_id, title: p.title, metrics: servedMetricLines(p, now) }));
   const standingEntry = standing ? scan.sessions.get(String(standing._id))?.session : undefined;
-  const standingFacts: BriefStanding | null = standing ? { short_id: standing.short_id ?? null, state: standingEntry?.state ?? null, ...stateOf(standing) } : null;
+  const standingFacts: BriefStanding | null = standing ? { short_id: standing.short_id ?? null, state: standingEntry?.state ?? null, ...(leftOut?.(standing) ? stateOf(null) : stateOf(standing)) } : null;
 
   // The people who report to the role, read with the same grants and the same
   // scan as the hands; "changed" is since the role last read its brief.
-  const briefDoc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
+  const briefDoc = await openRoleDoc(ctx, role, "brief", viewerId);
   const people = await computeReportingPeople(
     ctx, viewerId, role,
     briefDoc ? { content: briefDoc.content ?? "", updated_at: briefDoc.updated_at ?? briefDoc._creationTime ?? 0 } : null,
@@ -1597,17 +1622,18 @@ export const roleCard = query({
     if (!userId) return null;
     const role = await resolveRoleRef(ctx, args.role_id);
     if (!role || !(await userCanAccessRole(ctx, userId, role))) return null;
+    const links = linkReaderFor(ctx, userId);
     const [projects, plans, charterText, anchor] = await Promise.all([
-      Promise.all((role.scope?.project_ids ?? []).map((id: any) => ctx.db.get(id))),
-      Promise.all((role.scope?.plan_ids ?? []).map((id: any) => ctx.db.get(id))),
-      roleCharterOf(ctx, role),
+      Promise.all((role.scope?.project_ids ?? []).map((id: any) => links.row("projects", id))),
+      Promise.all((role.scope?.plan_ids ?? []).map((id: any) => links.row("plans", id))),
+      shownCharterOf(ctx, role, userId),
       role.anchor_id ? ctx.db.get(role.anchor_id) : Promise.resolve(null),
     ]);
     const standing: any = (anchor as any)?.conversation_id ? await ctx.db.get((anchor as any).conversation_id) : null;
     let reports_to: { kind: "user" | "role"; name: string; short_id?: string; avatar?: string; icon?: any } | null = null;
     if (role.reports_to?.kind === "user") {
       const u: any = await ctx.db.get(role.reports_to.user_id);
-      reports_to = u ? { kind: "user", name: u.name ?? u.email ?? "someone", avatar: u.image ?? u.github_avatar_url ?? undefined } : null;
+      reports_to = u ? { kind: "user", name: u.name ?? await beforeOrNamed(personNamer(ctx, userId), u, u.email ?? "someone"), avatar: u.image ?? u.github_avatar_url ?? undefined } : null;
     } else if (role.reports_to?.kind === "role") {
       const r: any = await ctx.db.get(role.reports_to.role_id);
       reports_to = r ? { kind: "role", name: r.name, short_id: r.short_id, avatar: avatarOf(r), icon: r.icon ?? undefined } : null;
@@ -1630,17 +1656,17 @@ export const roleCard = query({
 });
 
 export const brief = query({
-  args: { api_token: v.optional(v.string()), role_id: v.string() },
+  args: { api_token: v.optional(v.string()), role_id: v.string(), ...hiddenSessions },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return null;
     const role = await resolveRoleRef(ctx, args.role_id);
     if (!role || !(await userCanAccessRole(ctx, userId, role))) return null;
     const now = Date.now();
-    const facts = await computeBriefFacts(ctx, userId, role, now);
+    const facts = await computeBriefFacts(ctx, userId, role, now, sessionLeftOut(args));
     // `role` is untyped (resolveRoleRef), so the ids below resolve to the
     // union of every table; the rows are read as plain objects.
-    const briefDoc: any = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
+    const [briefRead, charterRead] = await Promise.all([readRoleDoc(ctx, role, "brief", userId), readRoleDoc(ctx, role, "charter", userId)]);
     const anchor: any = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
     const standing: any = anchor?.conversation_id ? await ctx.db.get(anchor.conversation_id) : null;
     // The role's routine (org-staffing.md S25): when it last ran and runs next.
@@ -1651,6 +1677,8 @@ export const brief = query({
         icon: role.icon ?? null, team_id: role.team_id ?? null,
         trust: trustOf(role), reports_to: role.reports_to, review_backend: role.review_backend ?? null,
         authority: role.authority ?? [],
+        // Where it may run and where it has been (roleFailover.ts).
+        stays_put: role.stays_put === true, moves: role.moves ?? [], failover: role.failover ?? null,
         standing_short_id: standing?.short_id ?? null, standing_conversation_id: standing?._id ?? null,
         checked_at: role.checked_at ?? null,
         // The rooms it follows (agent-channels.md C1): `cast brief` reads
@@ -1660,11 +1688,15 @@ export const brief = query({
         routine: routine ? { _id: routine._id, short_id: routine.short_id ?? null, title: routine.title, status: routine.status, run_at: routine.run_at ?? null, last_run_at: routine.last_run_at ?? null, interval_ms: routine.interval_ms ?? null, wake: roleWakeOf(routine) } : null,
       },
       facts,
-      narrative: briefDoc?.content ?? "",
+      // One the caller can't open says so in place of its text, and by a flag:
+      // never empty, which would read as a brief nobody wrote.
+      narrative: shownRoleDoc(briefRead, "brief"),
+      brief_closed: briefRead.state === "closed",
       brief_doc_id: role.brief_doc_id ?? null,
       // What `cast brief edit` computed from this read sends back as its base.
-      brief_revision: briefDoc ? docRevision(briefDoc.content, (await docLiveState(ctx, briefDoc._id)).version) : null,
-      charter: await roleCharterOf(ctx, role),
+      brief_revision: briefRead.state === "open" ? docRevision(briefRead.doc.content, (await docLiveState(ctx, briefRead.doc._id)).version) : null,
+      charter: shownRoleDoc(charterRead, "charter").trim(),
+      charter_closed: charterRead.state === "closed",
       charter_doc_id: role.charter_doc_id ?? null,
     };
   },
@@ -1673,8 +1705,8 @@ export const brief = query({
 // org.analysisInputs (docs/architecture/org-init.md O1): the evidence `cast
 // org init` reads. Lives in orgInit.ts with the apply path; re-exported here
 // so the CLI route and the web read it as org.*.
-// It is an action over three bounded query slices (orgInit.analysisPart);
-// the route runs orgInit.analysisInputs directly.
+// It is an action over bounded queries, one per part and per table page
+// (orgInit.gatherInputs, orgInputPages); the route runs orgInit.analysisInputs directly.
 
 // org.health (docs/architecture/org-staffing.md S3): the flow signals and
 // flags the capacity model raises. Lives in orgHealth.ts; re-exported so the

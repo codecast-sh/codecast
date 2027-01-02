@@ -4,7 +4,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 
@@ -106,6 +106,15 @@ describe("cast release sweep's read", () => {
     expect(s.failed_runs.map((r: any) => r.task_short_id).sort()).toEqual(["ct-513", "ct-514"]);
   });
 
+  test("the sweep never starts a main history scan for a job queued only by a signing cut", async () => {
+    const w = await world();
+    await w.target("cli-finalize", [], ["**"]);
+    await w.commit(1, ["cli/index.ts"], NOW - 5 * HOUR);
+    await w.live("cli-finalize", 1);
+    await w.commit(2, ["docs/readme.md"], NOW - 3 * HOUR);
+    expect(await w.t.query(internal.releaseSweep.lateStarts, { workspace: w.ids.ws, now: NOW })).toEqual([]);
+  });
+
   test("a target holding a commit merged past its deadline is late; one inside it, or touching other paths, is not; a dormant target is skipped", async () => {
     const w = await world();
     await w.target("web", ["web/**"]);
@@ -124,6 +133,11 @@ describe("cast release sweep's read", () => {
   test("a target published with its own deadline is held to it; one published without one keeps its kind's default", async () => {
     const w = await world();
     const cli = { name: "cli", command: "release", runs: "here" as const, live: { kind: "marker" as const }, policy: "auto" as const, paths: ["cli/**"] };
+    // What a repository's targets declare is an admin's to change (lib/targetPublish.ts).
+    await w.t.run(async (ctx: any) => {
+      const m = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", w.ids.me).eq("team_id", w.ids.team)).first();
+      await ctx.db.patch(m._id, { role: "admin" });
+    });
     const publish = (targets: any[]) => w.t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: w.ids.team, repository: REPO, targets });
     // cli waits up to 4h (a send can wait 80 min for a release in flight): 45 minutes in, it is not late.
     await publish([{ ...cli, deadline: 4 * HOUR }]);

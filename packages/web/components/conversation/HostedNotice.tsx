@@ -20,7 +20,7 @@ import { usePlanMeter } from "../simple/usePlanFigures";
 import { LANE_COPY, approvalAnswerWords } from "../simple/lane";
 import { UseWhiskNow } from "../simple/UseWhiskNow";
 import { useThinkingAvailable } from "../simple/assistantPromise";
-import { EMAIL_PROOF_DIGITS, useEmailProof } from "../simple/useEmailProof";
+import { EMAIL_PROOF_DIGITS, EMAIL_PROOF_NOTICE, useEmailProof } from "../simple/useEmailProof";
 
 export type NoticeAction = { label: string; icon: typeof RotateCcw; run: () => void; busy?: string };
 
@@ -125,6 +125,7 @@ function EmailProofForm({ conversationId }: { conversationId: string | undefined
       onSubmit={(e) => { e.preventDefault(); void proof.submit(); }}
       data-email-proof
     >
+      <p className="basis-full text-[13px] text-sol-text-muted">{EMAIL_PROOF_NOTICE}</p>
       <input
         value={proof.code}
         onChange={(e) => proof.setCode(e.target.value)}

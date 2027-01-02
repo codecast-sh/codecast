@@ -119,9 +119,14 @@ export type RoleBrief = {
   facts: BriefFacts;
   narrative: string;
   brief_doc_id: string | null;
+  /** The brief exists and this person can't open it: `narrative` says so. */
+  brief_closed?: boolean;
   charter: string;
   charter_doc_id: string | null;
+  charter_closed?: boolean;
 };
+
+export type RoleDocKind = "brief" | "charter";
 
 /** The first line of a brief's narrative: the state line the board shows. */
 export function briefFirstLine(narrative: string | null | undefined): string {

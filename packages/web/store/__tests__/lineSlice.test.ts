@@ -113,7 +113,7 @@ describe("production pause on the Deploys page (deploys.md DP17, DP19)", () => {
   const locks = () => Object.keys(s().pending).filter((k) => k.startsWith("deployProductions:"));
   /** What the feed says next: the server's rows for the productions it names. */
   const echo = (...rows: Array<Record<string, unknown>>) => s().syncTable("deployProductions", rows, { isDelta: true });
-  const standing = { repository: "acme/app", by: "Bo", reason: "deploy broke", at: 1, lifts: "Bo or the Release Captain lifts it.", rollback: null, until: null };
+  const standing = { repository: "acme/app", by: "Bo", reason: "deploy broke", at: 1, lifts: "Bo lifts it.", rollback: null, until: null };
   beforeEach(() => {
     useInboxStore.setState({
       deployTargets: { "acme/app#production": target("production", "acme/app", { workflow: "deploy.yml", rollback_inputs: { components: "backend-web" } }), "acme/app#web": target("web", "acme/app"), "acme/site#site": target("site", "acme/site") },
@@ -136,14 +136,14 @@ describe("production pause on the Deploys page (deploys.md DP17, DP19)", () => {
     sendPause(targets()["acme/app#web"], "errors spiking", "Ana");
     await settle();
     expect(locks()).toEqual(["deployProductions:acme/app:can_lift"]);
-    const server = { repository: "acme/app", by: "Ana Lee", reason: "errors spiking", at: 42, lifts: "Ana Lee or the Release Captain lifts it.", rollback: null, until: null };
+    const server = { repository: "acme/app", by: "Ana Lee", reason: "errors spiking", at: 42, lifts: "Ana Lee lifts it.", rollback: null, until: null };
     echo(production("acme/app", { pause: server, can_lift: true }));
     expect(prod("acme/app").pause).toEqual(server);
     expect(locks()).toEqual([]);
   });
 
   it("a refused pause puts back exactly the row the press found", async () => {
-    reply = refused("Pausing, lifting and rolling back production is held by founders, engineers and the Release Captain");
+    reply = refused("Pausing, lifting and rolling back production is held by team admins and members granted the production pause permission");
     sendPause(targets()["acme/app#web"], "errors spiking", "Ana");
     expect(prod("acme/app").pause).toMatchObject({ by: "Ana" });
     await settle();
@@ -153,7 +153,7 @@ describe("production pause on the Deploys page (deploys.md DP17, DP19)", () => {
 
   it("a refused lift puts the standing pause back", async () => {
     useInboxStore.setState({ deployProductions: { ...s().deployProductions, "acme/app": production("acme/app", { pause: standing, can_lift: true }) } } as any);
-    reply = refused("Bo paused production; they or the Release Captain lift it");
+    reply = refused("Bo paused production; only they can lift it");
     sendLift(targets()["acme/app#web"]);
     expect(prod("acme/app").pause).toBeNull();
     await settle();
@@ -195,7 +195,7 @@ describe("production pause on the Deploys page (deploys.md DP17, DP19)", () => {
     await settle();
     // Nothing lays the answer on by hand: the feed carries it.
     expect(prod("acme/app").pause.until.task).toBeNull();
-    const server = { repository: "acme/app", by: "Ana", reason: "Rollback dp-8: checkout broken", at: 42, lifts: "It lifts itself once ct-5's fix forward is green on main; Ana or the Release Captain can lift it sooner.", rollback: "dp-10", until: { task: "ct-5", kind: "fix_forward", migrations: ["drizzle/0007_x.sql"], commits: 2 } };
+    const server = { repository: "acme/app", by: "Ana", reason: "Rollback dp-8: checkout broken", at: 42, lifts: "It lifts itself once ct-5's fix forward is green on main; Ana can lift it sooner.", rollback: "dp-10", until: { task: "ct-5", kind: "fix_forward", migrations: ["drizzle/0007_x.sql"], commits: 2 } };
     echo(production("acme/app", { pause: server, can_lift: true }));
     expect(prod("acme/app").pause).toEqual(server);
     expect(locks()).toEqual([]);

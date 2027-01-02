@@ -1,4 +1,4 @@
-// A rate limit on an import: one waiting chain per source, a continuation that keeps its page, and a window counted again from the first page (issue-sync.md S6, S14).
+// A rate limit on an import: one waiting chain per source, a continuation that keeps its page, and a window counted again from the first page (issue-sync.md S6, S15).
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { fakeJira, issue } from "./lib/issueProviders/jira.testkit";

@@ -1,3 +1,4 @@
+import { publicPersonName } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
@@ -12,10 +13,9 @@ import { isHeadOfPeopleRole, roleGrants } from "./lib/orgAccess";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
 import { withOwnersAudit } from "./lib/ownersAudit";
-import { seatPlace } from "./lib/seatPlace";
+import { SEAT_RUNNER_LEFT, seatPlace, seatRunnerStands } from "./lib/seatPlace";
 import { DECISION_DISCUSSION_GUIDANCE, bootstrapMessage, roleBootstrapOf, type RoleBootstrap } from "./lib/anchorBootstrap";
 import { installationForTeam } from "./lib/slackOutbound";
-
 // An Anchor is codecast's standing agent member: one per team (shared) and one
 // per user (personal). It owns a long-lived `persistent` conversation that is
 // pinned in the inbox, rendered under a synthetic bot identity, woken by events,
@@ -198,7 +198,7 @@ export async function announceSeating(ctx: any, conversationId: Id<"conversation
   const host = await ctx.db.get(hostUserId);
   const conversation = await ctx.db.get(conversationId);
   await enqueuePendingMessage(ctx, conversation, hostUserId, {
-    content: formatSessionMessage("unknown", announce, { name: host?.name || host?.github_username || host?.email?.split("@")[0] || undefined }),
+    content: formatSessionMessage("unknown", announce, { name: publicPersonName(host) ?? undefined }),
     client_id: `seat:${conversationId}:${Date.now()}`,
   });
 }
@@ -247,7 +247,7 @@ export async function provisionStandingAgent(
     scopeLabel = "your personal workspace";
   }
   const host = await ctx.db.get(hostUserId);
-  const ownerName = host?.name || host?.github_username || host?.email?.split("@")[0] || undefined;
+  const ownerName = publicPersonName(host) ?? undefined;
 
   // Idempotent: one anchor per scope, one standing agent per role.
   const existing = await findExistingAnchor(ctx, {
@@ -333,10 +333,8 @@ export async function provisionStandingAgent(
     created_at: now,
     updated_at: now,
   });
-
   const adopt = args.role?.adopt ?? null;
   const conversationId: Id<"conversations"> = adopt ? adopt._id : await insertStandingConversation();
-
   async function insertStandingConversation(): Promise<Id<"conversations">> {
     // The persistent session: owned (run + billed) by the human host, rendered as
     // the bot, pinned, and exempt from auto-completion.
@@ -346,7 +344,6 @@ export async function provisionStandingAgent(
     const privacy = args.scope_type === "user"
       ? await resolveCreationPrivacy(ctx, hostUserId, args.project_path)
       : { team_id: teamId, is_private: false, auto_shared: undefined };
-
     const agentType = args.agent_type ?? "claude_code";
     const conversationId = await ctx.db.insert("conversations", {
       runs_in_parent: false,
@@ -376,7 +373,6 @@ export async function provisionStandingAgent(
     await ctx.db.patch(conversationId, {
       short_id: conversationId.toString().slice(0, 7),
     });
-
     await enqueueStartSession(ctx, hostUserId, {
       conversationId,
       agentType: fromConvexAgentType(agentType),
@@ -407,7 +403,6 @@ export async function provisionStandingAgent(
       }
       await announceSeating(ctx, conversationId, hostUserId, args.role!.announce);
     }
-
     await ctx.db.patch(anchorId, {
       conversation_id: conversationId,
       status: "active",
@@ -417,7 +412,6 @@ export async function provisionStandingAgent(
   };
   if (adopt) await withOwnersAudit(ctx, adopt, { user_id: args.role!.actor ?? hostUserId }, "seat_adopted", seatIt);
   else await seatIt();
-
   if (args.bootstrap !== false) {
     const conversation = await ctx.db.get(conversationId);
     await enqueuePendingMessage(ctx, conversation, hostUserId, {
@@ -434,7 +428,6 @@ export async function provisionStandingAgent(
       }),
     });
   }
-
   return {
     anchor_id: anchorId,
     bot_user_id: botUserId,
@@ -470,13 +463,10 @@ export async function deliverToAnchor(
   if (!anchor.conversation_id) throw new Error("The workspace's agent has no session yet");
   const conversation = await ctx.db.get(anchor.conversation_id);
   if (!conversation) throw new Error("The workspace agent's session is missing");
-  await enqueuePendingMessage(ctx, conversation, conversation.user_id, {
-    content: message,
-    client_id: clientId,
-  });
+  if (!(await seatRunnerStands(ctx, anchor, conversation.user_id))) throw new Error(SEAT_RUNNER_LEFT);
+  await enqueuePendingMessage(ctx, conversation, conversation.user_id, { content: message, client_id: clientId });
   return { conversation_id: anchor.conversation_id, woke: true };
 }
-
 // wakeAnchor — auth'd entry (CLI / web): a human or their session pokes the anchor.
 export const wakeAnchor = mutation({
   args: {
@@ -514,7 +504,7 @@ export async function briefingFor(ctx: { db: any }, anchor: any): Promise<string
     scopeLabel: anchor.scope_type === "team"
       ? `the ${team?.name ?? "team"} workspace`
       : `${owner?.name ?? "their"}'s personal workspace`,
-    ownerName: owner?.name || owner?.github_username || owner?.email?.split("@")[0] || undefined,
+    ownerName: publicPersonName(owner) ?? undefined,
     teamName: team?.name ?? undefined,
     persona: anchor.persona,
     sharedWithTeam: await sharedTeamOf(ctx, anchor.scope_type, conversation),

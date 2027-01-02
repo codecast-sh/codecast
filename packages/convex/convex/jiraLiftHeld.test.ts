@@ -1,4 +1,4 @@
-// What waits across a restriction, and how a task is found and kept when its issue is read late or twice (issue-sync.md S14).
+// What waits across a restriction, and how a task is found and kept when its issue is read late or twice (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { adf, alive, fakeJira, issue } from "./lib/issueProviders/jira.testkit";

@@ -1,4 +1,4 @@
-// What a restriction leaves behind, and what a lift brings back (issue-sync.md S14): the fields once pushed from here, the labels a
+// What a restriction leaves behind, and what a lift brings back (issue-sync.md S15): the fields once pushed from here, the labels a
 // person put next to Jira's, the text a person wrote, and what was waiting to be pushed.
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";

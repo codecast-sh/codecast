@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyMemberGit, findCheckouts, type MemberGitDeps } from "./memberGit.js";
+import { applyMemberGit, findCheckouts, memberGitDue, type MemberGitDeps } from "./memberGit.js";
 
 // A member who became ready without the app's join (a daemon started by hand
 // under their own user, linked by its beat) had no credential helper and kept
@@ -64,7 +64,7 @@ describe("applyMemberGit", () => {
 
     const r = await applyMemberGit(deps(home));
 
-    expect(r).toEqual({ applied: true, switched: [covered] });
+    expect(r).toMatchObject({ applied: true, switched: [covered] });
     expect(git(home, covered, "remote", "get-url", "origin")).toBe("https://github.com/acme-co/app.git");
     expect(fs.readFileSync(path.join(covered, "wip.txt"), "utf-8")).toBe("uncommitted\n");
     expect(git(home, uncovered, "remote", "get-url", "origin")).toBe(UNCOVERED);
@@ -86,7 +86,7 @@ describe("applyMemberGit", () => {
     // Our helper is removed and re-added on each run, so its line can move; the set of lines cannot.
     const lines = () => fs.readFileSync(path.join(home, ".gitconfig"), "utf-8").split("\n").sort();
     const before = lines();
-    expect(await applyMemberGit(deps(home))).toEqual({ applied: true, switched: [] });
+    expect(await applyMemberGit(deps(home))).toMatchObject({ applied: true, switched: [] });
     expect(lines()).toEqual(before);
   }, 120_000);
 
@@ -113,6 +113,86 @@ describe("applyMemberGit", () => {
     git(placeholder, placeholder, "config", "--global", "user.email", "codecast@local");
     await applyMemberGit(deps(placeholder));
     expect(git(placeholder, placeholder, "config", "--global", "--get", "user.email")).toBe("ada@example.com");
+  }, 120_000);
+
+  test("a person who hides their address later: the identity written from it is replaced, one set to anything else stays", async () => {
+    const hidden = { name: "Ada Member", email: "codecast@local", replace_email: "ada@example.com" };
+    const written = tempHome();
+    git(written, written, "config", "--global", "user.name", "ada");
+    git(written, written, "config", "--global", "user.email", "ada@example.com");
+    await applyMemberGit(deps(written, { identity: async () => hidden }));
+    expect(git(written, written, "config", "--global", "--get", "user.email")).toBe("codecast@local");
+    expect(git(written, written, "config", "--global", "--get", "user.name")).toBe("Ada Member");
+
+    const own = tempHome();
+    git(own, own, "config", "--global", "user.name", "Ada at Work");
+    git(own, own, "config", "--global", "user.email", "ada@work.example");
+    await applyMemberGit(deps(own, { identity: async () => hidden }));
+    expect(git(own, own, "config", "--global", "--get", "user.email")).toBe("ada@work.example");
+  }, 120_000);
+
+  test("once they show their address again, the noreply address hiding wrote gives way to it, whatever login it was built from, and one they set themselves stays through every later run", async () => {
+    const noreply = "7+ada@users.noreply.github.com";
+    const shown = { name: "Ada Member", email: "ada@example.com" };
+    const email = (home: string) => git(home, home, "config", "--global", "--get", "user.email");
+    const run = (home: string, identity: { name: string; email: string; replace_email?: string }) => applyMemberGit(deps(home, { identity: async () => identity }));
+
+    const home = tempHome();
+    await run(home, shown);
+    await run(home, { name: "Ada Member", email: noreply, replace_email: "ada@example.com" });
+    expect(email(home)).toBe(noreply);
+    await run(home, shown);
+    expect(email(home)).toBe("ada@example.com");
+    // Their own choice after that is theirs: the daemon starts again and leaves it.
+    git(home, home, "config", "--global", "user.email", noreply);
+    await run(home, shown);
+    await run(home, shown);
+    expect(email(home)).toBe(noreply);
+
+    // A person who never hid it and commits under the noreply form keeps it.
+    const own = tempHome();
+    git(own, own, "config", "--global", "user.name", "Ada");
+    git(own, own, "config", "--global", "user.email", noreply);
+    await run(own, shown);
+    expect(email(own)).toBe(noreply);
+  }, 120_000);
+
+  test("a noreply address they set themselves after setting another one stays, even when it is the one hiding wrote before", async () => {
+    const noreply = "7+ada@users.noreply.github.com";
+    const shown = { name: "Ada Member", email: "ada@example.com" };
+    const email = (home: string) => git(home, home, "config", "--global", "--get", "user.email");
+    const run = (home: string, identity: { name: string; email: string; replace_email?: string }) => applyMemberGit(deps(home, { identity: async () => identity }));
+
+    const home = tempHome();
+    await run(home, shown);
+    await run(home, { name: "Ada Member", email: noreply, replace_email: "ada@example.com" });
+    expect(email(home)).toBe(noreply);
+    // They set their own address, hiding goes off, and the setup runs while theirs is there.
+    git(home, home, "config", "--global", "user.email", "ada@work.example");
+    await run(home, shown);
+    expect(email(home)).toBe("ada@work.example");
+    // Then they set the noreply address themselves: the record of ours is gone, so it stays.
+    git(home, home, "config", "--global", "user.email", noreply);
+    await run(home, shown);
+    await run(home, shown);
+    expect(email(home)).toBe(noreply);
+  }, 120_000);
+
+  test("a settled member is read again every ten minutes, and applied again only when the identity changed", async () => {
+    expect(memberGitDue(false, 0, 30 * 60_000)).toBe(false);
+    expect(memberGitDue(false, 0, 61 * 60_000)).toBe(true);
+    expect(memberGitDue(true, 0, 9 * 60_000)).toBe(false);
+    expect(memberGitDue(true, 0, 11 * 60_000)).toBe(true);
+    const home = tempHome();
+    const shown = { name: "Ada Member", email: "ada@example.com" };
+    const first = await applyMemberGit(deps(home, { identity: async () => shown }));
+    expect(first.applied && first.identity).toBe(JSON.stringify(shown));
+    const never = async () => { throw new Error("must not run"); };
+    expect(await applyMemberGit(deps(home, { identity: async () => shown, runScript: never, lastIdentity: JSON.stringify(shown) }))).toEqual({ applied: false, reason: "unchanged" });
+    // She hides her address: the next read differs, so the identity is written again.
+    const hidden = { name: "Ada Member", email: "codecast@local", replace_email: "ada@example.com" };
+    expect((await applyMemberGit(deps(home, { identity: async () => hidden, lastIdentity: JSON.stringify(shown) }))).applied).toBe(true);
+    expect(git(home, home, "config", "--global", "--get", "user.email")).toBe("codecast@local");
   }, 120_000);
 
   test("without the account's name and email it writes nothing, so no commit goes out under the placeholder", async () => {

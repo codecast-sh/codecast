@@ -5,46 +5,62 @@
 // The sheet opens with the keyboard down so every choice is in view; agent,
 // machine, folder, model and the rest are pre-filled and only need a tap when
 // the default is wrong.
-import { StyleSheet, TouchableOpacity, View as RNView, Modal, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView, ScrollView, Platform } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
+import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { Component, useEffect, useState, useRef, useMemo, type ReactNode } from 'react';
 import { router as appRouter, useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { useInboxStore, type BucketItem, sortLabels } from '@codecast/web/store/inboxStore';
+import { useInboxStore, type BucketItem, filteredProjectId, filteredProjectPath, inheritedProjectOf, sortLabels } from '@codecast/web/store/inboxStore';
 import {
-  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, isHostedAgentType, launchRailOptions, toConvexAgentType,
+  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, fromConvexAgentType, isHostedAgentType, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
+  poolChoices,
+  teamMachines,
+  type RoutingPool,
 } from '@codecast/shared/contracts';
-import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
-import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
+import { folderTeam } from '@codecast/web/lib/recentProjectPaths';
+import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
+import { intendedMachineId, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { lacksAgent, missingAgentReason } from '@codecast/web/lib/installedAgents';
+import { firstServableProject, machineLacksProject, projectPathOnPick, routeFilteredProject, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
+import { modelKeepKeys, useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
 import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
 import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
 import type { DeviceOpencodeProfileInventory } from '@codecast/shared/contracts/opencodeProfile';
+import { newSessionMachine } from '@/lib/newSessionMachine';
 import { NO_PROFILE, newSessionProfile, type ProfileChoice } from '@/lib/newSessionProfile';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
-import { SettingsSwitch } from '@/components/settings/SettingsUI';
+import { NewSessionSwitchRow } from './NewSessionSwitchRow';
 import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from '@codecast/web/hooks/usePinnedAgents';
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
 import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
+import { ContextRowSlot, NewSessionSwitchRows } from './NewSessionSwitchRows';
+import { launchSwitchArgs, markedWhenCreated, useLaunchSwitches } from './launchSwitches';
+import { LabelPill } from './LabelPill';
+import { useProjectLookup } from '@codecast/web/hooks/useProjectLookup';
 import { watchSessionCreate } from './watchSessionCreate';
 import { shareKeyOf, sharesSummary } from '@/lib/startLinkShare';
 import { useStartFolderPath } from '@/hooks/useStartFolderPath';
 import { AssistantStart } from '@/components/hosted/AssistantStart';
 import { RecentScreenshots } from '@/components/session/RecentScreenshots';
 import { folderChipList } from '@/lib/folderSearch';
-import { AttachmentStrip, MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
+import { AttachmentStrip } from '@/components/session/AttachmentStrip';
+import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
 import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects';
-import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage } from '@/lib/durableCreatePolicy';
+import { PRIORITY_SESSION_MODEL } from '@codecast/shared/contracts/prioritySessionBrief';
+import { OrchestratorIntro } from '@/components/session/OrchestratorIntro';
 import { awaitSessionLanding, closeCompose, hostedAttachmentRefusal, linkedCreateArgs, openingAgent, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
 import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
@@ -125,7 +141,7 @@ type StableModePick = (typeof STABLE_MODES)[number]["key"];
 
 // listDevices reports each machine's model inventory; the shared mobile Device
 // shape (DevicesSection) predates the field.
-type MachineDevice = Device & { model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks; codex_profiles?: DeviceCodexProfileInventory; opencode_profiles?: DeviceOpencodeProfileInventory; agent_profile_looks?: AgentProfileLooks };
+type MachineDevice = Device & { routing_pool?: RoutingPool; model_inventory?: DeviceModelInventory; claude_profiles?: DeviceClaudeProfileInventory; claude_profile_looks?: ClaudeProfileLooks; codex_profiles?: DeviceCodexProfileInventory; opencode_profiles?: DeviceOpencodeProfileInventory; agent_profile_looks?: AgentProfileLooks };
 
 // One launch choice in the sheet's settings card: label left, the current
 // value right, tapping opens its picker.
@@ -159,7 +175,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const [agentPick, setAgentId] = useState<AgentClientId | null>(null);
   // Most used first, as the agent row, so a shared photo opens on the agent they usually run.
   const defaultOptions = useAgentsByUse(usePinnedPickerOptions(defaultAgent), visible && sharedImages.length > 0);
-  const agentId: AgentClientId = onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
+  // A priority's orchestrator: the server fixes what the pickers choose, so the sheet is its name and the first message.
+  const orchestrates = start?.orchestrator ? start.priority ?? null : null;
+  const agentId: AgentClientId = orchestrates ? "claude" : onlyHosted ? defaultAgent : agentPick ?? openingAgent(defaultAgent, defaultOptions, sharedImages.length > 0);
   const hosted = isHostedAgentType(agentId);
   // The pinned agents, and always the hosted assistant: the phone has no
   // palette to reach it from, and it is the one agent that needs no machine.
@@ -170,7 +188,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   );
   // One row, the agents the viewer runs most first, so the usual pick is in
   // view without scrolling.
-  const agentOptions = useAgentsByUse(pickerOptions, visible);
+  const byUse = useAgentsByUse(pickerOptions, visible);
   // An explicit folder pick only; null = untouched, so the field shows the
   // top recent folder from the store on the very first frame.
   const [pathPick, setProjectPath] = useState<string | null>(null);
@@ -185,6 +203,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const [profileChoice, setProfileChoice] = useState<ProfileChoice>(NO_PROFILE);
   const [stableMode, setStableMode] = useState<StableModePick>("auto");
   const [isolated, setIsolated] = useState(false);
+  const launch = useLaunchSwitches();
   // Tri-state label pick: undefined = untouched (inherit the focused chip's
   // bucket, which beginOptimisticSession stamps on its own); null = explicitly
   // "no label" (defeats the inheritance); string = an explicit bucket.
@@ -212,11 +231,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   useEffect(() => { if (sharedImages.length) images.attachImages(sharedImages); }, []);
   // `deviceId`: an explicit pick or where a project pick moved; null lets routing choose.
   const [deviceId, setDeviceId] = useState<string | null>(null);
+  // Set when the pick was a pool: `deviceId` is the member it chose, and the session may still go to another one in it.
+  const [poolPick, setPoolPick] = useState<RoutingPool | null>(null);
   // Store-fed (StoreSyncBridge mounts useSyncDevices), so the row paints at open.
   const rawDevices = useInboxStore((s) => s.machineRoster) as MachineDevice[];
-  // listDevices is last_seen-sorted; chips hold still instead. Dead machines
-  // stay out of the list (listedMachines) unless one is the explicit pick.
-  const devices = useMemo(() => listedMachines(rawDevices, deviceId).sort(compareMachineChips), [rawDevices, deviceId]);
   // What auto-routing would choose, so the highlighted chip matches where the
   // session actually lands. One ladder with the web picker (machinePicker), fed
   // the folder being typed so a machine holding that checkout wins — the same
@@ -231,25 +249,43 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     defaultProject: useInboxStore((s) => s.clientState.ui?.default_project ?? null),
   };
   const savedProject = savedDefaultProject({ default_project: ui.defaultProject }, rawDevices);
+  const recentProjects = useNewSessionProjects({ machines: rawDevices, active: visible });
+  const startPath = useStartFolderPath(start);
+  // The inbox filtered down to one project opens the sheet on it, web's rule
+  // (filteredProjectPath); a folder picked here or the priority's own wins.
+  const filterPath = useInboxStore(filteredProjectPath);
+  const filterRoute = useMemo(
+    () => (pathPick === null && !startPath ? routeFilteredProject(rawDevices, recentProjects, filterPath, { pickedDeviceId: deviceId, defaultDevice: ui.defaultDevice, lastPicked: ui.lastPicked }) : null),
+    [pathPick, startPath, rawDevices, recentProjects, filterPath, deviceId, ui.defaultDevice, ui.lastPicked],
+  );
+  // A filter to a project not loaded yet: until it is known no folder shows, since it would be a guess, and Start waits.
+  const filterProjectId = useInboxStore((s) => (pathPick === null && !hosted && !start && !task ? filteredProjectId(s) : null));
+  const findingFolder = !useProjectLookup(filterProjectId) && !!filterProjectId;
   // The machine intent names, judged against the folder the person chose or
   // saved.
-  const intendedDeviceId = deviceId ? null : intendedMachineId(rawDevices, {
-    projectPath: (pathPick ?? savedProject ?? "").trim() || null,
+  const intendedDeviceId = !deviceId && filterRoute?.moved ? filterRoute.deviceId : intendedMachineId(rawDevices, {
+    projectPath: (pathPick ?? filterRoute?.path ?? savedProject ?? "").trim() || null,
     defaultDevice: ui.defaultDevice,
     lastPicked: ui.lastPicked,
   });
   const scopedDeviceId = deviceId ?? intendedDeviceId;
-  const recentProjects = useNewSessionProjects({ machines: rawDevices, active: visible });
-  const startPath = useStartFolderPath(start);
   const fittingProject = useMemo(() => firstServableProject(rawDevices, recentProjects, scopedDeviceId), [recentProjects, rawDevices, scopedDeviceId]);
-  const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
+  const projectPath = pathPick ?? startPath ?? filterRoute?.path ?? (findingFolder ? "" : savedProject ?? fittingProject?.path ?? "");
   const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);
   const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
-  const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
-    ownerDeviceId: null,
-    projectPath: projectPath.trim() || null,
-  });
-  const selectedDeviceId = deviceId ?? defaultDeviceId;
+  // The folder's team, which decides whose pools and shared machines are offered (web's rule, sessionControls).
+  const activeTeam = useInboxStore((s) => s.clientState.ui?.active_team_id ?? null);
+  // A folder no project lists has no known team, so it is offered no pool.
+  const poolTeam = folderTeam(recentProjects, projectPath);
+  const sessionTeam = projectPath ? poolTeam : activeTeam;
+  // A pool picked for one team's folder does not follow to another team's, nor does the member it chose.
+  const pool = poolPick && poolPick.team === poolTeam ? poolPick : null;
+  const pickedId = poolPick && !pool ? null : deviceId;
+  const { defaultDeviceId, devices, selectedDevice, selectedDeviceId, targetDeviceId } = useMemo(
+    () => newSessionMachine(rawDevices, { picked: pickedId, intended: intendedDeviceId, projectPath, team: sessionTeam, pool: !!pool }),
+    [rawDevices, sessionTeam, pickedId, pool, intendedDeviceId, projectPath],
+  );
+  const pools = useMemo(() => (poolTeam ? poolChoices(teamMachines(rawDevices, poolTeam)) : []), [rawDevices, poolTeam]);
 
   // Deliver every launch choice to the session the sheet creates. They must ride
   // the CREATE itself, never a follow-up reconfigure: the create's server side
@@ -264,10 +300,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // setting. Read at submit time because heartbeats can reorder the devices
   // between the pick and the send.
   const launchStampsForCreate = () => ({
-    // A machine the person's default or last pick names is intent, so it is
-    // stamped like a pick; a heuristic default is left to routing.
-    target_device_id: (deviceId && deviceId !== defaultDeviceId ? deviceId : intendedDeviceId) ?? undefined,
-    model: model !== "default" ? model : undefined,
+    target_device_id: targetDeviceId,
+    ...(pool ? { target_picked: true, target_pool: pool } : {}),
+    model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined,
     effort: effort !== "default" ? effort : undefined,
     stable_mode: stableMode !== "auto" ? stableMode : undefined,
     isolated: isolated || undefined,
@@ -304,6 +339,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     setAgentId(null);
     setProjectPath("");
     setDeviceId(null);
+    setPoolPick(null);
     setModel("default");
     setEffort("default");
     setProfileChoice(NO_PROFILE);
@@ -336,8 +372,10 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // (sendMessageWhenReady), as a message typed into the stub's own composer
   // would be.
   const handleSubmit = () => {
+    if (missingAgent) return;
     const text = nativeComposerText(field.inputRef.current as { _lastNativeText?: unknown } | null, field.value).trim();
     const firstImages = images.optimisticImages();
+    if (orchestrates && !text && !images.attached) return;
     setSubmitError(null);
     const store = useInboxStore.getState();
     const agent_type = toConvexAgentType(agentId);
@@ -345,17 +383,22 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     // Bound to this render's picks, so a retry after the sheet has reset still
     // re-sends exactly what the user launched with.
     // A create linked to a priority says so when the server could not put the session on it (web's toast, an alert here).
-    const create = (stubId: string) =>
-      sayIfStartUnlinked(store.createSession({
+    const create = (stubId: string, withMemory = false) => {
+      const now = useInboxStore.getState();
+      const projectId = inheritedProjectOf(now, now.sessions[stubId]);
+      const made = sayIfStartUnlinked(store.createSession({
         agent_type,
         project_path: path,
         git_root: path,
         session_id: stubId,
+        ...(projectId ? { project_id: projectId } : {}),
         ...launchStampsForCreate(),
         // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-        ...(shareSummary ? { team_visibility: 'summary' as const } : {}),
+        ...launchSwitchArgs(launch, shareSummary, withMemory),
       }), start, (message) => appAlert("Not on the priority", message));
+      return markedWhenCreated(launch, store, stubId, made);
+    };
     let stubId: string;
     try {
       const started = store.beginOptimisticSession({
@@ -363,11 +406,14 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         projectPath: path,
         gitRoot: path,
         deferCreate: true,
+        // The one project the inbox is filtered to files the session too, unless it starts on something else.
+        inheritFilter: start || task ? undefined : {},
         create,
       });
       stubId = started.stubId;
       // Before materialize, so the marker is on the stub rows before any rekey.
       stampLabelIntent(stubId);
+      if (launch.noMemory) store.setStubNoMemory(stubId, true);
       // The stub keeps what the create links, so a heal that re-issues it links the same (web's bindComposeStart).
       if (start) bindComposeStart(store, stubId, start);
       if (task) bindComposeTask(store, stubId, task);
@@ -385,36 +431,27 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   // The launch model/effort rail for the selected agent — absent for clients
   // with no model UI (cursor, gemini), which hides the chip entirely.
   const modelCfg = hosted ? undefined : AGENT_MODEL_CONFIG[agentId];
-  const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);
-  // model_inventory is the {hash, collected_at, clients} record the daemon
-  // heartbeats (DeviceModelInventory), keyed by client id inside `clients` —
-  // never a flat id list. The literal narrowing matches the keys the contract
-  // declares; a future dynamic client extends both together.
-  const inventoryIds = agentId === "opencode" || agentId === "pi" || agentId === "antigravity"
-    ? selectedDevice?.model_inventory?.clients?.[agentId]
-    : undefined;
-  const rail = useMemo(() => {
-    if (!modelCfg) return null;
-    const base = launchRailOptions(modelCfg);
-    if (!modelCfg.dynamic) return base;
-    // Dynamic clients (opencode, pi) address an open provider/model namespace,
-    // so the picked machine's heartbeat-reported inventory is the only list that
-    // reflects what will actually launch. Default + the live featured head,
-    // mirroring web's ModelEffortMenu — the curated aliases are dropped so the
-    // same model can't appear twice under two keys.
-    const featured = featuredModelsFor(agentId, inventoryIds ?? []);
-    if (featured.length === 0) return base;
-    return {
-      models: [...base.models.filter((m) => m.key === "default"), ...featured],
-      efforts: base.efforts,
-    };
-  }, [modelCfg, inventoryIds]);
+  // An agent the machine lacks cannot start there. The one already chosen stays in view, and Send waits, with the
+  // words kept, until the agent or the machine changes.
+  const missingAgent = missingAgentReason(selectedDevice, toConvexAgentType(agentId));
+  const agentOptions = byUse.filter((a) => a.id === agentId || a.hosted || !lacksAgent(selectedDevice, a.convexType));
+  // The picked machine's own heartbeat-reported inventory is the only list that
+  // reflects what will actually launch (a dynamic client's namespace is open).
+  const inventoryIds = useMemo(() => modelInventoryIds(selectedDevice ? [selectedDevice] : [], agentId), [selectedDevice, agentId]);
+  const { pref } = useModelPreference(agentId);
+  const { defaultKey } = useDefaultModelPin(agentId);
+  const keep = useMemo(() => modelKeepKeys(pref, model, defaultKey), [pref, model, defaultKey]);
+  // Default row, featured head, catalog fallback and hidden list: modelRail decides all of it, as on the web.
+  const rail = useMemo(
+    () => (modelCfg ? modelRail({ agentType: agentId, launch: true, inventory: inventoryIds, pref, keep }) : null),
+    [modelCfg, agentId, inventoryIds, pref, keep],
+  );
   // What the machine can start decides what shows: a profile it lacks reads as the default account.
   const profile = newSessionProfile(agentId, selectedDevice, profileChoice, selectedDeviceId ?? null);
   const profileStamps = profile?.stamps ?? {};
   const profileScope = profile ? { profiles: profile.profiles, ...profile.pick, onPick: setProfileChoice } : undefined;
   const pickedProfile = profileScope?.profiles.find((p) => p.id === profile?.pick.profile);
-  const modelLabel = pickedProfile ? profile?.pick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === model)?.label ?? "Default";
+  const modelLabel = pickedProfile ? profile?.pick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === (model === "default" && defaultKey ? defaultKey : model))?.label ?? rail?.hidden.find((m) => m.key === model)?.label ?? "Default";
 
   // Pre-create filing. The pill shows where the session will actually land —
   // the explicit pick when there is one, else the focused chip's bucket the
@@ -446,7 +483,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const pickFolder = (path: string) => {
     const listed = recentProjects.find((p) => p.path === path);
     const route = listed ? routeProjectPick(rawDevices, listed, { selectedDeviceId }) : null;
-    if (route?.moved) setDeviceId(route.deviceId);
+    if (route?.moved) { setDeviceId(route.deviceId); setPoolPick(null); }
     setProjectPath(route?.path ?? path);
     setFolderQuery("");
     setFolderSearching(false);
@@ -500,7 +537,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   );
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <CoverModal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       {/* An Android Modal renders outside the app's root view, so the
           composer's gesture-handler send button needs a root of its own. */}
       <GestureHandlerRootView style={{ flex: 1 }}>
@@ -526,14 +563,15 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               />
             </RNView>
           ) : (<>
+          {orchestrates ? <OrchestratorIntro priority={orchestrates} /> : null}
           <RNView style={modalStyles.prompt}>
-            {/* Starting a session needs no words: send is live unless a file is still uploading. */}
+            {/* Starting a session needs no words: send is live unless a file is still uploading. An orchestrator starts with its first message. */}
             <MessageComposer
               field={field}
               images={images}
-              placeholder={`Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
-              canSend={!images.filesUploading}
-              onSend={images.filesUploading ? () => {} : handleSubmit}
+              placeholder={orchestrates ? "What should it take on first?" : `Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
+              canSend={!images.attaching && !missingAgent && !findingFolder && (!orchestrates || !!field.value.trim() || images.attached)}
+              onSend={images.attaching || missingAgent || findingFolder ? () => {} : handleSubmit}
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}
             />
@@ -542,7 +580,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
               with the hosted assistant among them, wrapped so every one is in
               view. It stays when the assistant is picked, so the pick can be
               undone. */}
-          {onlyHosted ? null : agentChipsEl}
+          {onlyHosted || orchestrates ? null : agentChipsEl}
+          {missingAgent ? <RNText style={modalStyles.errorText}>{missingAgent}</RNText> : null}
+          {orchestrates ? null : (<>
           {folderSearching ? (
             <RNView style={modalStyles.folderSearch}>
               <FontAwesome name="search" size={13} color={Theme.textMuted0} />
@@ -614,6 +654,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             </RNText>
           )}
 
+          {findingFolder ? <RNText style={modalStyles.hintText}>Finding the project's folder. You can also pick one.</RNText> : null}
+
           {/* The rest folds into one card: a row per choice, each opening its
               own picker. The machine row shows even with one machine, so where
               the session runs is always in view. */}
@@ -621,7 +663,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             {devices.length > 0 && (
               <SettingRow
                 label="Machine"
-                value={selectedDevice ? deviceDisplayName(selectedDevice) : "Auto"}
+                value={pool ? pool.name : selectedDevice ? deviceDisplayName(selectedDevice) : "Auto"}
                 dot={selectedDevice ? (selectedDevice.online ? Theme.green : Theme.textMuted0) : undefined}
                 onPress={() => setOpenSheet("machine")} code={!!selectedDevice}
               />
@@ -633,14 +675,11 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
                 onPress={() => setModelSheetVisible(true)}
               />
             )}
-            <SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} />
-            <RNView style={[modalStyles.settingRow, modalStyles.settingRowLast]}>
-              <RNText style={modalStyles.settingLabel}>Isolated worktree</RNText>
-              <RNView style={modalStyles.switchSlot}>
-                <SettingsSwitch value={isolated} onValueChange={setIsolated} />
-              </RNView>
-            </RNView>
+            <ContextRowSlot launch={launch}><SettingRow label="Context" value={stableModeItem.label} onPress={() => setOpenSheet("context")} /></ContextRowSlot>
+            <NewSessionSwitchRow label="Isolated worktree" value={isolated} onValueChange={setIsolated} testID="new-session-isolated" />
+            <NewSessionSwitchRows launch={launch} agentType={toConvexAgentType(agentId)} deviceId={targetDeviceId} />
           </RNView>
+          </>)}
           {/* Today's screenshots, offered under the choices so they never
               read as already attached to the prompt. */}
           <RecentScreenshots
@@ -649,28 +688,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           />
           </>)}
 
-          {labels.length > 0 && (
-            <RNView style={modalStyles.labelPillRow}>
-              <TouchableOpacity
-                style={[modalStyles.labelPill, !chosenLabel && modalStyles.labelPillEmpty]}
-                onPress={openBucketPicker}
-                activeOpacity={0.7}
-              >
-                {chosenLabel ? (
-                  <>
-                    <RNView style={[modalStyles.labelPillDot, { backgroundColor: labelHexColor(chosenLabel.name) }]} />
-                    <RNText style={[modalStyles.labelPillText, { color: labelHexColor(chosenLabel.name) }]} numberOfLines={1}>
-                      {chosenLabel.name}
-                    </RNText>
-                  </>
-                ) : (
-                  <RNText style={modalStyles.labelPillText}>{hosted ? 'Add a label' : '+ label'}</RNText>
-                )}
-              </TouchableOpacity>
-            </RNView>
-          )}
+          {labels.length > 0 && !orchestrates && <LabelPill label={chosenLabel} empty={hosted ? 'Add a label' : '+ label'} onPress={openBucketPicker} />}
 
-          {start?.priority && !hosted ? (
+          {start?.priority && !hosted && !orchestrates && !launch.temporary ? (
             <StartLinkNotice priority={start.priority} path={projectPath.trim()} shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)} />
           ) : null}
 
@@ -684,6 +704,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             visible={modelSheetVisible}
             onClose={() => setModelSheetVisible(false)}
             models={rail.models}
+            hidden={rail.hidden}
+            agentType={agentId}
             efforts={rail.efforts}
             modelKey={model}
             effortKey={effort === "default" ? null : effort}
@@ -698,20 +720,29 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
           visible={openSheet === "machine"}
           onClose={() => setOpenSheet(null)}
           title="Machine"
-          options={devices.map((d) => ({
+          options={[...pools.map((p) => ({
+            key: `pool:${p.key}`,
+            label: p.name,
+            hint: `${p.members.length} machine${p.members.length === 1 ? "" : "s"}`,
+            dim: false,
+            leading: <RNView style={[modalStyles.machineDot, { backgroundColor: p.members.some((d) => d.online) ? Theme.green : Theme.textMuted0 }]} />,
+          })), ...devices.map((d) => ({
             key: d.device_id,
             label: deviceDisplayName(d),
             hint: machineLacksProject(d, currentProject) ? `No ${folderName(currentProject!.path)}` : d.online ? undefined : "Offline",
             dim: !d.online,
             leading: <RNView style={[modalStyles.machineDot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />,
-          }))}
-          selectedKey={selectedDeviceId ?? null}
-          onSelect={(id) => {
-            setDeviceId(id === defaultDeviceId ? null : id);
+          }))]}
+          selectedKey={pool ? `pool:${JSON.stringify([pool.team, pool.name])}` : selectedDeviceId ?? null}
+          onSelect={(key) => {
+            const inPool = pools.find((p) => `pool:${p.key}` === key)?.pick();
+            const id = inPool?.device_id ?? key;
+            setPoolPick(inPool?.routing_pool ?? null);
+            setDeviceId(id === defaultDeviceId && !inPool ? null : id);
             // "Last used" for the next new session, on every device.
             useInboxStore.getState().updateClientUI({ last_picked_device_id: id });
             const picked = devices.find((d) => d.device_id === id);
-            if (picked && currentProject) setProjectPath(projectPathOnPick(picked, currentProject));
+            if (picked && currentProject && !inPool) setProjectPath(projectPathOnPick(picked, currentProject));
             setSubmitError(null);
           }}
         />
@@ -725,7 +756,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         />
       </KeyboardAvoidingView>
       </GestureHandlerRootView>
-    </Modal>
+    </CoverModal>
   );
 }
 
@@ -799,26 +830,10 @@ const modalStyles = themedStyles((Theme) => StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: Theme.borderLight,
   },
-  settingRowLast: { borderBottomWidth: 0, justifyContent: "space-between" },
-  switchSlot: { height: 48, justifyContent: "center" },
   settingLabel: { fontSize: 14, color: Theme.textMuted, fontWeight: "500" },
   settingValueWrap: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0 },
   settingValue: { fontSize: 14, color: Theme.text, fontWeight: "600", flexShrink: 1 },
   machineDot: { width: 7, height: 7, borderRadius: 4 },
-  labelPillRow: { flexDirection: "row", marginTop: Spacing.md },
-  labelPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: Theme.borderLight,
-  },
-  labelPillEmpty: { borderStyle: "dashed" },
-  labelPillDot: { width: 6, height: 6, borderRadius: 2 },
-  labelPillText: { fontSize: 12, color: Theme.textMuted0, fontWeight: "500" },
   errorText: {
     color: Theme.red,
     fontSize: 13,

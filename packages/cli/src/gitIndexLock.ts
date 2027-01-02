@@ -93,7 +93,9 @@ export function clearStaleIndexLock(cwd: string, output: string | null | undefin
   if (r.status !== 0 || !top || !gitPath) return false;
   const lock = path.resolve(cwd, gitPath);
   // Only the worktree's own index lock: a temporary index (GIT_INDEX_FILE) or another repository's is not ours to judge.
-  if (path.resolve(cwd, named) !== lock) return false;
+  // Git names it by its real path, which is not always the path the caller gave (/var is /private/var on a Mac).
+  const real = (p: string) => path.join(realOr(path.dirname(p)), path.basename(p));
+  if (real(path.resolve(cwd, named)) !== real(lock)) return false;
   let mtimeMs: number;
   try { mtimeMs = fs.statSync(lock).mtimeMs; } catch { return true; } // gone since git failed: the retry can take it
   const ageMs = now - mtimeMs;

@@ -3,7 +3,7 @@
 // fields (blocked_by, waits, found_during, superseded_by, related) all land
 // here, so the timeline reads one row shape whatever wrote the change.
 
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { storeList } from "@codecast/shared/tasks";
 
@@ -54,4 +54,10 @@ export async function recordTaskChange(
       created_at: at,
     });
   }
+}
+
+/** What an edit moves, for recordTaskChange: `next` holds the fields it set, and one left undefined was not touched. */
+export function taskMoves(task: Partial<Doc<"tasks">>, next: Record<string, unknown>): TaskFieldChange[] {
+  const was: Record<string, unknown> = { ...task, parent: task.parent_id, review_verdict: task.review_verdict?.verdict };
+  return Object.entries(next).flatMap(([field, value]): TaskFieldChange[] => (value === undefined ? [] : [[field, was[field], value]]));
 }

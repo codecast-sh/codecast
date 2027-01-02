@@ -1,0 +1,4 @@
+# For `bun test` from the top of the repo (scripts/, infra/, .codecast/quick-tests.toml); each package has its own.
+# Each test process gets its own temp folder, removed when it ends.
+[test]
+preload = ["./scripts/ci/run-temp-folder-preload.ts"]

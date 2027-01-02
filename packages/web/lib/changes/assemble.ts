@@ -8,12 +8,16 @@
 // `reach_ref`, which the hook resolves (useDeployReach) and lays on with
 // `withReach`. Pure, with relative imports only.
 import type { CheckoutRow, CheckoutSession } from "@codecast/shared/contracts/checkouts";
-import type { CommitCiState, QueueCommit } from "@codecast/shared/contracts/deployTargets";
+import type { CommitCiState, QueueCommit, ShippingRun } from "@codecast/shared/contracts/deployTargets";
 import type { DeployReach } from "@codecast/shared/contracts/deployReach";
+import { changeRefOf } from "@codecast/shared/contracts/codeChange";
 import { parseRepoObjectId } from "@codecast/shared/entities";
 import { commitPageHref, prPageHref, repoCompareHref } from "../repoView";
 import { deploysFocusHref } from "../deploys/focus";
 import type { ChangeFacts, ChangeWriter } from "./lifecycle";
+import { joinRecords, type ChangeRecords } from "./joinRecords";
+import type { ChangeBy } from "./owner";
+import type { CodeChangeView } from "./record";
 import { finishedAt, isMerged, prActive, pullRequestFacts, type ChangePullRequest } from "./pullRequest";
 
 export type { ChangePullRequest } from "./pullRequest";
@@ -39,12 +43,14 @@ export type RepoChangeRows = {
   branches?: { default_branch: string; branches: ReadonlyArray<ChangeBranchRow>; truncated?: boolean } | null;
   /** A session's title in the viewer's own store: a team row never carries one. */
   titleOf?: (conversationId: string) => string | null | undefined;
+  /** The changes the store holds as objects (chg-N), which take in the rows worked out here (joinRecords). */
+  records?: ChangeRecords;
 };
 
-export type ChangeWriterLink = { conversation_id: string | null; title: string | null; state: ChangeWriter["state"]; href: string | null };
+export type ChangeWriterLink = { conversation_id: string | null; short_id?: string; title: string | null; state: ChangeWriter["state"]; href: string | null };
 
 export type ChangeLinks = {
-  /** Where the chip opens: the pull request, else the branch's compare page, else the commit; null for a pass. */
+  /** Where the chip opens: the change's own page, else the pull request, else the branch's compare page, else the commit; null for a pass. */
   href: string | null;
   pr: string | null;
   /** The deploys that carry it (dp-N), once its reach is laid on. */
@@ -55,7 +61,9 @@ export type ChangeLinks = {
 };
 
 export type AssembledChange = {
-  /** Stable per change: `branch:<name>`, `pr:<N>`, `commit:<sha>`, `pass:<device>:<path>`. */
+  /** The change as an object, when it has a record: its title, its page and how it ended. */
+  record?: CodeChangeView;
+  /** Stable per change: `change:<chg-N>`, or for one with no record `branch:<name>`, `pr:<N>`, `commit:<sha>`, `pass:<device>:<path>`. */
   key: string;
   repository: string;
   facts: ChangeFacts;
@@ -65,6 +73,12 @@ export type AssembledChange = {
   writers: ChangeWriterLink[];
   /** Which checkout holds it, short (`budget-checks · Ashot Main Mac`); null when no checkout does. */
   where: string | null;
+  /** Who made it, for a row no record owns (owner.ts). */
+  by?: ChangeBy;
+  /** The flow run carrying it to main, as the Deploys page reads one (runRows.ts). */
+  ship?: ShippingRun;
+  /** A commit on main's own subject, less the pull request it names: what one no record holds is called. */
+  subject?: string;
   /** When anyone last worked on it: a session's write, a pull request's update, a commit, a merge. 0 when unknown. */
   updated_at: number;
   /** What a reference can name it by (findChange). */
@@ -81,11 +95,14 @@ const sameSha = (a: string | null | undefined, b: string | null | undefined) =>
 const conversationHref = (id: string | null) => (id ? `/conversation/${id}` : null);
 /** The default branch a checkout is compared with: `origin/main` → `main`. */
 const defaultOf = (row: CheckoutRow, fallback: string) => (row.upstream ? row.upstream.replace(/^[^/]+\//, "") : fallback);
+const SUBJECT_PR = /\(#(\d+)\)\s*$/;
 /** A commit subject's pull request: `Fix the thing (#4465)`. */
 const subjectPr = (subject: string) => {
-  const m = /\(#(\d+)\)\s*$/.exec(subject);
+  const m = SUBJECT_PR.exec(subject);
   return m ? Number(m[1]) : null;
 };
+/** The subject itself, without it. */
+const subjectWords = (subject: string) => subject.split("\n")[0]!.replace(SUBJECT_PR, "").trim();
 
 /**
  * The newest work in these checkouts: a session's last write, else (no session holds edits: they are committed, or
@@ -169,7 +186,8 @@ export function assemble(rows: RepoChangeRows): AssembledChange[] {
   }
 
   function passChange(row: CheckoutRow): AssembledChange {
-    const writers = checkoutWriters([row], titleOf);
+    // The one at it last leads: a list opens the first the reader can name.
+    const writers = checkoutWriters([{ ...row, uncommitted: { ...row.uncommitted, sessions: [...row.uncommitted.sessions].sort((a, b) => b.last_activity - a.last_activity) } }], titleOf);
     return base(`pass:${row.device_id}:${row.path}`, {
       vehicle: { kind: "pass", folder: row.path, sessions: row.uncommitted.sessions.length, files: row.uncommitted.total },
       work: { uncommitted: row.uncommitted.total, ahead: row.ahead, pushed: false, writers: factWriters(writers) },
@@ -177,6 +195,7 @@ export function assemble(rows: RepoChangeRows): AssembledChange[] {
       links: { href: null, pr: null, deploys: [], ci_run: null, action: null },
       writers,
       where: `${basename(row.path)} · ${deviceName(row)}`,
+      by: { devices: [row.device_id] },
       updated_at: lastWrite([row]),
       // Its head is main's: a sha names the commit on main, never this checkout's uncommitted work.
       refs: { branch: null, pr: null, shas: [] },
@@ -216,6 +235,7 @@ export function assemble(rows: RepoChangeRows): AssembledChange[] {
       links: { href: prHref ?? repoCompareHref(repository, defaultOf(fresh, fallbackDefault), name), pr: prHref, deploys: [], ci_run: null, action: null },
       writers,
       where: `${basename(fresh.path)} · ${deviceName(fresh)}${others > 0 ? ` +${others}` : ""}`,
+      by: { login: pr?.author_github_username, devices: group.map((r) => r.device_id) },
       updated_at: Math.max(lastWrite(group), pr ? prActive(pr) : 0, remote.get(name)?.committed_at ?? 0),
       refs: { branch: name, pr: pr?.number ?? null, shas: [fresh.head_sha, pr?.head_sha, pr?.merge_commit_sha].filter((s): s is string => !!s) },
     }));
@@ -241,6 +261,7 @@ export function assemble(rows: RepoChangeRows): AssembledChange[] {
       reach_ref,
       links: { href: prHref, pr: prHref, deploys: [], ci_run: null, action: null },
       writers,
+      by: { login: pr.author_github_username },
       updated_at: prActive(pr),
       refs: { branch: pr.head_ref ?? null, pr: pr.number, shas: [pr.head_sha, pr.merge_commit_sha].filter((s): s is string => !!s) },
     }));
@@ -291,6 +312,8 @@ export function assemble(rows: RepoChangeRows): AssembledChange[] {
           links: { href, pr: prN != null ? prPageHref(repository, prN) : null, deploys: [], ci_run: c.ci === "failed" ? c.ci_url ?? null : null, action: null },
           writers,
           where: null,
+          subject: subjectWords(c.subject),
+          by: { people: c.session?.user_id ? [c.session.user_id] : [], author: c.author },
           updated_at: c.at,
           refs: { branch: null, pr: prN, shas: [sha] },
         }));
@@ -298,7 +321,8 @@ export function assemble(rows: RepoChangeRows): AssembledChange[] {
     }
   }
 
-  return out.sort((a, b) => b.updated_at - a.updated_at || a.key.localeCompare(b.key));
+  const all = rows.records?.changes.length ? joinRecords(out, rows.records, { repository, pullRequests: prs, deploys, endedSince: now - RECENT_FINISHED_MS }) : out;
+  return all.sort((a, b) => b.updated_at - a.updated_at || a.key.localeCompare(b.key));
 }
 
 /**
@@ -310,34 +334,47 @@ function isWorktree(row: CheckoutRow, all: ReadonlyArray<CheckoutRow>): boolean 
   return all.some((o) => o !== row && o.device_id === row.device_id && row.path.startsWith(`${o.path.replace(/\/+$/, "")}/`));
 }
 
-/** A landed change with its reach laid on: the facts lifecycle reads, and the deploys that carry it as links. */
-export function withReach(change: AssembledChange, reach: DeployReach | null | undefined, read = true): AssembledChange {
+/**
+ * A landed change with its reach laid on: the facts lifecycle reads, and the deploys that carry it as links. `read` is
+ * `none` or `unreadable` where its read answered with nothing or failed: neither says that it touches no target.
+ */
+export function withReach(change: AssembledChange, reach: DeployReach | null | undefined, read: boolean | "none" | "unreadable" = true): AssembledChange {
   if (!change.reach_ref) return change;
   // Landed, and its reach not read yet: it says so rather than reading as touching nothing.
-  if (!read) return { ...change, facts: { ...change.facts, reach_pending: true } };
-  if (!reach) return change;
+  if (read !== true) {
+    // Its own read may have said already (a change with a record).
+    const own = change.record?.reach_read;
+    if (own) return own === "read" ? withReach(change, change.record?.reach) : change;
+    // A repository with no targets answers with nothing too, and there landing is the end.
+    if (read && change.facts.deploys === false) return { ...change, facts: { ...change.facts, reach_read: "read" } };
+    return { ...change, facts: { ...change.facts, reach_read: read || "loading" } };
+  }
+  if (!reach) return { ...change, facts: { ...change.facts, reach_read: "read" } };
   const ids = [...new Set(reach.targets.flatMap((t) => [t.deploy?.short_id, t.now?.short_id]).filter((s): s is string => !!s))];
   return {
     ...change,
-    facts: { ...change.facts, reach },
+    facts: { ...change.facts, reach, reach_read: "read" },
     links: { ...change.links, deploys: ids.map((id) => ({ id, href: deploysFocusHref({ focus: { kind: "deploy", id } }) })) },
   };
 }
 
 /**
- * The change a reference names: a branch name, `#N`, `owner/repo#N`, a sha prefix of 7 or more, or `owner/repo@sha`.
+ * The change a reference names: `chg-N`, a branch name (the change on it now, before one that ended there), `#N`, `owner/repo#N`, a sha prefix of 7 or more, or `owner/repo@sha`.
  * A full reference to another repository names none.
  */
 export function findChange(changes: ReadonlyArray<AssembledChange>, ref: string): AssembledChange | null {
   const r = ref.trim();
   if (!r) return null;
+  const chg = changeRefOf(r);
+  if (chg) return changes.find((c) => c.record?.short_id === chg) ?? null;
   const byPr = (n: number, repo?: string) => changes.find((c) => (!repo || c.repository === repo) && c.refs.pr === n) ?? null;
   const bySha = (sha: string, repo?: string) => changes.find((c) => (!repo || c.repository === repo) && c.refs.shas.some((s) => sameSha(s, sha))) ?? null;
   const obj = parseRepoObjectId(r);
   if (obj) return obj.type === "pr" ? byPr(obj.number, obj.repository) : bySha(obj.sha, obj.repository);
   const hash = /^#(\d+)$/.exec(r);
   if (hash) return byPr(Number(hash[1]));
-  const branch = changes.find((c) => c.refs.branch === r);
+  const onBranch = changes.filter((c) => c.refs.branch === r);
+  const branch = onBranch.find((c) => c.facts.land?.state !== "landed" && !c.facts.closed) ?? onBranch[0];
   if (branch) return branch;
   return /^[0-9a-f]{7,40}$/i.test(r) ? bySha(r) : null;
 }

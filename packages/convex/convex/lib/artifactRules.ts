@@ -1,4 +1,4 @@
-// The pure rules of a published page: size limits, its address, the line diff
+// The pure rules of a published page: size limits, its address, its files' types, the line diff
 // for ?diff=A..B, the access summary a row shows, and the refusal a team-gated
 // page gives. Leaf module, so the page routes (artifactsHttp, mounted by
 // http.ts) and sessionDecisions read them without loading artifacts.ts, which
@@ -15,6 +15,47 @@ export const MAX_DOCUMENT_MB = MAX_DOCUMENT_BYTES / 1024 / 1024;
 
 export function artifactUrl(slug: string): string {
   return `${siteUrl()}/a/${slug}`;
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  json: "application/json",
+  txt: "text/plain; charset=utf-8",
+  md: "text/plain; charset=utf-8",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  m4v: "video/mp4",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
+  pdf: "application/pdf",
+  wasm: "application/wasm",
+  csv: "text/csv; charset=utf-8",
+};
+
+/** The type a page's file is served with, by its extension. */
+export function contentTypeFor(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +128,8 @@ export function lineDiff(aText: string, bText: string): { ops: DiffOp[]; truncat
 export function accessSummary(a: Doc<"artifacts">) {
   return {
     team_only: !!a.team_gate,
+    // Published with a decision card, and still opens only for that card's team (lib/cardPages).
+    card_only: !!a.card_gate,
     has_password: !!a.password_hash,
     email_gate: !!a.email_gate,
     expires_at: a.expires_at ?? null,

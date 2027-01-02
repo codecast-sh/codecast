@@ -1,6 +1,6 @@
 // An issue under a Jira security level hides from some of the people who can see the project, and the team is those people and
 // more. Such an issue is not imported (its comments neither), and a task already held that becomes restricted stops syncing and
-// has its synced content taken out of every copy codecast keeps (issue-sync.md S14).
+// has its synced content taken out of every copy codecast keeps (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { restrictedTitle } from "./lib/issueRestricted";

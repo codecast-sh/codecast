@@ -1,9 +1,10 @@
+import { personNameFor } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { checkConversationAccess } from "./privacy";
+import { checkConversationAccess, isTeamMember } from "./privacy";
 
 // ── Collaboration grants ──
 // A shared link lets anyone read a conversation, and any signed-in viewer co-write
@@ -26,6 +27,23 @@ async function getGrant(
     .first();
 }
 
+// The read grant a bring-in left (sessionTags.bringInCore), if this person was brought in.
+async function bringInRead(ctx: { db: any }, conversationId: Id<"conversations">, userId: Id<"users">): Promise<any | null> {
+  const read = await ctx.db
+    .query("conversation_read_grants")
+    .withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", conversationId).eq("user_id", userId))
+    .first();
+  return read?.source === "bring_in" ? read : null;
+}
+
+// A bring-in grants inside the team, so its send grant ends when the person
+// leaves it. One approved for a link recipient names no team and stands.
+async function grantStands(ctx: { db: any }, conversationId: Id<"conversations">, userId: Id<"users">): Promise<boolean> {
+  if (!(await bringInRead(ctx, conversationId, userId))) return true;
+  const conversation = await ctx.db.get(conversationId);
+  return !!conversation?.team_id && (await isTeamMember(ctx, userId, conversation.team_id));
+}
+
 // The send-side gate, called from performSessionSend. True only for a live,
 // owner-approved grant — a denied/revoked/requested row does not let a send through.
 export async function hasGrantedSendAccess(
@@ -34,7 +52,7 @@ export async function hasGrantedSendAccess(
   userId: Id<"users">
 ): Promise<boolean> {
   const grant = await getGrant(ctx, conversationId, userId);
-  return grant?.status === "granted";
+  return grant?.status === "granted" && (await grantStands(ctx, conversationId, userId));
 }
 
 // What this conversation lets the *current* viewer do with the composer. The
@@ -63,7 +81,7 @@ export const mySendAccess = query({
     if (access !== "shared") return { level: "denied" as const };
 
     const grant = await getGrant(ctx, conversation._id, userId);
-    if (!grant) return { level: "shared" as const };
+    if (!grant || (grant.status === "granted" && !(await grantStands(ctx, conversation._id, userId)))) return { level: "shared" as const };
     return { level: grant.status as "requested" | "granted" | "denied" | "revoked", grant_id: grant._id };
   },
 });
@@ -91,11 +109,11 @@ export const requestSendAccess = mutation({
     if (access !== "shared") throw new Error("This conversation isn't shared with you");
 
     const user = await ctx.db.get(userId);
-    const name = user?.name || user?.github_username || user?.email || "A teammate";
+    const name = personNameFor(user, null);
     const image = user?.image || user?.github_avatar_url;
 
     const existing = await getGrant(ctx, conversationId, userId);
-    if (existing?.status === "granted") return { level: "granted" as const, grant_id: existing._id };
+    if (existing?.status === "granted" && (await grantStands(ctx, conversationId, userId))) return { level: "granted" as const, grant_id: existing._id };
 
     const now = Date.now();
     let grantId: Id<"collab_grants">;
@@ -152,6 +170,11 @@ export const decideSendAccess = mutation({
       throw new Error("Only the session owner can decide this");
     }
 
+    // Approved again after they left the team, it is a link recipient's grant from here on: what the bring-in left goes.
+    if (args.allow && !(await grantStands(ctx, grant.conversation_id, grant.grantee_user_id))) {
+      const read = await bringInRead(ctx, grant.conversation_id, grant.grantee_user_id);
+      if (read) await ctx.db.delete(read._id);
+    }
     await ctx.db.patch(args.grant_id, {
       status: args.allow ? ("granted" as const) : ("denied" as const),
       updated_at: Date.now(),
@@ -176,8 +199,8 @@ export const revokeSendAccess = mutation({
 
     await ctx.db.patch(args.grant_id, { status: "revoked" as const, updated_at: Date.now() });
     // A bring-in (sessionTags.ts) gave reading with this grant; revoking ends both. A comment mention's grant stays.
-    const read = await ctx.db.query("conversation_read_grants").withIndex("by_conversation_user", (q: any) => q.eq("conversation_id", grant.conversation_id).eq("user_id", grant.grantee_user_id)).first();
-    if (read?.source === "bring_in") await ctx.db.delete(read._id);
+    const read = await bringInRead(ctx, grant.conversation_id, grant.grantee_user_id);
+    if (read) await ctx.db.delete(read._id);
     return { status: "revoked" };
   },
 });

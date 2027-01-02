@@ -1,0 +1,26 @@
+{
+  "name": "guidance title-trigger",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:title-trigger"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:title-trigger",
+    "title": "guidance title-trigger"
+  },
+  "asOf": "2026-12-27T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/title-trigger.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "13207a71-5021-55be-9af4-a88f6d38b918",
+  "createdAt": "2026-12-27T21:00:00.000Z"
+}

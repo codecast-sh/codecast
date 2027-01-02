@@ -18,6 +18,7 @@ import type {
   TaskDiff,
 } from "../issueMapping";
 import type { ConnectionEndpoint } from "../issueEndpoint";
+import type { TrackerFieldSpec } from "@codecast/shared/contracts/trackerFields";
 
 /** Which connection a call acts through: the work's team, else the acting user (issueSync.tokenFor's rule). */
 export type ProviderScope = {
@@ -63,7 +64,7 @@ export type AdapterExternal = {
   team_id?: string;
   /** The provider's container id for the issue (a Kaneo project). */
   project_id?: string;
-  /** What the provider held per synced field at the last look or push of ours (issue-sync.md S13, S14). */
+  /** What the provider held per synced field at the last look or push of ours (issue-sync.md S13, S15). */
   seen?: Record<string, string>;
 };
 
@@ -120,6 +121,8 @@ export type WebhookRequest = {
   header: (name: string) => string | null;
   /** The signing secret from the deployment; undefined when it is not configured. */
   secret: string | undefined;
+  /** A second secret also accepted while the first is being replaced (lib/previousSecret). */
+  previousSecret?: string | null;
   /** Epoch ms, for the replay window; tests pass a fixed one. */
   now?: number;
 };
@@ -142,6 +145,18 @@ export interface IssueProviderAdapter {
    * override could only send it elsewhere.
    */
   readonly customEndpoint: boolean;
+  /**
+   * The fields this tracker has that a task does not (S14): the one description the screens draw from,
+   * shared/contracts/trackerFields. Read-only for now (`editable: false`).
+   */
+  readonly fields: readonly TrackerFieldSpec[];
+  /**
+   * Whose clock stamps a read's `remote_updated_at`: the "provider"'s own update time, or "read", the moment
+   * we read it (a provider that stamps none, Kaneo). A newer read of the same values moves a row's time only
+   * on the provider's clock, so a read-stamped provider's reconcile writes nothing for a task that did not change.
+   */
+  readonly fieldClock: "provider" | "read";
+
   /**
    * The provider carries no parent for an issue that we mirror, so a parent set here is ours: a read never moves or clears it
    * (otherwise every read of a sub-task a person nested under another task would take it out again).
@@ -187,7 +202,7 @@ export interface IssueProviderAdapter {
   pull(
     conn: ProviderConn,
     source: AdapterSource,
-    opts: { since?: number; resume: PullResume; maxPages: number },
+    opts: { since?: number; resume: PullResume; maxPages: number; /** Hand over the issues alone, and make no request for a comment. */ withoutComments?: boolean },
     apply: (issue: NormalizedIssue, comments: NormalizedComment[]) => Promise<void>,
   ): Promise<{ next?: PullResume; seen?: string[]; wait?: number }>;
 

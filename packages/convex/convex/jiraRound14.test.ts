@@ -1,4 +1,4 @@
-// The rules of round 14 (issue-sync.md S14): a push stops when a level took the task out, a comment of ours is linked only to the comment it is, `unconfirmed` keeps an edit its first push has
+// The rules of round 14 (issue-sync.md S15): a push stops when a level took the task out, a comment of ours is linked only to the comment it is, `unconfirmed` keeps an edit its first push has
 // not reached, and the rules of round 13 that had no test that goes red without them.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { api, internal } from "./_generated/api";

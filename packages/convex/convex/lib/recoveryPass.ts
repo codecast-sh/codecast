@@ -7,9 +7,10 @@
 // anything else, so a covered check commits on one small read. Only passes
 // write it, never the message or heartbeat paths, whose writes would contend.
 import type { Doc, Id } from "../_generated/dataModel";
-import { blockedAt, earliestUsageResetAt } from "../ccAccountsShared";
+import { blockedAt, earliestUsageResetAt, THROTTLE_CONTINUE_BATCH, THROTTLE_CONTINUE_SPACING_MS } from "../ccAccountsShared";
 import { DAEMON_COMMAND_TTL_MS, isUsageExhausted, type CcUsage } from "@codecast/shared/contracts";
 import { hasModelRoom } from "./modelRoom";
+import { LATE_MS } from "./optionalWork";
 
 /** How long after a check came due a pass must start to answer for it: long
  *  enough that the write which booked the check has committed. */
@@ -44,6 +45,41 @@ export async function readRecoveryPass(
     .first();
 }
 
+/**
+ * How many stopped sessions to wake together and how long to wait before the next group, from how late scheduled jobs
+ * start (jobLagMs; null when nothing measured it). Every woken session books jobs of its own, so while jobs are late,
+ * by the limit that also leaves optional work out, one wakes at a time. It never stops altogether (ct-120879).
+ */
+export function wakePace(lagMs: number | null): { batch: number; spacing: number } {
+  return lagMs !== null && lagMs > LATE_MS
+    ? { batch: 1, spacing: LATE_MS }
+    : { batch: THROTTLE_CONTINUE_BATCH, spacing: THROTTLE_CONTINUE_SPACING_MS };
+}
+
+/**
+ * The time the next group of a person's stopped sessions may be woken, at `after` or later. All their machines share
+ * one line, so a reset that frees sessions on twenty hosts wakes them at one pace and not at twenty. Three kinds of
+ * session do not wait in it: the first one of each machine, which tests the account; a session a person waits for
+ * (wakeRank 0); and the others in a group that such a session leads. A machine still wakes one group at a time, so a
+ * hundred sessions that people started on twenty hosts go out in up to twenty groups at once.
+ * Times taken while jobs ran late can lie far ahead, so once the gap has halved the line starts again from `after`.
+ */
+export async function reserveWake(ctx: { db: any }, userId: Id<"users">, after: number, spacing: number): Promise<number> {
+  const row = await readRecoveryPass(ctx, { user_id: userId });
+  const at = (row?.wake_spacing ?? 0) >= 2 * spacing ? after : Math.max(after, row?.next_wake_at ?? 0);
+  const next = { next_wake_at: at + spacing, wake_spacing: spacing };
+  if (row) await ctx.db.patch(row._id, next);
+  else await ctx.db.insert("recovery_passes", { user_id: userId, started_at: 0, ...next });
+  return at;
+}
+
+/** The staged limit release a machine has under way, as the clients read it (blockedForPerson). */
+export function releaseInFlight(state: Doc<"devices">["cc_auto_switch_state"]): { ids: Id<"conversations">[]; since: number; next_at: number } | undefined {
+  const probe = state?.limit_probe;
+  if (!probe?.staged?.length || !state?.throttle_check_at) return undefined;
+  return { ids: probe.staged, since: probe.at, next_at: state.throttle_check_at };
+}
+
 export type RecoveryDelivery = {
   sentIds: Id<"conversations">[];
   restartIds?: Map<Id<"conversations">, Id<"daemon_commands">>;
@@ -55,7 +91,9 @@ type Turn = NonNullable<Doc<"recovery_passes">["turns"]>[number];
 // An independent check can retry a skipped send. The follow-ups it books
 // share a start time so a row that cannot move yields to the next batch.
 // A queued command needs stronger evidence, even after its TTL has elapsed.
-export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, claude?: Account, codex?: Account) {
+// `heldSince`: when the person picked the account the fleet is on. The turns
+// since then outlive their park, so a session it refuses again is known.
+export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, claude?: Account, codex?: Account, heldSince?: number) {
   const turns = new Map(pass?.turns?.map((t) => [t.id, t]));
   const accountFor = (c: Park) => c.agent_type === "codex" ? codex : claude;
   const eligible = (c: Park, started?: number) => {
@@ -84,6 +122,11 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
   }
   // A staged release checks only whether this probe already sent the row.
   const waiting = (c: Park, since: number) => (turns.get(c._id)?.at ?? -1) < since || blockedAt(c) > since;
+  /** Continued under the person's hold already: parked again, it was refused. */
+  const triedUnderHold = (c: Park) => {
+    const t = turns.get(c._id);
+    return heldSince !== undefined && !!t && !t.skipped && t.at >= heldSince;
+  };
   const recoveredModel = (c: Park, family: string) => {
     const t = turns.get(c._id);
     return !!t?.reset_at && t.at >= blockedAt(c) && t.reset_at <= now &&
@@ -93,7 +136,7 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
     if (!pass || !considered.length) return;
     const stopped = new Set(blocked.map((c) => c._id));
     const sent = new Set(delivery.sentIds);
-    for (const id of turns.keys()) if (!stopped.has(id)) turns.delete(id);
+    for (const [id, t] of turns) if (!stopped.has(id) && (heldSince === undefined || t.at < heldSince)) turns.delete(id);
     for (const c of considered) {
       const account = target ?? accountFor(c);
       const turn: Turn = {
@@ -107,7 +150,7 @@ export function recoveryTurns(pass: Doc<"recovery_passes"> | null, now: number, 
     }
     await ctx.db.patch(pass._id, { turns: [...turns.values()] });
   }
-  return { candidates, waiting, recoveredModel, record };
+  return { candidates, waiting, triedUnderHold, recoveredModel, record };
 }
 
 /**

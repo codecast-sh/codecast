@@ -1,5 +1,5 @@
 // The Jira Cloud REST API (v3), as far as issue sync uses it
-// (docs/architecture/issue-sync.md S14).
+// (docs/architecture/issue-sync.md S15).
 //
 // A connection is the address a person typed (their site, such as
 // `https://acme.atlassian.net`), the account email and an API token. Every call

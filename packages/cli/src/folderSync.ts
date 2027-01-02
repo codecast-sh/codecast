@@ -33,6 +33,7 @@ import { newGrantSecret, openGrant, type GrantOutcome } from "./peer/grant.js";
 import { pullGrantInto } from "./peer/pull.js";
 import { sanitizeExtractedTree } from "./folderSanitize.js";
 import { deepestRealPath } from "./realPath.js";
+import { isSecretFile } from "./secretFileNames.js";
 
 export { sanitizeExtractedTree };
 
@@ -47,12 +48,7 @@ export const SKIPPED_DIRS: ReadonlySet<string> = new Set([
   "node_modules", ".venv", "venv", "__pycache__", ".next", ".turbo", ".cache", ".pytest_cache", ".mypy_cache",
 ]);
 
-const SECRET_NAMES = /^(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|id_[a-z0-9_]+(\.pub)?|credentials.*|.*\.(pem|key|p12|pfx|keystore|jks))$/i;
-
-/** Files that look like keys or credentials never travel, whatever the folder's .gitignore says. */
-export function isSecretFile(name: string): boolean {
-  return SECRET_NAMES.test(name);
-}
+export { isSecretFile };
 
 /**
  * Where a session folder may be carried from or to: inside home, not in a

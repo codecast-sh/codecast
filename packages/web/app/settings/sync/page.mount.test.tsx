@@ -42,7 +42,7 @@ async function verify() {
   };
   const useInboxStore = Object.assign((sel: any) => sel(state), { getState: () => state, setState: () => {} });
   mock.module("../../../store/inboxStore", () => ({ ...realInboxStore, useInboxStore, useTrackedStore: () => state }));
-  mock.module("../../../hooks/useSyncSettings", () => ({ useSettingsData: (name: string) => ({ data: fx[name] }) }));
+  mock.module("../../../hooks/useSyncSettings", () => ({ useSettingsData: (name: string) => ({ data: fx[name] }), useLiveSettings: () => {} }));
   mock.module("../../../hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ user: fx.user }) }));
   // Exact counts answer at once: a path with no sessions reads as zero.
   const zero = { count: 0, first_started_at: null, last_started_at: null, truncated: false, older: 0, older_than_day: 0, hidden: 0, manually_shared: 0 };

@@ -1,4 +1,4 @@
-// Edges of the cleaning of a restricted task: titles Jira once had, the notification step across a change of team, labels with a space (issue-sync.md S14).
+// Edges of the cleaning of a restricted task: titles Jira once had, the notification step across a change of team, labels with a space (issue-sync.md S15).
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { adf } from "./lib/issueProviders/jira.testkit";
 import { KEY, NOW } from "./jira.world.testkit";

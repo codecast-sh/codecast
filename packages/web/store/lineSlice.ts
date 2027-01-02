@@ -213,7 +213,7 @@ export function createLineSlice(): LineSliceActions {
     pauseProduction: asyncAction(function (this: { deployProductions: Record<string, any> }, teamId: string, repository: string, reason: string, by: string) {
       const row = productionRow(this.deployProductions, teamId, repository);
       if (!row) return;
-      row.pause = { repository, by, reason: reason.trim(), at: Date.now(), lifts: `${by} or the Release Captain lifts it.`, rollback: null, until: null } satisfies DeployPauseView;
+      row.pause = { repository, by, reason: reason.trim(), at: Date.now(), lifts: `${by} lifts it.`, rollback: null, until: null } satisfies DeployPauseView;
       row.can_lift = true;
     }) as LineSliceActions["pauseProduction"],
 
@@ -231,10 +231,9 @@ export function createLineSlice(): LineSliceActions {
       this.teamDeploys[clientKey] = deployStubRow(clientKey, teamId, repository, target, "rollback", of, stub);
       const row = productionRow(this.deployProductions, teamId, repository);
       if (!row) return;
-      const sooner = `${stub.started_by} or the Release Captain`;
       row.pause = {
         repository, by: stub.started_by, reason: `Rollback${of ? ` ${of}` : ""}: ${reason.trim()}`, at: Date.now(),
-        lifts: `It lifts itself once its task's revert is green on main; ${sooner} can lift it sooner.`, rollback: null, until: { task: null, kind: "revert", migrations: [], commits: 0 },
+        lifts: `It lifts itself once its task's revert is green on main; ${stub.started_by} can lift it sooner.`, rollback: null, until: { task: null, kind: "revert", migrations: [], commits: 0 },
       } satisfies DeployPauseView;
       row.can_lift = true;
     }) as LineSliceActions["rollbackProduction"],

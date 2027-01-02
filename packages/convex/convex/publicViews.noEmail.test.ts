@@ -8,7 +8,8 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { brandArtifactHtml, editorPage } from "./artifactPages";
+import { brandArtifactHtml } from "./artifactPages";
+import { editorPage } from "./artifactEditorPage";
 import { publicPersonLabel as personLabel } from "./lib/personLabel";
 import { publicPersonLabel, publicPersonName } from "./lib/conversationBasics";
 
@@ -215,7 +216,7 @@ describe("published page scripts", () => {
       title: "T", updatedAt: 1, shareUrl: "https://x.test/a", version: 1, currentVersion: 1,
       metaUrl: "https://x.test/a?meta=1", apiBase: "https://x.test", slug: "s", commentsEnabled: true,
     } as any);
-    const editor = editorPage({ slug: "s", title: "T", kind: "html", source: "<p/>", version: 1, apiBase: "https://x.test", shareUrl: "https://x.test/a" });
+    const editor = editorPage({ slug: "s", title: "T", kind: "html", source: "<p/>", version: 1, apiBase: "https://x.test", shareUrl: "https://x.test/a", pictureBase: "https://x.test/a/", gateQuery: "" });
     for (const html of [bar, editor]) {
       expect(html.length).toBeGreaterThan(1000);
       expect(html).not.toContain('split("@")');

@@ -68,6 +68,15 @@ export async function stageTextAlert(
     if (prior.some((r: any) => r.direction === "outbound" && String(r.user_id) === String(userId))) return null;
   }
   const now = Date.now();
+  // A session has one blocked text waiting at most, and it says the latest ask.
+  if (alert.kind === "blocked" && alert.conversation_id) {
+    const queued = await ctx.db.query("channel_messages").withIndex("by_status", (q: any) => q.eq("status", "queued")).collect();
+    const waiting = queued.find((r: any) => r.kind === "blocked" && r.conversation_id === alert.conversation_id && r.user_id === userId);
+    if (waiting) {
+      await ctx.db.patch(waiting._id, { body: alert.body, updated_at: now });
+      return waiting._id;
+    }
+  }
   const due = Math.max(now + TEXT_ALERT_DEBOUNCE_MS, alert.hold_until ?? 0);
   const id = await ctx.db.insert("channel_messages", {
     direction: "outbound",

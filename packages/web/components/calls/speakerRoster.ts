@@ -24,7 +24,7 @@ export function useSpeakerPeople(call: CallNames): { people: PickerPerson[]; ros
     const members = sameTeam ? identities : [];
     const people = members
       .filter((m) => !m.is_bot && !m.role)
-      .map((m) => ({ _id: m._id, name: m.name ?? m.email, image: m.image ?? m.github_avatar_url }));
+      .map((m) => ({ _id: m._id, name: m.name ?? m.display_name ?? m.email, image: m.image ?? m.github_avatar_url }));
     return { people, roster: callSpeakerRoster({ speaker_names: names }, members) };
   }, [identities, sameTeam, names]);
 }

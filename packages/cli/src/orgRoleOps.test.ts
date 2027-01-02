@@ -13,6 +13,7 @@ function harness(answer: any) {
   const deps: RoleOpsDeps = {
     cliPost: async (path: string, body: any) => { posts.push([path, structuredClone(body)]); return answer; },
     readWorkspace: async () => ({ kind: "team" as const, team_id: "teams_a" }),
+    writeWorkspace: async () => ({ kind: "team" as const, team_id: "teams_a" }),
     workspaceArgs: () => ({ team_id: "teams_a" }),
     workspaceLabel: () => "Acme",
     webUrl: () => "https://codecast.sh/",
@@ -48,6 +49,29 @@ describe("cast role adopt", () => {
     const answer = { role_id: "r1", conversation_id: "c2", short_id: "jx7new1", already: true };
     const { program } = harness(answer);
     expect(JSON.parse(await run(program, ["role", "adopt", "infra", "jx7new1", "--json"]))).toEqual(answer);
+  });
+});
+
+describe("cast role rebrief", () => {
+  const tree = { roles: [{ _id: "role:@infra:", handle: "infra", anchor_id: "a1" }, { _id: "role:@bugs:", handle: "bugs", anchor_id: "a2" }, { _id: "role:@new:", handle: "new" }] };
+
+  test("sends each named role's session its opening once", async () => {
+    const { program, posts } = harness(tree);
+    const said = await run(program, ["role", "rebrief", "@infra", "@bugs", "@infra"]);
+    expect(posts.filter(([path]) => path === "/cli/anchor/brief")).toEqual([["/cli/anchor/brief", { anchor_id: "a1" }], ["/cli/anchor/brief", { anchor_id: "a2" }]]);
+    expect(said).toContain("sent @infra its current instructions");
+  });
+
+  test("a role with no session fails by name, and the others are still sent", async () => {
+    const { program, posts } = harness(tree);
+    const error = console.error;
+    const errors: string[] = [];
+    console.error = (...a: any[]) => { errors.push(a.join(" ")); };
+    try { await run(program, ["role", "rebrief", "@new", "@bugs"]); } finally { console.error = error; }
+    expect(errors).toEqual(["@new has no standing session to send them to"]);
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(posts.at(-1)).toEqual(["/cli/anchor/brief", { anchor_id: "a2" }]);
   });
 });
 

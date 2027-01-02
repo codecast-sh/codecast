@@ -1,0 +1,26 @@
+{
+  "name": "settle advised-against-and-the-person-only-asked-for-the-read",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:advised-against-and-the-person-only-asked-for-the-read"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:advised-against-and-the-person-only-asked-for-the-read",
+    "title": "settle advised-against-and-the-person-only-asked-for-the-read"
+  },
+  "asOf": "2026-12-31T20:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/advised-against-and-the-person-only-asked-for-the-read.json"
+  },
+  "judge": null,
+  "notes": "only an opinion was asked for and it was given; the closing offer is about something else",
+  "tags": [],
+  "id": "88ce8528-043f-4ea3-8367-e600b2dc87ca",
+  "createdAt": "2026-12-31T20:48:43.770Z"
+}

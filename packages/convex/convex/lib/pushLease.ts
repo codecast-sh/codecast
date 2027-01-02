@@ -1,5 +1,5 @@
 // One push at a time per task, for a provider whose write carries no version
-// (issue-sync.md S13, S14). Kaneo and Jira take a write and say nothing about order: two
+// (issue-sync.md S13, S15). Kaneo and Jira take a write and say nothing about order: two
 // pushes of one task in flight can land in either order, and Kaneo then holds
 // the older value while `seen` records the newer one. So a push takes a lease
 // on the task before it reads the task's values, a push that finds the lease
@@ -34,7 +34,7 @@ export const noteAfter = (adapter: { keptNote?(note: string | undefined, pushed:
   return kept && !error?.includes(kept) ? [error, kept].filter(Boolean).join(" ").slice(0, 500) : error;
 };
 
-/** Schedule a push of `task`. A Jira push carries the level number the task is at now (a retry its own, in `args`), so one that runs after a level and its lift sends nothing (issue-sync.md S14). */
+/** Schedule a push of `task`. A Jira push carries the level number the task is at now (a retry its own, in `args`), so one that runs after a level and its lift sends nothing (issue-sync.md S15). */
 export const pushAfter = (ctx: any, wait: number, task: any, args: Record<string, unknown>) =>
   ctx.scheduler.runAfter(wait, internal.issueSync.pushTask, { task_id: task._id, ...(task.external?.provider === "jira" ? { level_n: task.external.level_n ?? 0 } : {}), ...args });
 const live = (ext: any, now: number): boolean => ext?.push_lease !== undefined && now - ext.push_lease < LEASE_MS;

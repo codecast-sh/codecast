@@ -32,7 +32,7 @@ const cloudBox = {
 // A teammate's shared box, and Armen's own retired install, which the team
 // list (devices.listAgentBoxes) can also carry.
 const teamBox = {
-  device_id: "a9e7c0de00000002", label: "team-mac-mini", hostname: "Team-Mac-mini", bot_name: "union-bot",
+  device_id: "a9e7c0de00000002", label: "team-mac-mini", hostname: "Team-Mac-mini", bot_name: "union-bot", routing_teams: ["t-union"],
   platform: "darwin", is_remote: true, online: true, last_seen: NOW, local_project_roots: [],
 };
 
@@ -115,8 +115,25 @@ test("a dead machine the session runs on stays listed, so the menu still says wh
   expect(rows.some((r) => r.includes("running"))).toBe(true);
 });
 
-test("a teammate's shared machine is offered, and the old install never comes back as a team machine", async () => {
-  const rows = await renderMenu(current.device_id);
-  expect(rows.some((r) => r.startsWith("Continue on team-mac-mini"))).toBe(true);
-  expect(rows.filter((r) => r.includes("Armens-MacBook-Air"))).toHaveLength(1);
+test("a teammate's shared machine is offered to its team's session, and the old install never comes back as a team machine", async () => {
+  storeState.sessions.conv1 = { _id: "conv1", team_id: "t-union" };
+  try {
+    const rows = await renderMenu(current.device_id);
+    expect(rows.some((r) => r.startsWith("Continue on team-mac-mini"))).toBe(true);
+    expect(rows.filter((r) => r.includes("Armens-MacBook-Air"))).toHaveLength(1);
+  } finally {
+    delete storeState.sessions.conv1;
+  }
+});
+
+test("a shared machine is not offered to another team's session or a personal one, unless the session runs there", async () => {
+  try {
+    for (const team_id of ["t-family", undefined]) {
+      storeState.sessions.conv1 = { _id: "conv1", team_id };
+      expect((await renderMenu(current.device_id)).some((r) => r.includes("team-mac-mini"))).toBe(false);
+      expect((await renderMenu(teamBox.device_id)).some((r) => r.includes("team-mac-mini"))).toBe(true);
+    }
+  } finally {
+    delete storeState.sessions.conv1;
+  }
 });

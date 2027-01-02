@@ -535,6 +535,12 @@ export async function clearRoomState(ctx: any, roomKey: string): Promise<void> {
 /** The caller's own live row in a room, or null. One definition of "I am in
  *  this room right now" for every rule that turns on it: locking the door,
  *  ringing someone in, and reading who is knocking. */
+/** Whether a seat's person may still be in its room: on the seat's team, or let in by the room itself (a community
+ *  channel takes anyone signed in). A seat is taken once and only kept warm after, so it outlives a membership. */
+export async function seatStands(ctx: any, seat: Doc<"call_members">): Promise<boolean> {
+  return (await isTeamMember(ctx, seat.user_id, seat.team_id)) || (await authorizeRoomMembership(ctx, seat.user_id, seat.room_key)).ok;
+}
+
 export async function liveSeat(
   ctx: any,
   userId: Id<"users">,
@@ -547,7 +553,7 @@ export async function liveSeat(
       q.eq("user_id", userId).eq("room_key", roomKey),
     )
     .unique();
-  return row && liveMembers([row], now).length > 0 ? row : null;
+  return row && liveMembers([row], now).length > 0 && (await seatStands(ctx, row)) ? row : null;
 }
 
 /** Why a team cannot hold calls, or null when it can: the calls feature is

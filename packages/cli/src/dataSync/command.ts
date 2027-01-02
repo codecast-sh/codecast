@@ -1,6 +1,6 @@
 // `cast datasync`: the folders every machine of yours shares, as your repos
 // declare them ([host] data in .codecast/workspace.toml), and a pass on
-// demand. The daemon runs the same pass every minute (dataSync/loop.ts).
+// demand. The daemon runs the same pass when a file changes (dataSync/loop.ts).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,11 +14,11 @@ import { dataFolderFromManifest } from "@codecast/shared/contracts/dataSync";
 import { convexDataSyncApi } from "./convexApi.js";
 import { declarationsFor, paneProjectPaths } from "./declarations.js";
 import { diskScope } from "../servers/scope.js";
+import { dataSyncStateDir } from "./loop.js";
 import { syncOnce, type DataSyncApi, type SyncReport } from "./engine.js";
+import { registerHeldCommands, type HeldApi } from "./held.js";
 
-export const dataSyncStateDir = (): string => path.join(defaultConfigDir(), "data-sync");
-
-function liveApi(): DataSyncApi {
+function liveApi(): DataSyncApi & HeldApi {
   const config = readAuthConfig(defaultConfigDir());
   if (!config?.auth_token || !config.convex_url) throw new Error("not signed in: run cast auth");
   return convexDataSyncApi({ convexUrl: config.convex_url, apiToken: config.auth_token, deviceId: deviceId() });
@@ -82,9 +82,12 @@ export function registerDataSyncCommand(program: Command): void {
       const report = await runDataSync({ dirs: [process.cwd(), ...paneProjectPaths()], log: (l) => console.error(l) });
       if (!report) return console.log(opts.json ? "null" : "Another pass is running; it covers this one.");
       if (opts.json) return console.log(JSON.stringify(report));
-      const moved = report.pulled + report.pushed + report.deletedHere;
+      const moved = report.pulled + report.pushed + report.deletedHere + report.held.length;
       if (opts.quiet && !moved && !report.conflicts.length && !report.skipped.length) return;
       console.log(`${report.folders.length} folder(s): ${report.pulled} in, ${report.pushed} out, ${report.deletedHere} deleted here, ${report.conflicts.length} conflict(s)`);
       for (const s of report.skipped) console.log(`  skipped ${s}`);
+      if (report.held.length) console.log(`  ${report.held.length} change(s) from here went on the held list, made from another version than the shared one: cast datasync held`);
     });
+
+  registerHeldCommands(cmd, { api: liveApi, stateDir: dataSyncStateDir });
 }

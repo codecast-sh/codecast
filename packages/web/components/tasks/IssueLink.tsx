@@ -140,7 +140,7 @@ export function TaskIssueLink({ external, ...rest }: { external: TaskExternal; s
 }
 
 /** One short line for a task whose Jira issue sits under a security level:
- *  what a person writes here stays here (S14). Nothing when not restricted. */
+ *  what a person writes here stays here (S15). Nothing when not restricted. */
 export function RestrictedFact({ external, className = "" }: { external: TaskExternal; className?: string }) {
   if (!external.restricted) return null;
   return (

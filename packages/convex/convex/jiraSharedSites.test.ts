@@ -1,12 +1,12 @@
 // What happens when sites and teams share a Jira address: scoped-token gateway addresses that differ only by path, two teams
 // syncing different projects of one site, a pull that cannot check a held chunk, and a team that names a site it is not
-// connected to (issue-sync.md S14).
+// connected to (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
+import { connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { bareId, browseBase, normalizeJiraComment, normalizeJiraIssue, scopedId, siteKey } from "./lib/issueProviders/jiraMapping";
 import { jiraAdapter } from "./lib/issueProviders/jira";
@@ -43,8 +43,8 @@ async function world() {
     await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: NOW - 1, visibility: "full" });
     const proj = await ctx.db.insert("projects", { user_id: user, team_id: team, workspace: `team:${team}`, short_id: `pj-${name}`, title: name, status: "active" });
     await ctx.db.insert("app_installations", {
-      provider: "jira", team_id: team, connected_by: user, access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-      endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ ...CONN.endpoint!, base_url: base }), KEY),
+      provider: "jira", team_id: team, connected_by: user, access_token_enc: await connectionEnc(TOKEN, KEY),
+      endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONN.endpoint!, base_url: base }), KEY),
       endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
     });
     const source = await ctx.db.insert("issue_sync_sources", {

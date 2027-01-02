@@ -35,6 +35,7 @@ import { repoBlobHref } from "./repoView";
 import type { ExternalEventRecord } from "./externalEventRecord";
 import { opsHref } from "../components/ops/opsPaths";
 import { SOURCE_PROVIDERS, type SourceProvider } from "@codecast/shared/contracts/ingest";
+import { checkOutcome } from "@codecast/shared/contracts";
 
 export type ExternalEventSource = "github" | "linear" | "kaneo" | "jira" | "codecast" | "git" | IngestSourceProvider;
 
@@ -154,6 +155,9 @@ export const EXTERNAL_EVENT_STYLE: Record<string, ExternalEventStyle> = {
   release: { icon: Tag, accent: "green", verb: "released" },
   deploy: { icon: Rocket, accent: "green", verb: "deployed" },
 };
+
+/** The kinds of git activity, taken before the issue and ops sources register theirs. */
+const GIT_KINDS: ReadonlySet<string> = new Set(Object.keys(EXTERNAL_EVENT_STYLE));
 
 /**
  * Add or replace styles for kinds this file does not know about. The issue
@@ -291,6 +295,37 @@ export function externalEventRowToExternalEvent(row: ExternalEventRecord): Exter
   };
 }
 
+/** A commit from the commits lane, as the git event it would have been. */
+export function commitToExternalEventRow(commit: { _id: string; sha: string; message: string; timestamp: number; author_name?: string; author_login?: string; author_avatar_url?: string; repository?: string; branch?: string }): ExternalEventRecord {
+  return {
+    _id: commit._id,
+    source: "git",
+    kind: "commit",
+    title: commit.message.split("\n")[0],
+    sha: commit.sha,
+    repository: commit.repository,
+    branch: commit.branch,
+    actor_login: commit.author_login ?? commit.author_name,
+    actor_avatar_url: commit.author_avatar_url,
+    created_at: commit.timestamp,
+  };
+}
+
+/** A pull request's card, as the event of opening it: the card sits where the pull request was opened. */
+export function pullRequestToExternalEventRow(pr: { _id: string; number: number; title: string; repository: string; author_github_username?: string; head_ref?: string; created_at: number }): ExternalEventRecord {
+  return {
+    _id: pr._id,
+    source: "github",
+    kind: "pr_opened",
+    title: pr.title,
+    pr_number: pr.number,
+    repository: pr.repository,
+    branch: pr.head_ref,
+    actor_login: pr.author_github_username,
+    created_at: pr.created_at,
+  };
+}
+
 // ─── Quiet kinds and grouping ────────────────────────────────────────────────
 // A feed of raw events is a firehose: one push produces a check row per job,
 // a rebase produces a checkout and a rebase, and the shepherd narrates every
@@ -326,6 +361,8 @@ export type ExternalEventPhrase = {
   count: number;
   /** Set when the phrase carries an outcome that deserves its own color. */
   accent?: ExternalEventAccent;
+  /** What the commits are called, when they all share one title. */
+  title?: string;
 };
 
 export function externalEventThreadKey(row: ExternalEventRecord): string {
@@ -334,8 +371,23 @@ export function externalEventThreadKey(row: ExternalEventRecord): string {
   return `${repo}@${row.branch ?? ""}`;
 }
 
-function isFailedCheck(row: ExternalEventRecord): boolean {
-  return row.kind === "pr_check" && outcomeAccent(String(row.meta?.conclusion ?? "")) === "red";
+/** The phrase an event counts toward: its kind, split where the outcome is the news. */
+function phraseKind(row: ExternalEventRecord): string {
+  if (row.kind === "pr_check") {
+    const conclusion = String(row.meta?.conclusion ?? "").toLowerCase();
+    // The backend records a stale check as a failed one (checksGreen.ts), which a list of checks shows as skipped.
+    const outcome = conclusion === "stale" ? "failed" : checkOutcome({ status: String(row.meta?.status ?? ""), conclusion });
+    return outcome === "failed" ? "pr_check_failed" : outcome === "passed" ? "pr_check_passed" : "pr_check";
+  }
+  if (row.kind === "pr_review" && String(row.meta?.review_state ?? "").toLowerCase() === "changes_requested") return "pr_changes_requested";
+  return row.kind ?? "commit";
+}
+
+const PHRASE_EVENT_KIND: Record<string, string> = { pr_check_failed: "pr_check", pr_check_passed: "pr_check", pr_changes_requested: "pr_review" };
+
+/** The style of the events a phrase counts. */
+export function externalEventPhraseStyle(phrase: ExternalEventPhrase): ExternalEventStyle {
+  return externalEventStyle(PHRASE_EVENT_KIND[phrase.kind] ?? phrase.kind);
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -343,8 +395,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // The order phrases read in: the outcome a reader acts on first, then the
 // movement of code, then the housekeeping around it.
 const PHRASE_ORDER = [
-  "pr_check_failed", "pr_conflict", "pr_review", "pr_review_comment", "pr_opened", "pr_merged", "pr_closed",
-  "pr_ready", "pr_check", "commit", "push", "pr_synchronize", "amend", "rebase", "merge", "pull",
+  "pr_check_failed", "pr_conflict", "pr_changes_requested", "pr_review", "pr_review_comment", "pr_opened", "pr_merged", "pr_closed",
+  "pr_ready", "pr_check_passed", "pr_check", "commit", "push", "pr_synchronize", "amend", "rebase", "merge", "pull",
   "cherry_pick", "revert", "reset", "checkout",
 ];
 
@@ -352,7 +404,7 @@ const PHRASE_ORDER = [
 export function summarizeExternalEvents(events: ExternalEventRecord[]): ExternalEventPhrase[] {
   const byKind = new Map<string, ExternalEventRecord[]>();
   for (const e of events) {
-    const kind = isFailedCheck(e) ? "pr_check_failed" : e.kind ?? "commit";
+    const kind = phraseKind(e);
     const list = byKind.get(kind);
     if (list) list.push(e);
     else byKind.set(kind, [e]);
@@ -368,20 +420,35 @@ export function summarizeExternalEvents(events: ExternalEventRecord[]): External
       switch (kind) {
         case "pr_check_failed":
           return { kind, count: n, text: `${plural(n, "check")} failed`, accent: "red" };
-        case "pr_check":
+        case "pr_check_passed":
           return { kind, count: n, text: "checks passed", accent: "green" };
+        case "pr_check":
+          return { kind, count: n, text: plural(n, "check") };
+        case "pr_changes_requested":
+          return { kind, count: n, text: "changes requested", accent: "red" };
         case "pr_conflict":
           return { kind, count: n, text: "conflicts", accent: "red" };
         case "pr_ready":
           return { kind, count: n, text: "merges cleanly", accent: "green" };
-        case "commit":
-          return { kind, count: n, text: plural(n, "commit") };
+        case "commit": {
+          // One commit can arrive as several events; its sha says it is one.
+          const count = new Set(rows.map((r) => r.sha || r._id)).size;
+          // A change rebased or landed again keeps its title under each sha.
+          const title = rows.every((r) => r.title === rows[0].title) ? rows[0].title : undefined;
+          return { kind, count, text: plural(count, "commit"), ...(title ? { title } : {}) };
+        }
         case "push": {
           const moved = rows.reduce((sum, r) => sum + (Number(r.meta?.commits_count) || 0), 0);
           return { kind, count: n, text: moved > 0 ? `pushed ${plural(moved, "commit")}` : n === 1 ? "pushed" : `pushed ×${n}` };
         }
         case "pr_synchronize":
           return { kind, count: n, text: "PR updated" };
+        case "pr_opened": case "pr_merged": case "pr_closed": {
+          // The event and the card of one pull request say one thing.
+          const count = new Set(rows.map((r) => (r.pr_number === undefined ? r._id : `${r.repository}#${r.pr_number}`))).size;
+          const verb = externalEventStyle(kind).verb;
+          return { kind, count, text: count === 1 ? verb : `${verb} ×${count}` };
+        }
         case "pr_review_comment":
           return { kind, count: n, text: plural(n, "review comment"), accent: "violet" };
         case "checkout": {
@@ -432,6 +499,37 @@ export function groupExternalEvents(rows: ExternalEventRecord[]): ExternalEventG
     });
   }
   return groups.sort((a, b) => b.at - a.at);
+}
+
+/**
+ * The runs of git activity in a transcript, each drawn as one row in the place
+ * of its first event: commits, pushes, checks, reviews and pull requests
+ * alike. `rows` is the timeline in order: a row that draws
+ * nothing sits inside a run without ending it, and any other row ends it. A row
+ * is asked only while a run is open, so a transcript without git costs nothing.
+ * `runs` is keyed by the first event's id; `folded` holds the rest.
+ */
+export function foldExternalEventRuns(rows: { event?: ExternalEventRecord; drawsNothing?: () => boolean }[]): {
+  runs: Map<string, ExternalEventGroup>;
+  folded: Set<string>;
+} {
+  const runs = new Map<string, ExternalEventGroup>();
+  const folded = new Set<string>();
+  let run: ExternalEventRecord[] = [];
+  const close = () => {
+    if (run.length > 1) {
+      const events = [...run].reverse();
+      runs.set(run[0]._id, { key: `run:${run[0]._id}`, events, at: events[0].created_at ?? 0, phrases: summarizeExternalEvents(events) });
+      for (const e of run.slice(1)) folded.add(e._id);
+    }
+    run = [];
+  };
+  for (const { event, drawsNothing } of rows) {
+    if (event && GIT_KINDS.has(event.kind ?? "")) run.push(event);
+    else if (run.length && !drawsNothing?.()) close();
+  }
+  close();
+  return { runs, folded };
 }
 
 /** Who did an event, or undefined when the row names nobody. */

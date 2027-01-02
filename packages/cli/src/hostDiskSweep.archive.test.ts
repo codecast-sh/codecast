@@ -7,6 +7,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { sweepHostDisk } from "./hostDiskSweep.js";
+import { ownReservationIs } from "./test-helpers/ownReservation.js";
 
 setDefaultTimeout(60_000);
 
@@ -33,6 +34,7 @@ beforeEach(() => {
   process.env.HOME = home;
   process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = home;
   fs.mkdirSync(process.env.CODECAST_DIR);
+  ownReservationIs(null);
   work = path.join(home, "work");
   repo = path.join(work, "repo");
   fs.mkdirSync(repo, { recursive: true });
@@ -165,6 +167,18 @@ describe("a tree nobody used for days", () => {
     };
     walk(storeRoot());
     expect(files).toBeGreaterThanOrEqual(5);
+  });
+
+  test("a record's name an earlier one has is left to it, and the tree stays", async () => {
+    policy(ON);
+    const { tree } = fullTree();
+    const held = git(repo, "rev-parse", "HEAD");
+    const refs = Array.from({ length: 120 }, (_, s) => `refs/codecast/kept/old/${new Date(Date.now() + s * 1000).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`);
+    for (const ref of refs) git(repo, "update-ref", ref, held);
+    await sweep();
+    expect(kept().sort()).toEqual(refs.sort());
+    expect(fs.existsSync(tree)).toBe(true);
+    expect(fs.readdirSync(storeRoot())).toEqual([]);
   });
 
   test("a plain push of the repository, tags and all branches, carries no record", async () => {

@@ -1,4 +1,4 @@
-// The digests of a Jira task (issue-sync.md S14, "The digests") live in `issue_sync_digests`, never on the task, and nothing public returns a row of it: not a task read, not the sync log,
+// The digests of a Jira task (issue-sync.md S15, "The digests") live in `issue_sync_digests`, never on the task, and nothing public returns a row of it: not a task read, not the sync log,
 // not the CLI. The table's rows go with the task only (a source removed and added again finds them), and no public function may read it.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { readdirSync, readFileSync } from "fs";

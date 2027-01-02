@@ -1,19 +1,22 @@
+import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
+import { isOwnRemote } from "./lib/ownRemote";
 import { hostsLineWork } from "./ccSwitchAhead";
 import { peerLinkRowsByDevice } from "./lib/peerLinkRows";
 import { mutation, query, internalQuery } from "./functions";
 import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
+import { isClosedSession, isInfrastructureMachine, isReservedDevice, isReservedMachine, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { deviceTokenCaller, verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessConversation } from "./lib/access";
+import { recordIdsLeavingAccount } from "./lib/accessKeys";
 import { runnerDeviceOf } from "./lib/runnerDevice";
 import { templateMoveRefusal } from "./lib/templateHost";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
-import { canReadSessionCommand, requireSessionCommandTarget, findSessionCommandByRequest } from "./daemonCommandUtils";
+import { canReadSessionCommand, requireSessionCommandTarget, findSessionCommandByRequest, sendHeldStart } from "./daemonCommandUtils";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   DEVICE_ONLINE_MS,
@@ -21,12 +24,11 @@ import {
 import { bucketTs } from "./presenceState";
 import { checkConversationAccess, isTeamAdmin, isTeamMember, shareATeam } from "./privacy";
 import { isSessionOwner } from "./sessionOwners";
-import { navPromptField } from "./userMessagesFilter";
+import { insertMachineSwitchDivider } from "./lib/machineDivider";
+import { holdStartForRelease, placesAfterLeaving, placeToReturnTo, supersedeMoveWait } from "./lib/moveOrder";
 import {
   localAgentTypeOf,
   deviceDisplayName,
-  formatMachineSwitchNotice,
-  type DeviceNameSource,
   checkoutInUseMessage,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
@@ -45,8 +47,13 @@ import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
 import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
 import { sanitizeSshHost } from "./sshHost";
+import { deleteDevice } from "./lib/recordsHold";
 import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
+import { holdRowOf, leaveRefusal, requireMovable, takeRefusal } from "./lib/machineChange";
+import { outOfUsage } from "./lib/deviceUsage";
 import { ownDevice } from "./lib/startQueue";
+import { roleSeatMoved } from "./lib/seatPlace";
+import { rosterHealth } from "./lib/rosterHealth";
 
 export { sanitizeSshHost };
 
@@ -114,7 +121,6 @@ export const registerDevice = mutation({
       throw new Error("This token is bound to a different machine");
     }
     const userId = caller.userId;
-
     const now = Date.now();
     const existing = await ctx.db
       .query("devices")
@@ -122,7 +128,6 @@ export const registerDevice = mutation({
         q.eq("user_id", userId).eq("device_id", args.device_id),
       )
       .first();
-
     const patch = {
       label: args.label,
       platform: args.platform,
@@ -133,7 +138,6 @@ export const registerDevice = mutation({
         ? { local_project_roots: args.local_project_roots }
         : {}),
     };
-
     if (existing) {
       await ctx.db.patch(existing._id, patch);
       return { device_id: args.device_id, created: false };
@@ -197,40 +201,6 @@ export const resolveConversationBySession = query({
 });
 
 /**
- * Transcript divider for a box switch, inserted the moment the picker fires —
- * same shape as switchSessionAgent's agent-switch notice. Blank sessions skip
- * it (nothing to divide). The destination daemon may later inject a longer
- * reorientation notice; the timeline folds the two into one rule.
- */
-async function insertMachineSwitchDivider(
-  ctx: { db: any },
-  conv: any,
-  opts: { to: DeviceNameSource; from?: DeviceNameSource | null },
-): Promise<void> {
-  if (conv.message_count === 0) return;
-  const toLabel = deviceDisplayName(opts.to);
-  const fromLabel = opts.from ? deviceDisplayName(opts.from) : undefined;
-  const notice = formatMachineSwitchNotice({
-    toLabel,
-    fromLabel: fromLabel && fromLabel !== toLabel ? fromLabel : undefined,
-  });
-  await ctx.db.insert("messages", {
-    conversation_id: conv._id,
-    role: "user",
-    content: notice,
-    subtype: "machine_switch",
-    message_uuid: crypto.randomUUID(),
-    timestamp: Date.now(),
-    ...navPromptField({ role: "user", content: notice, subtype: "machine_switch" }),
-  });
-  await ctx.db.patch(conv._id, {
-    message_count: (conv.message_count ?? 0) + 1,
-    last_message_role: "user",
-    updated_at: Date.now(),
-  });
-}
-
-/**
  * The CLI transfer flip (`cast remote move` / `back`): the files are already
  * on the destination, so this only re-homes ownership, resumes there, and
  * releases the source. Exported for tests; the mutation below is the wrapper.
@@ -238,7 +208,7 @@ async function insertMachineSwitchDivider(
 export async function performMoveSessionToDevice(
   ctx: { db: any },
   userId: Id<"users">,
-  args: { conversation_id: Id<"conversations">; owner_device_id: string; project_path: string; resume?: boolean; shared_with?: string[] },
+  args: { conversation_id: Id<"conversations">; owner_device_id: string; project_path: string; resume?: boolean; shared_with?: string[]; interrupted?: boolean },
 ): Promise<{ ok: true; command_id: string | undefined; owner_device_id: string }> {
   const conv = await ctx.db.get(args.conversation_id);
   if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) throw new Error(moveRefusal(conv, "not your conversation"));
@@ -251,21 +221,22 @@ export async function performMoveSessionToDevice(
   // own, refuses it. The authoritative check — the CLI's own pre-flight cannot
   // close the race.
   const dest = await ownDevice(ctx, userId, args.owner_device_id);
+  await requireMovable(ctx, conv, dest);
   if (dest?.is_remote) {
     const occupant = await findSharedCheckoutOccupant(ctx, userId, args.owner_device_id, { projectPath: args.project_path, excludeId: args.conversation_id.toString(), sharedWith: args.shared_with, merging: true });
     if (occupant) throw new Error(checkoutInUseMessage(args.project_path, occupant));
   }
   requireClaudeProfileOn(conv, dest);
-
+  await supersedeMoveWait(ctx, conv, args.owner_device_id);
   await ctx.db.patch(args.conversation_id, {
     owner_device_id: args.owner_device_id,
+    left_places: placesAfterLeaving(conv, args.owner_device_id, Date.now()),
     project_path: args.project_path,
     status: "active" as const,
     updated_at: Date.now(),
     ...(await unparkForMove(ctx, conv, dest)),
     ...(args.resume !== false && isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // run it there: no longer closed
   });
-
   if (priorDeviceId && priorDeviceId !== args.owner_device_id) {
     const to = await ctx.db
       .query("devices")
@@ -281,14 +252,14 @@ export async function performMoveSessionToDevice(
       .first();
     if (to) await insertMachineSwitchDivider(ctx, conv, { to, from });
   }
-
   let commandId: string | undefined;
   const queued = await startQueuedOnMove(ctx, conv, args.owner_device_id, args.resume, args.project_path);
+  const held = !queued && args.resume !== false && priorDeviceId !== args.owner_device_id ? await sendHeldStart(ctx, conv, { userId, deviceId: args.owner_device_id, projectPath: args.project_path }) : null;
   if (queued) {
     commandId = queued.commandId ?? undefined;
   } else if (args.resume !== false) {
-    commandId = await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
-    if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
+    commandId = held ?? await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
+    if (!held && priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId, args.interrupted);
   }
   await releasePreviousOwner(ctx, {
     queueUserId: userId,
@@ -354,9 +325,10 @@ export const moveToRemote = mutation({
     const mostRecent = (a: any, b: any) => b.last_seen - a.last_seen;
     const dest = args.to_device_id
       ? devices.find((d: any) => d.device_id === args.to_device_id)
-      : online.find((d: any) => d.is_remote && !isReservedDevice(d)) ??
-        [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedDevice(d));
+      : online.find((d: any) => d.is_remote && !isReservedMachine(d, devices)) ??
+        [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedMachine(d, devices));
     if (!dest) throw new Error("No destination device (provision one: cast browser hosts provision)");
+    await requireMovable(ctx, conv, dest);
     requireClaudeProfileOn(conv, dest);
     // Early refusal, before a command is queued: the move would land in the
     // destination's main checkout of this repo, which a shared session may hold.
@@ -369,9 +341,10 @@ export const moveToRemote = mutation({
     // A row still waiting in the work queue starts there now (startQueuedOn).
     const queued = await startQueuedOn(ctx, conv._id, dest.device_id, { requestId: args.request_id });
     if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
+    if (conv.held_start) throw new Error("This session can't move with its files: it has not started. Sign in to its account where it is, or start a new session");
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
-    const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote)?.device_id ?? null);
+    const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote && !leaveRefusal(d))?.device_id ?? null); // a held laptop sends nothing
     if (!source) throw new Error("No online source device to perform the move");
     if (source === dest.device_id) throw new Error("Session is already on that device");
 
@@ -429,14 +402,19 @@ export async function performReassignToDevice(
     });
   }
 
+  await requireMovable(ctx, conv, device);
   requireClaudeProfileOn(conv, device);
   const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
   if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
 
   const prevOwner = (conv as any).owner_device_id as string | undefined;
+  const earlier = await supersedeMoveWait(ctx, conv, args.device_id);
+  const back = await placeToReturnTo(ctx, conv, args.device_id, userId);
 
   await ctx.db.patch(args.conversation_id, {
     owner_device_id: args.device_id,
+    ...back?.fields,
+    left_places: placesAfterLeaving(conv, args.device_id, Date.now()),
     session_error: undefined,
     status: "active" as const,
     updated_at: Date.now(),
@@ -444,26 +422,23 @@ export async function performReassignToDevice(
     ...(isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // run it there: no longer closed
   });
 
-  if (prevOwner && prevOwner !== args.device_id) {
-    const from = await ctx.db
-      .query("devices")
-      .withIndex("by_user_device", (q: any) =>
-        q.eq("user_id", userId).eq("device_id", prevOwner),
-      )
-      .first();
-    await insertMachineSwitchDivider(ctx, conv, { to: device, from });
-  }
+  const from = prevOwner && prevOwner !== args.device_id ? await ownDevice(ctx, userId, prevOwner) : null;
+  if (prevOwner && prevOwner !== args.device_id) await insertMachineSwitchDivider(ctx, conv, { to: device, from });
 
+  const held = prevOwner !== args.device_id ? await sendHeldStart(ctx, conv, { userId, deviceId: args.device_id, projectPath: conv.project_path, requestId: args.request_id }) : null;
   const agentType = localAgentTypeOf(conv.agent_type);
-  const commandId = await ctx.db.insert("daemon_commands", {
+  const place = { ...conv, ...back?.fields };
+  const commandId = held ?? await ctx.db.insert("daemon_commands", {
     user_id: userId,
     command: "resume_session" as const,
     request_id: args.request_id,
     args: JSON.stringify({
-      session_id: conv.session_id,
+      session_id: place.session_id,
       agent_type: agentType,
       conversation_id: args.conversation_id,
-      ...(conv.project_path ? { project_path: conv.project_path } : {}),
+      ...(place.project_path ? { project_path: place.project_path } : {}),
+      ...(back?.rebuild ? { force_reconstitute: true } : {}),
+      ...(prevOwner !== args.device_id ? { moved: true } : {}),
       ...claudeProfileResumeArgs(conv, userId),
       ...codexProfileResumeArgs(conv, userId),
       ...opencodeProfileResumeArgs(conv, userId),
@@ -472,14 +447,14 @@ export async function performReassignToDevice(
     target_device_id: args.device_id,
   });
   if (prevOwner && prevOwner !== args.device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
-
-  await releasePreviousOwner(ctx, {
+  const release = await releasePreviousOwner(ctx, {
     queueUserId: userId,
     conversationId: args.conversation_id,
     sessionId: conv.session_id,
     priorDeviceId: prevOwner,
     newDeviceId: args.device_id,
   });
+  if (!held) await holdStartForRelease(ctx, args.conversation_id, { start: commandId, release, prior: from, earlier });
   return { ok: true, command_id: commandId, device_id: args.device_id, label: device.label };
 }
 
@@ -589,6 +564,9 @@ export async function performReparentSessionToDevice(
   ctx: { db: any },
   userId: Id<"users">,
   args: { session_id: string; device_id: string; remote_url?: string; request_id?: string },
+  // `why`: what the thread says of it. `handedBack`: no person moved it, it returns from a move that failed (sessionArrival.ts);
+  // `neverLeft`: its agent was not ended there, so there is nothing to tell it.
+  opts: { why?: string; handedBack?: boolean; neverLeft?: boolean } = {},
 ): Promise<{ ok: true; command_id: any; device_id: string; label: string; cross_user: boolean }> {
   // Authorization is folded into resolution: the caller must RUN it (user_id),
   // OWN it (owner set / cached primary), or be a HUMAN teammate who can SEE it
@@ -604,6 +582,7 @@ export async function performReparentSessionToDevice(
   assertNotRegisterOnly(conv);
   const device = await resolveSessionLaunchDevice(ctx, userId, args.device_id);
   if (!device) throw new Error("Unknown device: choose one of your machines or one your team shares");
+  await requireMovable(ctx, conv, device);
   requireClaudeProfileOn(conv, device);
   const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
   if (pinned) throw new Error(`This session can't move: ${pinned}`);
@@ -613,9 +592,11 @@ export async function performReparentSessionToDevice(
   if (onTeamMachine && (await checkConversationAccess(ctx, userId, conv)) !== "owner") {
     throw new Error("Only a session you run or own can move to a team machine");
   }
-
   const crossUser = conv.user_id.toString() !== runnerId.toString(); // account actually changes hands
   const previousConversation = { ...conv };
+  const why = opts.why ?? (conv.standing_role_id ? "moved by hand" : undefined);
+  // The refused start names its runner's account and definition, so it cannot be handed to another one.
+  if (crossUser && conv.held_start) throw new Error("This session can't move: it has not started. Its start was refused for an account only its own runner can sign in to, so sign in there or start a new session");
 
   // Facts for the destination's reorientation notice (sessionMoveNotice.ts).
   // The destination composes that notice from what it can verify locally — its
@@ -637,12 +618,15 @@ export async function performReparentSessionToDevice(
         )
         .first()
     : null;
-  const nameOf = (u: any): string | undefined => u?.name || u?.email || undefined;
-  const fromUser = crossUser ? nameOf(await ctx.db.get(conv.user_id)) : undefined;
-  const toUser = crossUser ? nameOf(await ctx.db.get(runnerId)) : undefined;
-
+  const nameOf = async (u: any): Promise<string | undefined> => (u ? namerFor(ctx, userId).name(u) : undefined); // as the one who moves it may read them
+  const fromUser = crossUser ? await nameOf(await ctx.db.get(conv.user_id)) : undefined;
+  const toUser = crossUser ? await nameOf(await ctx.db.get(runnerId)) : undefined;
+  const earlier = await supersedeMoveWait(ctx, conv, args.device_id);
+  const back = await placeToReturnTo(ctx, conv, args.device_id, runnerId);
   const patch: any = {
     owner_device_id: args.device_id,
+    ...back?.fields,
+    left_places: placesAfterLeaving(conv, args.device_id, Date.now()),
     session_error: undefined,
     status: "active" as const,
     updated_at: Date.now(),
@@ -650,6 +634,8 @@ export async function performReparentSessionToDevice(
     ...(isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // the reparent resumes it: no longer closed
   };
   if (crossUser) {
+    // The conversation leaves the id it holds for the account it is leaving: recorded for them, so a person in between stays covered.
+    await recordIdsLeavingAccount(ctx, conv);
     // Account follows device: the destination's runner now runs + bills it.
     // Pin the author (the pre-move runner) the first time it crosses accounts
     // so it survives.
@@ -662,18 +648,13 @@ export async function performReparentSessionToDevice(
   if (crossUser) await stampPriorOwnerPage(ctx, { conversation_id: conv._id, user_id: previousConversation.user_id, until: patch.updated_at });
   // Moved onto a team machine: the caller keeps the session as an owner.
   if (onTeamMachine) await retainSessionCreator(ctx, conv._id, userId, runnerId);
-  // A role's failover line (roleFailover.ts) describes where its standing
-  // session sits; any move elsewhere makes it false, so it goes with the move.
   if (conv.standing_role_id) {
-    const role = await ctx.db.get(conv.standing_role_id);
-    if (role?.failover && role.failover.to?.device_id !== args.device_id) await ctx.db.patch(role._id, { failover: undefined });
+    await roleSeatMoved(ctx, conv.standing_role_id, { ...(opts.handedBack ? { why } : { by: userId }), from: priorDeviceId && deviceChanged ? { device_id: priorDeviceId, label: priorDevice?.label || priorDeviceId } : null, to: { device_id: args.device_id, label: device.label || args.device_id } });
   }
-
   if (deviceChanged) {
-    await insertMachineSwitchDivider(ctx, conv, { to: device, from: priorDevice });
+    await insertMachineSwitchDivider(ctx, conv, { to: device, from: priorDevice, why });
     await queueMoveContinueIfMidTurn(ctx, conv._id, userId);
   }
-
   // Hand over the managed-session row with the conversation. The source
   // machine's daemon keeps heartbeating its row after the move (its tmux pane
   // is still alive), and a fresh cross-account row both hides the session's
@@ -707,22 +688,28 @@ export async function performReparentSessionToDevice(
   // daemon can clone without depending on the conversation's own (often
   // missing) git_remote_url — see resolveRemoteForReparent.
   const queued = await startQueuedOn(ctx, conv._id, args.device_id, { requestId: args.request_id });
-  const remoteUrl = queued ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
-  const commandId = queued ? queued.commandId : await ctx.db.insert("daemon_commands", {
+  const held = !queued && deviceChanged ? await sendHeldStart(ctx, conv, { userId: runnerId, deviceId: args.device_id, projectPath: conv.project_path, requestId: args.request_id }) : null;
+  const remoteUrl = queued || held ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
+  // The address the person typed is their word; one that came with the session is checked.
+  const remoteOwn = !!remoteUrl && (!!args.remote_url?.trim() || await isOwnRemote(ctx, [userId, runnerId], previousConversation, remoteUrl));
+  const projectPath = back?.fields.project_path ?? previousConversation.project_path;
+  const commandId = queued ? queued.commandId : held ?? await ctx.db.insert("daemon_commands", {
     user_id: runnerId,
     command: "resume_session" as const,
     request_id: args.request_id,
     args: JSON.stringify({
-      session_id: conv.session_id,
+      session_id: back?.fields.session_id ?? previousConversation.session_id,
       agent_type: agentType,
       conversation_id: conv._id,
-      ...(conv.project_path ? { project_path: conv.project_path } : {}),
+      ...(projectPath ? { project_path: projectPath } : {}),
+      ...(back?.rebuild ? { force_reconstitute: true } : {}),
+      ...(deviceChanged && !opts.handedBack ? { moved: true } : {}),
       // The row after the patch: a cross-user move makes the runner its owner.
       ...claudeProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...codexProfileResumeArgs({ ...conv, ...patch }, runnerId),
       ...opencodeProfileResumeArgs({ ...conv, ...patch }, runnerId),
-      ...(remoteUrl ? { git_remote_url: remoteUrl } : {}),
-      reparented: true,
+      ...(remoteUrl ? { git_remote_url: remoteUrl, git_remote_own: remoteOwn } : {}),
+      reparented: !opts.neverLeft,
       device_changed: deviceChanged,
       ...(priorDevice?.label ? { from_device: priorDevice.label } : {}),
       ...(crossUser ? { cross_user: true } : {}),
@@ -735,15 +722,14 @@ export async function performReparentSessionToDevice(
 
   // conv is the pre-patch snapshot, so conv.user_id is the pre-move runner —
   // whose queue the release must land in.
-  if (deviceChanged) {
-    await releasePreviousOwner(ctx, {
-      queueUserId: conv.user_id,
-      conversationId: conv._id,
-      sessionId: conv.session_id,
-      priorDeviceId,
-      newDeviceId: args.device_id,
-    });
-  }
+  const release = await releasePreviousOwner(ctx, {
+    queueUserId: previousConversation.user_id,
+    conversationId: conv._id,
+    sessionId: previousConversation.session_id,
+    priorDeviceId,
+    newDeviceId: args.device_id,
+  });
+  if (!queued && !held) await holdStartForRelease(ctx, conv._id, { start: commandId, release, prior: priorDevice, earlier, handedBack: opts.handedBack });
 
   // The takeover notice says the session now bills to the caller; a move onto
   // a team machine bills to that machine's account, so it sends none.
@@ -830,7 +816,6 @@ export async function performClaimDeviceAccount(
     return { moved: 0, more: false, error: "this device is not online on the new account" };
   }
   if (!(await shareATeam(ctx, callerId, args.previousUserId))) return { moved: 0, more: false, error: "the two accounts do not share a team" };
-
   const previousDevice = await ctx.db
     .query("devices")
     .withIndex("by_user_device", (q: any) =>
@@ -840,7 +825,6 @@ export async function performClaimDeviceAccount(
   if (previousDevice && now - previousDevice.last_seen < DEVICE_ONLINE_MS) {
     return { moved: 0, more: false, pending: true };
   }
-
   const rows = await ctx.db
     .query("conversations")
     .withIndex("by_owner_device", (q: any) =>
@@ -856,6 +840,7 @@ export async function performClaimDeviceAccount(
   const skipped = rows.length - movable.length;
   const page = movable.slice(0, CLAIM_ACCOUNT_PAGE);
   for (const conv of page) {
+    await recordIdsLeavingAccount(ctx, conv);
     if (!conv.author_user_id) {
       await ctx.db.patch(conv._id, { user_id: callerId, author_user_id: conv.user_id });
     } else {
@@ -929,8 +914,8 @@ export const listDevices = query({
       .query("devices")
       .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
       .collect();
-    // The fleet floor below which a daemon updates itself. A device below it
-    // with automatic update off waits for its Update button (Settings > Daemon).
+    // The fleet floor below which a daemon updates itself, also with automatic
+    // update off.
     const minCliVersion = await effectiveMinCliVersion(ctx, userId);
     const shares = await ctx.db
       .query("device_shares")
@@ -988,12 +973,17 @@ export const listDevices = query({
         managed_provider_ids: d.managed_provider_ids ?? [],
         // What keeps it from reading a cloud agent provider (Settings: not "connected").
         cloud_agent_blocks: d.cloud_agent_blocks ?? undefined,
+        agent_clis: d.agent_clis ?? undefined,
+        opencode_store_unreadable: d.opencode_store_unreadable ?? undefined,
         // Git-plane health + the device's public git key (grant-access flow).
         git_plane: d.git_plane ?? undefined,
         git_pubkey: d.git_pubkey ?? undefined,
         // A cloud host's readiness and its laptop's report: each changes only when its content does.
         host_readiness: d.host_readiness ?? undefined,
         cloud_host: d.cloud_host ?? undefined,
+        // The logins it sends to the person's machines (loginReports.ts).
+        login_report: d.login_report ?? undefined,
+        login_answers: d.login_answers ?? undefined,
         // A wake in progress (web: lib/hostWake): work is waiting for the host
         // since wake_requested_at (its next beat clears it), and, when the
         // server starts it itself, how far that start has got. The lease fields
@@ -1007,35 +997,18 @@ export const listDevices = query({
               ...(d.cloud_wake.last_error ? { last_error: d.cloud_wake.last_error } : {}),
             }
           : undefined,
+        routing_pool: d.routing_pool,
         cloud_autoscale: d.cloud_autoscale ?? undefined,
         // A sign-in to an MCP server running on this machine (convex/mcpLogin.ts).
         mcp_login_flow: d.mcp_login_flow ?? undefined,
-        // Per-device daemon health (web: useDaemonHealth).
-        daemon_started_at: d.daemon_started_at ?? undefined,
-        loop_freeze_ms: d.loop_freeze_ms ?? undefined,
-        // Rounded again on the way out. The daemon already rounds before it
-        // beats, and that is what keeps the row itself from churning; this is
-        // the guard for any future writer that sends raw milliseconds, since a
-        // moving number here re-renders every viewer's roster.
-        loop_freeze_1h_ms:
-          d.loop_freeze_1h_ms === undefined ? undefined : Math.round(d.loop_freeze_1h_ms / 5000) * 5000,
-        loop_freeze_max_ms: d.loop_freeze_max_ms ?? undefined,
-        // Stripped again for the same reason the hour value is rounded again.
-        // The web builds a roster signature by joining fields with "|" and rows
-        // with newlines, then decodes it by position, so one row carrying
-        // either character misreads every OTHER device in the roster too.
-        loop_freeze_top: d.loop_freeze_top
-          ? d.loop_freeze_top.replace(/[|\r\n]+/g, " ").slice(0, 120)
-          : undefined,
-        pending_sync_count: d.pending_sync_count ?? undefined,
-        oldest_pending_ms: d.oldest_pending_ms ?? undefined,
-        pending_sync_messages: d.pending_sync_messages ?? undefined,
-        pending_sync_conversations: d.pending_sync_conversations ?? undefined,
-        sync_no_progress_ms: d.sync_no_progress_ms ?? undefined,
+        ...rosterHealth(d),
         // Owner-only, like ssh_host (peer-transport.md).
         tailnet: d.tailnet ?? undefined,
         direct_links_off: d.direct_links_off ?? undefined,
         reserved_for: d.reserved_for ?? undefined,
+        // A flow run's start passes it over for a machine with room (cli workflow/placedChange.ts).
+        ...(outOfUsage(d, now) ? { out_of_usage: true } : {}),
+        records_allow: d.records_allow,
         peer_links: peerLinksFrom(d.device_id),
         online: now - d.last_seen < DEVICE_ONLINE_MS,
       }))
@@ -1049,7 +1022,7 @@ const MAX_REMOVE_DEVICES = 100;
 
 export type RemoveDevicesResult = {
   removed: string[];
-  skipped: Array<{ device_id: string; reason: "online" | "unknown" }>;
+  skipped: Array<{ device_id: string; reason: "online" | "unknown" | "reserved" }>;
 };
 
 /**
@@ -1062,6 +1035,9 @@ export type RemoveDevicesResult = {
  * upsert is why removal needs no undo: a machine whose daemon runs again lists
  * itself, and the row holds nothing the machine does not report except the
  * label, the name and icon a person set, and the SSH host a person typed.
+ *
+ * A RESERVED machine is refused too: its reservation exists only on this row,
+ * so it would list itself again open to any work. Lift the reservation first.
  *
  * Nothing that points at the device is rewritten. Every reader of
  * conversations.owner_device_id resolves the row through by_user_device and
@@ -1085,18 +1061,15 @@ export async function performRemoveDevices(
       result.skipped.push({ device_id: deviceId, reason: "unknown" });
       continue;
     }
-    if (now - device.last_seen < DEVICE_ONLINE_MS) {
-      result.skipped.push({ device_id: deviceId, reason: "online" });
+    const kept = now - device.last_seen < DEVICE_ONLINE_MS ? "online" : device.reserved_for?.trim() ? "reserved" : null;
+    if (kept) {
+      result.skipped.push({ device_id: deviceId, reason: kept });
       continue;
     }
     // A machine that lists itself again comes back private: a share was
     // consent for that machine as it was, not for whatever returns under its id.
     await performSetDeviceShares(ctx, userId, deviceId, []);
-    await ctx.db.delete(device._id);
-    await ctx.scheduler.runAfter(0, internal.capabilityState.deleteDeviceState, {
-      user_id: userId,
-      device_id: deviceId,
-    });
+    await deleteDevice(ctx, userId, deviceId, device);
     result.removed.push(deviceId);
   }
   return result;
@@ -1249,6 +1222,7 @@ export const listAgentBoxes = query({
       bot_name: string | null;
       runner_name: string | null;
       is_bot: boolean;
+      routing_teams: Id<"teams">[];
       team_id: Id<"teams">;
       can_edit: boolean;
       label: string;
@@ -1258,6 +1232,7 @@ export const listAgentBoxes = query({
       hostname: string | undefined;
       platform: string;
       is_remote: boolean;
+      infrastructure: boolean;
       cloud_host: ReturnType<typeof teammateCloudHost>;
       ssh_host: string | undefined;
       online: boolean;
@@ -1265,13 +1240,14 @@ export const listAgentBoxes = query({
       local_project_roots: string[];
       cli_version: string | undefined;
     }> = [];
-    for (const { device: d, runner, teamId, canEdit } of await listTeamMachines(ctx, userId)) {
+    for (const { device: d, runner, teamId, teams, canEdit } of await listTeamMachines(ctx, userId)) {
       out.push({
         device_id: d.device_id,
         owner_user_id: runner._id,
         bot_name: runner.is_bot ? runner.name ?? null : null,
         runner_name: runner.name ?? null,
         is_bot: !!runner.is_bot,
+        routing_teams: teams,
         team_id: teamId,
         can_edit: canEdit,
         label: d.label,
@@ -1281,6 +1257,7 @@ export const listAgentBoxes = query({
         hostname: d.hostname ?? undefined,
         platform: d.platform,
         is_remote: d.is_remote ?? false,
+        infrastructure: isInfrastructureMachine({ ...d, line_host: hostsLineWork(d) }), // kept for a job, without the owner's note saying which
         // Its name (deviceDisplayName reads cloud_host.name) and display fields only.
         cloud_host: teammateCloudHost(d.cloud_host),
         ssh_host: d.ssh_host ?? undefined,
@@ -1500,6 +1477,11 @@ export async function performSetDeviceSnippet(ctx: any, userId: Id<"users">, dev
 }
 
 async function applyDeviceSnippet(ctx: any, userId: Id<"users">, device: any, change: DeviceSnippetChange) {
+  // The server's own switch: the machine has no part in it, so it gets no command and `settings` stays the daemon's.
+  if (change.snippet === "app_push") {
+    await ctx.runMutation(internal.lib.hostPushAccess.setAppPush, { user_id: userId, device_id: device.device_id, enabled: change.enabled });
+    return {};
+  }
   // Machine settings ride the same command (the daemon handles them in
   // apply_snippet): codecast's hooks, automatic update, the session trailer.
   const mode = stableModeOf(change);
@@ -1586,13 +1568,16 @@ export const enqueueCloudAgentLoginCommand = mutation({
     // Start a sign-in that finishes on another device: the daemon answers the
     // page (url) and one-time code (detail) instead of opening its browser.
     device_code: v.optional(v.boolean()),
+    // What the person was shown this start ends (CLOUD_AGENT_CREDENTIALS). The
+    // machine compares it with what it has and answers its state when it differs.
+    replaces: v.optional(v.union(v.literal("none"), v.literal("login"), v.literal("api_key"))),
   },
   handler: async (ctx, args) => {
     const { userId } = await requireOwnDevice(ctx, args.api_token, args.device_id);
     const commandId = await ctx.db.insert("daemon_commands", {
       user_id: userId,
       command: "cloud_agent_login" as const,
-      args: JSON.stringify({ provider: args.provider, op: args.op, ...(args.device_code ? { device_code: true } : {}) }),
+      args: JSON.stringify({ provider: args.provider, op: args.op, ...(args.device_code ? { device_code: true } : {}), ...(args.replaces ? { replaces: args.replaces } : {}) }),
       created_at: Date.now(),
       target_device_id: args.device_id,
     });
@@ -1727,6 +1712,7 @@ export const claimConversation = mutation({
     if (!convId) return;
     const conv = await ctx.db.get(convId);
     if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) return;
+    if (await takeRefusal(ctx, conv, args.device_id)) return { ok: false, owner: conv.owner_device_id };
     const device = await ownDevice(ctx, userId, args.device_id);
     await ctx.db.patch(convId, {
       owner_device_id: args.device_id,
@@ -1775,6 +1761,7 @@ export const claimConversationForStart = mutation({
       const ownerOnline =
         ownerDevice && !ownerDevice.is_remote && Date.now() - ownerDevice.last_seen < DEVICE_ONLINE_MS;
       if (ownerOnline) return { won: false as const, owner }; // another live daemon owns it
+      if (leaveRefusal(await holdRowOf(ctx, ownerDevice))) return { won: false as const, owner }; // a held machine keeps its sessions, online or not
       // Owner offline, or owner is a remote box → reclaim.
     }
     // A REMOTE device may never auto-claim a session it doesn't already own — the
@@ -1816,6 +1803,7 @@ export const setConversationOwner = mutation({
     const device = args.owner_device_id
       ? await ownDevice(ctx, userId, args.owner_device_id)
       : null;
+    await requireMovable(ctx, conv, device);
     if (args.owner_device_id) requireClaudeProfileOn(conv, device);
     await ctx.db.patch(args.conversation_id, {
       owner_device_id: args.owner_device_id,

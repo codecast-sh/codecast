@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-not-on-question",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-not-on-question"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-not-on-question",
+    "title": "guidance internal-not-on-question"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-not-on-question.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "c6a0c5ee-1e38-428b-9b07-2da69a8fc045",
+  "createdAt": "2027-01-01T05:02:32.179Z"
+}

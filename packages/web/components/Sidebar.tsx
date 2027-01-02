@@ -2,11 +2,11 @@ import { CallsNavRow } from "./sidebar/CallsNav";
 import { workspaceNameOf, workspaceColorOf } from "../lib/projectColors";
 import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../lib/teamFeatures";
 import { usePathname, useRouter } from "next/navigation";
+import { useRailPath } from "../hooks/usePlace";
 import { Suspense, useState, useMemo, useCallback, useRef, memo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { railFocused, railFocusOffered } from "../lib/railFocus";
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { AvatarImg } from "../lib/avatarCache";
 import { useConvex } from "convex/react";
 import { useAuthToken } from "@convex-dev/auth/react";
@@ -22,13 +22,14 @@ import { useCollectionRows } from "../hooks/useCollectionRows";
 import { useNeedsInputCount } from "../hooks/useNeedsInputCount";
 import { useDecisionQueue } from "../hooks/useDecisionQueue";
 import { useThreadUnread } from "../hooks/useThreadsSync";
-import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
-import { conversationProjectRoot, foldCheckoutsByRepository, knownCheckoutRoots, type ProjectTally } from "@codecast/convex/convex/projectPaths";
+import { sidebarFolders } from "../lib/sidebarFolders";
 import { readPins, togglePin } from "../lib/sidebarPins";
-import { useConvexSync } from "../hooks/useConvexSync";
+import { useSyncFavorites } from "../hooks/useSyncFavorites";
 import { useSyncProjects } from "../hooks/useSyncProjects";
 import { useSyncSavedViews } from "../hooks/useSyncSavedViews";
 import { ModSidebarSections } from "./mods/ModSidebarSections";
+import { useShownDecisionPrefs } from "../hooks/useDecisionView";
+import { decisionsHref } from "../lib/decisions/decisionRows";
 import { activeViewId, currentViewId, VIEW_ID_KEY } from "../lib/savedViews";
 import { toast } from "sonner";
 import { Layers, Users, UserMinus, Pin, PinOff, Monitor, Smartphone } from "lucide-react";
@@ -178,7 +179,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const orgOffer = useWorkspaceFeatureState("org") === "offer";
   const flowsOn = useWorkspaceFeature("line");
   const flowsOffer = useWorkspaceFeatureState("line") === "offer";
-  const changesOn = useTeamFeature("changes");
+  const editionOn = useTeamFeature("changes");
   const prioritiesOn = useAnyWorkspaceFeature("priorities");
   const chatOn = useTeamFeature("chat");
   const callsOn = useCallsAvailable();
@@ -189,7 +190,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const isPages = pathname === "/pages" || pathname?.startsWith("/pages/") ||
     pathname === "/artifacts" || pathname?.startsWith("/artifacts/"); // /artifacts = pre-rename alias
   // One Workflows entry, at /routines (the-line.md L10); /workflows is the older address of the same page.
-  const isWorkflows = pathname === "/workflows" || pathname?.startsWith("/workflows/") ||
+  const railPath = useRailPath(pathname);
+  const isWorkflows = railPath === "/workflows" || railPath?.startsWith("/workflows/") ||
     pathname === "/routines" || pathname?.startsWith("/routines/");
   const isTriggers = pathname === "/triggers" || pathname?.startsWith("/triggers/") ||
     pathname === "/schedules" || pathname?.startsWith("/schedules/"); // /schedules = pre-rename alias
@@ -205,7 +207,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const nativeApp = nativeAppOffer();
   const offerNativeApp = nativeApp !== null && !(nativeApp === "mac" && hasUsedDesktop);
 
-  const favoritesQuery = useQueryNoThrow(api.conversations.listFavorites, {}).data;
+  useSyncFavorites();
   // Read bookmarks straight from the store (synced globally in useSyncInboxSessions)
   // so an optimistic add/remove shows here instantly, with no round-trip.
   const bookmarks = useInboxStore((s) => s.bookmarks);
@@ -262,7 +264,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   // a route, so "selected" is a comparison against the live prefs (lib/savedViews).
   const taskPrefs = useInboxStore((s) => s.clientState.ui?.task_view);
   const docPrefs = useInboxStore((s) => s.clientState.ui?.doc_view);
-  const decisionPrefs = useInboxStore((s) => s.clientState.ui?.decision_view);
+  const decisionPrefs = useShownDecisionPrefs();
   // The stamped view wins: it stays right while you edit filters, where
   // matching would go blank. Matching is the fallback for a list that simply
   // happens to be arranged like a view you never opened.
@@ -295,7 +297,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     // Stamp which view this is, so the page can still name it after you change
     // a filter — the moment matching alone stops being able to answer.
     updateClientUI({ [pagePrefsKey]: { ...(view.prefs ?? {}), [VIEW_ID_KEY]: view._id } });
-    router.push(`/${view.page}`);
+    router.push(view.page === "decisions" ? decisionsHref(view.prefs) : `/${view.page}`);
     onMobileClose?.();
   }, [updateClientUI, router, onMobileClose]);
 
@@ -387,7 +389,6 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   // Pinned projects read their title from the store (PinnedRail).
   useSyncProjects();
 
-  useConvexSync(favoritesQuery, useCallback((d: any) => useInboxStore.getState().syncTable("favorites", d), []));
   // Local-first: the workspace/directory rail derives from the viewer's own
   // sessions already in the store (the inbox sync + persisted cache), not a
   // second listConversations subscription — which painted the rail silently
@@ -430,35 +431,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     [conversations]
   );
 
-  // One entry per repository, the same folding the new-session picker gets from
-  // the server (projectPaths.ts), so all worktrees of a repo are one workspace
-  // that opens its main checkout.
-  const computedDirectories = useMemo(() => {
-    const checkouts = knownCheckoutRoots(filteredConversations);
-    const tallies = new Map<string, ProjectTally>();
-    for (const c of filteredConversations) {
-      const path = conversationProjectRoot(c, checkouts);
-      if (!path) continue;
-      const tally = tallies.get(path);
-      if (tally) {
-        tally.count++;
-        tally.lastActive = Math.max(tally.lastActive, c.updated_at);
-        tally.repository ??= repositoryKeyOfRemote(c.git_remote_url) ?? undefined;
-      } else {
-        tallies.set(path, { path, count: 1, lastActive: c.updated_at, repository: repositoryKeyOfRemote(c.git_remote_url) ?? undefined });
-      }
-    }
-    // The fold keeps one entry per home directory; the same repo on two
-    // machines is still one workspace here, under its busiest path.
-    const seen = new Set<string>();
-    return foldCheckoutsByRepository(Array.from(tallies.values()))
-      .sort((a, b) => b.count - a.count || b.lastActive - a.lastActive)
-      .map((p) => p.path)
-      .filter((path) => {
-        const name = path.split("/").pop()!;
-        return !seen.has(name) && !!seen.add(name);
-      });
-  }, [filteredConversations]);
+  const computedDirectories = useMemo(() => sidebarFolders(filteredConversations, directoryFilter), [filteredConversations, directoryFilter]);
 
   const pinnedRail = (
     <PinnedRail
@@ -688,7 +661,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
             triggers: isTriggers,
             ...orgRows,
             priorities: pathname === "/priorities",
-            changes: pathname === "/changes",
+            changes: railPath === "/changes" || !!railPath?.startsWith("/changes/"),
+            edition: pathname === "/edition",
             deploys: pathname === "/deploys",
             windows: !!isWindows,
           }}
@@ -696,7 +670,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
           docs={{ items: docViewItems, expanded: viewSectionOverride.docs ?? (isDocs || isPlans), onToggle: () => setViewSectionOverride((o) => ({ ...o, docs: !(o.docs ?? (isDocs || isPlans)) })) }}
           orgOn={orgOn}
           offers={{ org: orgOffer, line: flowsOffer }}
-          changesOn={changesOn}
+          editionOn={editionOn}
           prioritiesOn={prioritiesOn}
           // A person in no team has one workspace and nothing to switch: no block.
           workspaceHeader={teams && teams.length > 0 ? (

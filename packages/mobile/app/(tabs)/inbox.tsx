@@ -27,7 +27,7 @@ import { priorityOrderSig } from '@codecast/web/store/priorityOrder';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { hiddenBucketTree, killAllIds } from '@codecast/web/store/hiddenBucketTree';
 import { inboxFoldsOf } from '@codecast/web/store/inboxFolds';
-import { partitionTriggerInbox, type TaskRow } from '@codecast/web/components/triggerTasks';
+import { partitionTriggerInbox, triggerDockView, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { DecisionsBadge } from '@/components/decisions/DecisionsBadge';
 import { useTriggers } from '@codecast/web/hooks/useSyncTriggers';
 import { SearchResults } from '@/components/search/SearchResults';
@@ -35,14 +35,15 @@ import { labelHexColor } from '@/lib/labelColors';
 import { SessionListSkeleton } from '@/components/SkeletonLoader';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
+import { decisionQueueHref } from '@codecast/web/lib/decisions/decisionSet';
 import { DecisionRow, DecisionStackRow } from '@/components/inbox/DecisionRow';
 import { useQuery } from 'convex/react';
-import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
+import { promptNewLabel } from '@/lib/newLabelPrompt';
 import { bootMark } from '@/lib/bootProfile';
 import { MenuButton } from '@/components/nav/MenuButton';
-import { closeWithAdvice, holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
-import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
-import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
+import { holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
+import { appAlert, showActionSheet } from '@/lib/popups';
+import { offersDone, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
@@ -56,14 +57,16 @@ import { CardBars } from '@/components/inbox/CardBars';
 import { AreaBar } from '@/components/nav/AreaBar';
 import { LivePulse } from '@/components/calls/LiveRooms';
 import { InboxFooter } from '@/components/inbox/InboxFooter';
-import { MachineWaitRow } from '@/components/inbox/MachineWaitRow';
 import { SessionStatusMark, useWebColor } from '@/components/marks';
 import { SECTION_HEADER_STATUS, SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { useInboxPriorityView } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
-import { flatAllItems, flatCountRows, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
+import { decisionItems, flatAllItems, flatCountRows, listHeaderTotal, sectionItems, statusViewItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
+import { hostedStopsSig, splitHostedStops } from '@codecast/web/lib/hostedNotice';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { workspaceSheetItems } from '@/lib/workspaceSheet';
+import { ConnectAccount } from '@/components/auth/ConnectAccount';
+import { HideSession, type WorkspaceMove } from '@/components/session/HideSession';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
 
 // A thrown Convex query error (e.g. searchConversations timing out on a
@@ -264,14 +267,6 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     stashSession(conversationId);
   }, [stashSession]);
 
-  // Close: done looking at it, the web card's one remove (store closeSession).
-  // A turn in progress is set aside and finishes; anything else stops and
-  // files under Closed, keeping its triggers and queued messages. Close
-  // advice is asked beside it (lib/undoBar closeWithAdvice).
-  const handleClose = useCallback((conversationId: string) => {
-    closeWithAdvice(conversationId);
-  }, []);
-
   const handleRestore = useCallback((conversationId: string) => {
     restoreSession(conversationId);
   }, [restoreSession]);
@@ -286,9 +281,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const heldKillId = useUndoBar((s) => s.heldKillId);
 
   const confirmKillAllStashed = useCallback((ids: string[]) => {
-    appAlert('Kill all stashed', `Stop every stashed session? (${ids.length})`, [
+    appAlert('Finish all hidden sessions?', `Stop all hidden sessions and cancel their triggers? (${ids.length})`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Kill', style: 'destructive', onPress: () => killSessions(ids) },
+      { text: 'Done', style: 'destructive', onPress: () => killSessions(ids) },
     ]);
   }, [killSessions]);
 
@@ -301,43 +296,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     const current = convBucketMap(store.bucketAssignments)[session._id];
     const pick = (bucket: BucketItem) =>
       store.assignSessionToBucket(session._id, bucket._id === current ? null : bucket._id);
-    const createAndAssign = () => appPrompt('New label', {
-      placeholder: 'Name',
-      confirm: 'Create',
-      onSubmit: (name) => {
-        const trimmed = name.trim();
-        if (!trimmed) return;
-        const attemptCreate = async () => {
-          try {
-            await useInboxStore.getState().createBucket(
-              { name: trimmed },
-              {
-                version: 1,
-                kind: "assignBucket",
-                conversationIds: [session._id],
-              },
-            );
-          } catch (error) {
-            if (mobileCreateFailureDisposition(error) === "accepted-pending") {
-              showNotice('Label queued until CodeCast reconnects');
-              return;
-            }
-            appAlert(
-              "Couldn't create label",
-              mobileCreateErrorMessage("label", error),
-              [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Retry', onPress: () => void attemptCreate() },
-              ],
-            );
-          }
-        };
-        void attemptCreate();
-      },
-    });
     showActionSheet('Label', [
       ...labels.map((b) => ({ label: b.name, selected: b._id === current, onPress: () => pick(b) })),
-      { label: 'New label…', onPress: createAndAssign },
+      { label: 'New label…', onPress: () => promptNewLabel(session._id) },
     ]);
   }, []);
 
@@ -347,6 +308,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const reviewedKillOf = useCallback((session: InboxSession) => {
     const tasks = Object.values(useInboxStore.getState().agentTasks ?? {}) as TaskRow[];
     reviewedKill(session as any, tasks, {
+      sessions: useInboxStore.getState().sessions,
+      facts: { pending: useInboxStore.getState().pendingMessages },
       hold: holdKill,
       ask: (review, confirm) => appAlert(review.title, review.message, [
         { text: review.keep, style: 'cancel' },
@@ -355,6 +318,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     });
   }, []);
 
+  // A session moved out of a team: the changes the team keeps are listed before it goes.
+  const [leaving, setLeaving] = useState<{ id: string; title: string; to: WorkspaceMove } | null>(null);
   const handleSessionLongPress = useCallback((session: InboxSession) => {
     const favoriteLabel = session.is_favorite ? 'Unfavorite' : 'Favorite';
     const toggleFavorite = () => useInboxStore.getState().toggleFavorite(session._id);
@@ -364,17 +329,16 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     const store = useInboxStore.getState();
     const kill = () => reviewedKillOf(session);
     showActionSheet(sessionTitle(session), [
-      { label: 'Close', detail: closeDetail(session, store as any, Date.now()), icon: 'x', onPress: () => handleClose(session._id) },
+      { label: 'Hide', detail: 'Keep working in the background', icon: 'archive', onPress: () => handleStash(session._id) },
       { label: session.is_pinned ? 'Unpin' : 'Pin', icon: 'map-pin', onPress: () => handlePin(session._id) },
       { label: favoriteLabel, icon: 'star', onPress: toggleFavorite },
       { label: 'Mark unread', icon: 'circle', onPress: markUnread },
       { label: 'Label…', icon: 'tag', onPress: () => openLabelPicker(session) },
-      ...workspaceSheetItems(session),
-      { label: 'Stash', icon: 'archive', onPress: () => handleStash(session._id) },
+      ...workspaceSheetItems(session, (s, to) => setLeaving({ id: s._id, title: sessionTitle(s), to })),
       { label: isDimmed(session) ? 'Undim' : 'Dim until something happens', icon: 'sun', onPress: () => store.dimSession(session._id) },
-      { label: 'Kill session', icon: 'x-octagon', destructive: true, onPress: kill },
+      ...(offersDone(session) ? [{ label: 'Done', detail: 'Stop work and keep the transcript', icon: 'x' as const, onPress: kill }] : []),
     ]);
-  }, [handlePin, handleStash, handleClose, openLabelPicker, reviewedKillOf]);
+  }, [handlePin, handleStash, openLabelPicker, reviewedKillOf]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -408,13 +372,15 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const { tasks: scheduleTaskRows, ready: schedulesReady } = useTriggers();
   const scheduleTasks = (schedulesReady || scheduleTaskRows.length > 0 ? scheduleTaskRows : undefined) as TaskRow[] | undefined;
   const schedulesSeenAt = useInboxStore((s) => s.clientState?.ui?.schedules_seen_at ?? 0);
+  const repeatingSeenAt = useInboxStore((s) => s.clientState?.ui?.schedules_repeating_seen_at ?? 0);
   const schedulePartition = useMemo(
     () => partitionTriggerInbox(scheduleTasks, visibleSessions, {
       sessionsWithQueuedMessages,
       seenAt: schedulesSeenAt,
+      repeatingSeenAt,
       focusedId: currentSessionId,
     }),
-    [scheduleTasks, visibleSessions, sessionsWithQueuedMessages, schedulesSeenAt, currentSessionId],
+    [scheduleTasks, visibleSessions, sessionsWithQueuedMessages, schedulesSeenAt, repeatingSeenAt, currentSessionId],
   );
   // The trigger bars under each card, as the ⋯ menu sets them (lib/cardBars).
   const cardBars = useInboxStore((s) => resolveCardBars(s.clientState?.ui as never));
@@ -432,7 +398,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       isUnread={!!unreadByConv[s._id]}
       selected={currentId === s._id}
       onPress={openSession}
-      onClose={handleClose}
+      onClose={handleStash}
       onLongPress={handleSessionLongPress as (session: SessionData) => void}
       roleSessions={roleSessionsByLead.get(s._id)}
       onOpenRole={openRole}
@@ -453,7 +419,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     return s._id === heldKillId
       ? <RNView key={s._id} style={styles.heldKill} pointerEvents="none">{card}</RNView>
       : card;
-  }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit, schedulePartition, cardBars]);
+  }, [openSession, currentId, handleStash, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit, schedulePartition, cardBars]);
 
   // Collapsible section — collapse state lives in the shared store's
   // synced folds (inboxFoldsOf). Every section passes the key web's rail gives
@@ -469,36 +435,27 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
 
   // A decision opens to be answered; a terminal prompt is answered in its session.
   const openDecision = useCallback((item: QueueItem) => {
-    if (item.source === 'decide' && item.decisionId) router.push(`/decisions/${item.decisionId}`);
+    if (item.source === 'decide' && item.decisionId) router.push(decisionQueueHref(item.decisionId) as never);
     else openSession(item.conversationId);
   }, [router, openSession]);
   const openDecisions = useCallback(() => router.push('/decisions'), [router]);
 
   // One heading for every lens: sentence case in the interface face, muted
   // ink, the count beside it, and the section's mark. Folded, it is one short
-  // line that names its first rows. Needs you is the one heading that does
-  // not fold: it wears the attention colour and has no arrow.
+  // line that names its first rows. Needs You is the one heading in the
+  // attention colour.
   const yoursColor = useWebColor(SESSION_STATUS.needs_you.color);
   const renderListItem = useCallback<ListRenderItem<InboxListItem>>(({ item }) => {
     if (item.kind === 'row') return renderSessionItem(item.session, item.underParent);
     if (item.kind === 'node') return <>{item.node}</>;
     if (item.kind === 'decision') return <DecisionRow item={item.item} now={coarseNow} onOpen={openDecision} rankOf={priorityView?.rankOf} />;
     if (item.kind === 'decisions') return <DecisionStackRow count={item.count} next={item.next} withLead={item.withLead} onOpen={openDecisions} />;
-    const { section, label, color, count, collapsed, peek, fixed } = item;
-    const yours = section === 'needs_you';
-    const status = yours ? 'needs_you' : SECTION_HEADER_STATUS[section];
+    const { section, label, color, count, collapsed, peek } = item;
+    const yours = section === 'needs_input';
+    const status = SECTION_HEADER_STATUS[section];
     const mark = status ? (
       <RNView style={styles.sectionMark}><SessionStatusMark status={status} /></RNView>
-    ) : color || fixed ? <RNView style={styles.sectionMark}><SectionDot section={section} color={color ?? Theme.textMuted0} /></RNView> : null;
-    if (fixed) {
-      return (
-        <RNView style={styles.sectionHeader} accessibilityRole="header">
-          {mark}
-          <RNText style={[styles.sectionTitle, yours && styles.sectionTitleYours, yours && { color: yoursColor }]}>{label}</RNText>
-          <RNText style={[styles.sectionCount, yours && styles.sectionCountYours, yours && { color: yoursColor }]}>{count}</RNText>
-        </RNView>
-      );
-    }
+    ) : color ? <RNView style={styles.sectionMark}><SectionDot section={section} color={color} /></RNView> : null;
     return (
       <TouchableOpacity
         style={[styles.sectionHeader, collapsed && styles.sectionHeaderFolded]}
@@ -508,8 +465,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         accessibilityState={{ expanded: !collapsed }}
       >
         {mark}
-        <RNText style={styles.sectionTitle}>{label}</RNText>
-        <RNText style={styles.sectionCount}>{count}</RNText>
+        <RNText style={[styles.sectionTitle, yours && styles.sectionTitleYours, yours && { color: yoursColor }]}>{label}</RNText>
+        <RNText style={[styles.sectionCount, yours && styles.sectionCountYours, yours && { color: yoursColor }]}>{count}</RNText>
         {peek ? <RNText style={styles.sectionPeek} numberOfLines={1}>{peek}</RNText> : <RNView style={{ flex: 1 }} />}
         <Feather name={collapsed ? "chevron-right" : "chevron-down"} size={15} color={Theme.textMuted0} />
       </TouchableOpacity>
@@ -541,26 +498,29 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const statusWorking = useMemo(() => arranged(railWorking), [arranged, railWorking]);
   const statusShipping = useMemo(() => arranged(filteredShipping), [arranged, filteredShipping]);
 
-  // The decisions in the person's queue, each by its own question: the
-  // authored asks web's Decisions section lists (needsYouItems sets the ones
-  // a role's lead holds apart). A session parked
-  // on a terminal prompt has no question to show here, so it stays a session
-  // row in the same block. Narrowed like the rows: under a chip, only those
-  // whose session passes it.
+  // The Decisions section's queue, web's own (useDecisionQueue). Narrowed like
+  // the rows: under a chip, only the asks whose session passes it.
   const decisionQueue = useDecisionQueue();
   const decisions = useMemo(() => {
-    const asked = decisionQueue.filter((d) => d.source === 'decide');
-    if (!activeProjectFilter && !activeBucketFilter) return asked;
+    if (!activeProjectFilter && !activeBucketFilter) return decisionQueue;
     const rows = useInboxStore.getState().sessions as Record<string, InboxSession | undefined>;
-    return asked.filter((d) => { const row = rows[d.conversationId] ?? d.session; return !!row && chipMatches(row); });
+    return decisionQueue.filter((d) => { const row = rows[d.conversationId] ?? d.session; return !!row && chipMatches(row); });
   }, [decisionQueue, activeProjectFilter, activeBucketFilter, chipMatches]);
-  // The block is in the list in the status sections; elsewhere the badge
+  // Needs You splits as web's rail does: the person's real turns, then the
+  // hosted conversations that ended on a stop ("Couldn't finish").
+  const stopsSig = useInboxStore((s) => hostedStopsSig(s.sessions as never, s.messages as never));
+  const { asks: statusAsks, stopped: statusStopped } = useMemo(
+    () => splitHostedStops(statusNeedsInput, (id) => useInboxStore.getState().messages[id] as never),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- stopsSig is the wake for the messages the split reads
+    [statusNeedsInput, stopsSig],
+  );
+  // Decisions is in the list in the status sections; elsewhere the badge
   // beside the title carries the count.
-  const needsYouListed = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
+  const decisionsListed = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
 
-  // The lens groups, the Browser list, the Favorites shelf and what Group by
-  // and Sort by offer (hooks/useInboxLenses).
-  const { lensView, browserView, allFavorites, arrangeOptions } = useInboxLenses({
+  // The lens groups, the Browser list, the Favorites shelf and what the
+  // Sort/Group picker offers (hooks/useInboxLenses).
+  const { lensView, browserView, allFavorites, viewModes } = useInboxLenses({
     showFavorites, viewMode, arrange: { sort: arrangeSort, oldestFirst }, noProject, sortPlaceOf, arranged, chipMatches,
     sessionsSig, coarseNow, buckets, bucketByConv, planRows, placed, triggerRows: schedulePartition.rows, activeSessions,
     lensRows: [filteredPinned, filteredNew, filteredQuestions, filteredNeedsInput, filteredDone, filteredDormant, filteredWorking],
@@ -602,6 +562,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
           <FontAwesome name="inbox" size={32} color={Theme.textMuted0} />
           <RNText style={styles.emptyText}>No sessions yet</RNText>
           <RNText style={styles.emptySubtext}>Sessions you run with the codecast CLI will appear here</RNText>
+          <ConnectAccount />
         </RNView>
       ) }];
     }
@@ -610,7 +571,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         <RNView style={styles.emptyInbox}>
           <FontAwesome name="inbox" size={32} color={Theme.textMuted0} />
           <RNText style={styles.emptyText}>Inbox zero</RNText>
-          <RNText style={styles.emptySubtext}>All sessions stashed, closed, or idle</RNText>
+          <RNText style={styles.emptySubtext}>Every session is hidden, done or idle</RNText>
         </RNView>
       ) }];
     }
@@ -654,42 +615,41 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       for (const g of lensView) sections.push(renderSection(g.label, g.items, toneColor(g), g.key));
       return sections.flat();
     }
-    // What waits on the person leads, in one block that never folds: each
-    // decision in their queue by its question, the sessions that asked
-    // outside it, then Needs You's rows. The count is the block's lines.
-    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => needsYouItems({ decisions, asking: statusQuestions, rows, count: n, lead, color: Theme.accent })));
-    // The header number is the section COUNT while no chip narrows the list
-    // and the nested rows are on screen; shared sectionHeaderCount, so this
-    // inbox and the web panel can't drift.
-    sections.push(renderSection("Pinned", filteredPinned, Theme.magenta, "pinned", countOf(filteredPinned, pinned, sectionCounts.pinned)));
-    sections.push(renderSection('New', statusNew, Theme.blue, "new", countOf(statusNew, newSessions, sectionCounts.newSessions)));
-    // Then top-down "who acts next": you (Done to review), the agent
-    // (Working), a machine (Sleeping) — same order as the web panel.
-    sections.push(renderSection("Done", statusDone, Theme.cyan, "done", countOf(statusDone, done, sectionCounts.done)));
     // A card moved out of Dormant takes its nested rows' count along, as web's rail does.
     const keep = showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : null;
     const moved = (rows: InboxSession[]) => movedWeight(rows, keep, subsByParent, placed.nestedSectionOf);
     const plus = (base: number | undefined, n: number) => (base === undefined ? undefined : base + n);
-    sections.push(renderSection("Working", statusWorking, Theme.greenBright, "working", plus(countOf(filteredWorking, working, sectionCounts.working), moved(filteredDormantWorking))));
     const dormantCount = countOf(filteredDormant, dormant, sectionCounts.dormant);
-    sections.push(renderSection('Shipping', statusShipping, Theme.textMuted, "shipping", dormantCount === undefined ? undefined : moved(statusShipping)));
-    sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
-    return sections.flat();
+    // The status sections, web's own in web's order (statusViewItems). The
+    // header number is the section COUNT while no chip narrows the list and
+    // the nested rows are on screen; shared sectionHeaderCount, so this inbox
+    // and the web panel can't drift.
+    return statusViewItems({
+      questions: decisionItems({ queue: decisions, asking: statusQuestions, collapsed: !!collapsedSections?.questions, color: Theme.violet, titleOf: sessionTitle }),
+      pinned: renderSection('Pinned', filteredPinned, Theme.magenta, 'pinned', countOf(filteredPinned, pinned, sectionCounts.pinned)),
+      new: renderSection('New', statusNew, Theme.blue, 'new', countOf(statusNew, newSessions, sectionCounts.newSessions)),
+      needs_input: withSharedBlockers(statusAsks, countOf(statusAsks, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => renderSection('Needs You', rows, Theme.accent, 'needs_input', n, lead)),
+      hosted_stopped: renderSection("Couldn't finish", statusStopped, Theme.red, 'hosted_stopped'),
+      done: renderSection('Done', statusDone, Theme.cyan, 'done', countOf(statusDone, done, sectionCounts.done)),
+      working: renderSection('Working', statusWorking, Theme.greenBright, 'working', plus(countOf(filteredWorking, working, sectionCounts.working), moved(filteredDormantWorking))),
+      shipping: renderSection('Shipping', statusShipping, Theme.textMuted, 'shipping', dormantCount === undefined ? undefined : moved(statusShipping)),
+      dormant: renderSection('Sleeping', statusSleeping, Theme.blue, 'dormant', plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [showFavorites, allFavorites, chipFilter, flatOpts, meId, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [showFavorites, allFavorites, chipFilter, flatOpts, meId, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusAsks, statusStopped, decisions, collapsedSections, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
   // The schedules, the stashed and the closed: one line under the list.
   const ListFooter = useMemo(() => (
     <InboxFooter
       triggers={schedulePartition.rows}
-      unreadTriggers={schedulePartition.unreadCount}
+      unreadTriggers={triggerDockView(schedulePartition.rows, true).unreadCount}
       stashed={stashedCards}
       closed={filteredKilled}
       heldKillId={heldKillId}
       onOpen={openSession}
       onRestore={handleRestore}
       onKill={reviewedKillOf}
-      onKillAllStashed={() => confirmKillAllStashed(killAllIds(filteredStashed))}
+      onKillAllStashed={() => confirmKillAllStashed(killAllIds(filteredStashed.filter(offersDone)))}
     />
   ), [schedulePartition, filteredStashed, stashedCards, filteredKilled, openSession, handleRestore, confirmKillAllStashed, heldKillId, reviewedKillOf]);
 
@@ -720,12 +680,13 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   return (
     <InboxRowEnvProvider viewableOwners>
     <SafeAreaView style={styles.container} edges={panel ? ['top', 'bottom', 'left'] : ['top']}>
+      {leaving ? <HideSession key={`${leaving.id} ${leaving.to.teamId}`} conversationId={leaving.id} title={leaving.title} move={leaving.to} onClose={() => setLeaving(null)} /> : null}
       <RNView style={styles.header}>
         {/* The ☰ opens the app menu. In a conversation's panel the menu sits
             behind the tabs, so it leaves for the inbox tab with it open. */}
         <MenuButton onPress={panel ? onOpenMenu : undefined} />
         {face || showFavorites ? (
-          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} listCount={shownCount} favoritesCount={allFavorites.length} searching={isSearching} badge={!isSearching && !needsYouListed} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
+          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} listCount={shownCount} favoritesCount={allFavorites.length} searching={isSearching} badge={!isSearching && !decisionsListed} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
         ) : (
           <>
             <RNText style={styles.headerTitle} onPress={panel ? onExit : undefined}>Inbox</RNText>
@@ -739,7 +700,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         )}
         {/* Title-side badges (counts that link elsewhere) sit here; the
             panel's narrow header moves them down beside the order. */}
-        {!face && !showFavorites && !isSearching && !needsYouListed && <DecisionsBadge />}
+        {!face && !showFavorites && !isSearching && !decisionsListed && <DecisionsBadge />}
         {/* A filter's title takes the free room itself (FilterTitle). */}
         {!face && !showFavorites && <RNView style={{ flex: 1 }} />}
         {!searchOpen && (
@@ -757,8 +718,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
 
       {!isSearching && (
         <InboxControls
-          groups={arrangeOptions.groups}
-          sorts={arrangeOptions.sorts}
+          modes={viewModes}
           countRows={countRows}
           bucketByConv={bucketByConv}
           subsByParent={subsByParent}
@@ -795,7 +755,6 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         </RNView>
       )}
 
-      {!isSearching && !panel && <MachineWaitRow />}
       {isSearching ? (
         <SearchErrorBoundary resetKey={debouncedQuery}>
           <SearchResults
@@ -919,6 +878,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   emptySubtext: {
     fontSize: 14,
     color: Theme.textMuted0,
+    textAlign: 'center',
+    paddingHorizontal: Spacing.xl,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -952,7 +913,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontSize: 13,
     color: Theme.textMuted0,
   },
-  // Needs you: the one heading in the attention colour.
+  // Needs You: the one heading in the attention colour.
   sectionTitleYours: {
     fontWeight: '700',
   },

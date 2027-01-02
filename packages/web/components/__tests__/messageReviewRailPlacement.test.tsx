@@ -133,3 +133,37 @@ test("widening the scroller un-wedges the rail even when the column never resize
     useInboxStore.setState({ reviewComments: {} });
   }
 });
+
+test("on a phone width the notes go under the text, each with the words it quotes", async () => {
+  const proto = dom.window.HTMLElement.prototype;
+  const widthOf = Object.getOwnPropertyDescriptor(dom.window.Element.prototype, "clientWidth")!;
+  let regionWidth = 358;
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get() { return regionWidth; } });
+  scrollerWidth = 390;
+  useInboxStore.setState({
+    reviewComments: { c2: [{ id: "q2", messageId: "m2", blockIndex: 0, quote: "a quoted line", body: "why?", createdAt: 1 }] },
+  });
+  scrollerEl = document.createElement("div");
+  scrollerEl.style.overflowY = "auto";
+  document.body.appendChild(scrollerEl);
+  const root = createRoot(scrollerEl);
+  const draw = (key: string) => act(() => root.render(<MessageReview key={key} conversationId="c2" messageId="m2" content="a quoted line" renderBlock={(c) => <p>{c}</p>} />));
+  const region = () => scrollerEl!.querySelector(".cc-msg-review") as HTMLElement;
+  const card = () => scrollerEl!.querySelector("[data-review-comment='q2']") as HTMLElement;
+  try {
+    await draw("narrow");
+    expect(region().className).toContain("cc-rail-below");
+    expect(card().style.top).toBe("");
+    expect(card().querySelector(".cc-comment-quote")?.textContent).toContain("a quoted line");
+
+    regionWidth = 700;
+    await draw("wide");
+    expect(region().className).toContain("cc-rail-inline");
+    expect(card().querySelector(".cc-comment-quote")).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    delete (proto as unknown as Record<string, unknown>).clientWidth;
+    expect(Object.getOwnPropertyDescriptor(dom.window.Element.prototype, "clientWidth")).toEqual(widthOf);
+    useInboxStore.setState({ reviewComments: {} });
+  }
+});

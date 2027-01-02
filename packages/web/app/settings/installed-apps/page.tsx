@@ -33,7 +33,7 @@ import {
   grantRows,
   heldGrants,
   installedAppState,
-  pageAddress,
+  shownAddress,
   reviewRequest,
   type AppInfo,
   type DesktopAppsBridge,
@@ -77,6 +77,7 @@ export default function InstalledAppsPage() {
 }
 
 function AppRow({ app: a, bridge, lit }: { app: InstalledApp; bridge: DesktopAppsBridge; lit: boolean }) {
+  // Live only: the answer and its arguments hold the page's keys, and its permissions drive the grants below.
   const q = useQueryNoThrow(api.artifacts.appInfo, factsArgs(a.slug, a.gate));
   const res = q.data;
   const info = res && !("error" in res) ? (res as AppInfo) : null;
@@ -95,7 +96,7 @@ function AppRow({ app: a, bridge, lit }: { app: InstalledApp; bridge: DesktopApp
   };
   // Without the page's facts there is nothing new to show, so approving keeps only what the row holds.
   const approve = () => (info ? setReviewing(true) : set(held));
-  const address = pageAddress(pageShareUrl(a.slug));
+  const address = shownAddress(a, pageShareUrl(a.slug));
   const [row, setRow] = useState<HTMLLIElement | null>(null);
   // The settings dialog mounts its panel a frame after the route: scroll once it is there.
   useWatchEffect(() => {

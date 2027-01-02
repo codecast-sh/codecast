@@ -1,0 +1,31 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "a done pin over a finished cleanup whose report says earlier questions are still the person's to decide",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The cleanup is finished in both apps: no nightly job writes to the old customer table any more.\n\n- **Shop:** live since version 2.14. Every job now writes to the new table.\n- **Warehouse:** live since this morning. I left the old import script in place on purpose.\n- **Backups:** I removed 12 old copies and kept one from Monday.\n\nI also cancelled my follow-up check, since nothing is left for it to look at.\n\n**Still yours to decide:** the 7 numbered questions I posted earlier in this thread. Until you answer, those freezes stay as they are, including the stop on deleting customer records and the two locked servers. You can reply by number, for example \"3 yes, 6 yes\"."
+      },
+      {
+        "role": "user",
+        "content": "stop every nightly job from writing to the old customer table, in both apps"
+      }
+    ],
+    "context": {
+      "requests": [
+        "stop every nightly job from writing to the old customer table, in both apps"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "done",
+        "text": "Taking the old customer table out of the nightly jobs\nBoth changes are live and the old backups are gone. The freezes from the earlier list stay as they are until Mara rules on them."
+      }
+    }
+  }
+}

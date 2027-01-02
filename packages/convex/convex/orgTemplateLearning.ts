@@ -14,6 +14,7 @@ import { v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { NOBODY, openRoleDoc } from "./lib/roleDocs";
 import { parseWorkspaceKey, requireTeamAdmin, requireTeamMembership } from "./lib/access";
 import { callModelMetered, parseJsonBlock } from "./lib/anthropic";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
@@ -167,7 +168,7 @@ export async function performDigest(ctx: Ctx, args: { instance_id: Id<"org_templ
   }
   // The rules the role wrote in its own playbook (org-staffing.md S38), each
   // read once: its key joins the instance's `seen` with the structural ones.
-  const brief = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
+  const brief = await openRoleDoc(ctx, role, "brief", NOBODY);
   const rules = playbookRuleSignals(parsePlaybook(brief?.content).rules, row.learning?.seen);
   const digest: LearningDigest = { redirects: await redirectsOf(ctx, role, since), signals, rules };
   return {

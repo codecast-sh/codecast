@@ -18,10 +18,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, ArrowRight, SquarePen, Target, X } from "lucide-react";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
-import { api as _api } from "@codecast/convex/convex/_generated/api";
-import { isOpenPriority, progressReset, type PriorityHistory } from "@codecast/shared/contracts/priorities";
+import { isOpenPriority, progressReset } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { usePriorityHistory } from "../../hooks/usePriorityHistory";
 import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorityDetail";
 import { usePriorityShips } from "../../hooks/usePriorityShips";
 import { usePriorityModel } from "../../hooks/usePriorityModels";
@@ -46,10 +45,11 @@ import { PriorityTitleInput } from "./PriorityBlock";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PriorityRef";
 import { PriorityMenu } from "./controls";
-import { openPrioritySession } from "../../lib/openPrioritySession";
+import { openOrchestratorStart, openPrioritySession } from "../../lib/openPrioritySession";
+import { useCanStartOrchestrator } from "../../hooks/useCanStartOrchestrator";
+import { useT } from "../../hooks/useI18n";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
-const api = _api as any;
 
 const shortDate = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 const HEAD = "mb-1.5 flex items-baseline gap-2 text-mark font-semibold uppercase tracking-wide text-sol-text-dim";
@@ -96,13 +96,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   });
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
-  // Typing per day is computed on read from typed messages: the page paints without it. The same call as
-  // /priorities (every workspace), so beside the list it shares that subscription rather than adding one.
-  const history = useQueryNoThrow(
-    api.priorities.history,
-    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
-    { remember: true },
-  ).data as PriorityHistory | undefined;
+  const history = usePriorityHistory();
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
   const shellPath = useShellPathname();
   const corrections = row.corrections;
@@ -110,6 +104,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const [renaming, setRenaming] = useState(false);
   const [sharing, setSharing] = useState(false);
   const past = !isOpenPriority(row);
+  const t = useT();
+  const canStart = useCanStartOrchestrator(row);
 
   return (
     <article data-priority-page={row.short_id} className="[container-type:inline-size]">
@@ -155,8 +151,12 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </header>
 
       {/* Its goal whole, condition by condition (the list's goal line holds one line of it); "No goal agreed yet" while none is written. */}
-      {row.session_run && <GoalSection goal={row.done_when} evaluating={row.status === "evaluating"} progress={<ProgressSummary progress={row.progress} reset={progressReset(row.progress_history)} />} />}
-      {model.session && <OrchestratorLink session={model.session} />}
+      {(row.session_run || row.session_id || row.done_when?.trim()) && <GoalSection goal={row.done_when} evaluating={row.status === "evaluating"} progress={<ProgressSummary progress={row.progress} reset={progressReset(row.progress_history)} />} />}
+      {model.session ? <OrchestratorLink session={model.session} /> : canStart && (
+        <button type="button" data-start-orchestrator onClick={() => openOrchestratorStart(row)} className={ORCHESTRATOR}>
+          <SquarePen className="size-3.5 text-sol-text-dim" aria-hidden /> {t("Start orchestrator")}
+        </button>
+      )}
 
       <section data-ten-days className="mt-4">
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} pending={!history} page />
@@ -230,13 +230,15 @@ function GoalSection({ goal, evaluating, progress }: { goal: string | undefined;
   );
 }
 
+const ORCHESTRATOR = "mt-3 inline-flex h-8 items-center gap-2 rounded-control border border-sol-border bg-sol-bg-alt px-3 text-ui font-medium text-sol-text no-underline hover:border-sol-text-dim hover:bg-sol-bg-highlight [@media(pointer:coarse)]:h-11";
+
 /**
  * Under the goal, the way to the session that runs the priority (the list's title opens it too, which nobody can
  * guess from the page): its state beside the words, as the phone's (mobile PriorityGoalLine OpenSessionButton).
  */
 function OrchestratorLink({ session }: { session: PrioritySessionLine }) {
   return (
-    <Link href={session.href} data-orchestrator-session className="mt-3 inline-flex h-8 items-center gap-2 rounded-control border border-sol-border bg-sol-bg-alt px-3 text-ui font-medium text-sol-text no-underline hover:border-sol-text-dim hover:bg-sol-bg-highlight [@media(pointer:coarse)]:h-11">
+    <Link href={session.href} data-orchestrator-session className={ORCHESTRATOR}>
       <SessionStatusMark status={session.mark} size={12} />
       Go to orchestrator session
       <ArrowRight className="size-3.5 text-sol-text-dim" aria-hidden />

@@ -1,7 +1,7 @@
 // Rolling production back (docs/architecture/deploys.md DP19): pause first, so nothing sends the change again, then
 // redeploy the earlier commit through codecast's queue (DP18), or as the target's rollback command on the machine that
-// publishes it, behind whatever is going out there, and name the commit that will end it, filed to the
-// Release Captain as a task: a revert of each commit the rollback took off, or a fix forward when one of them carries a
+// publishes it, behind whatever is going out there, and name the commit that will end it, filed as a task to whoever's
+// change it took off: a revert of each commit the rollback took off, or a fix forward when one of them carries a
 // migration. The pause lifts itself once that commit is green on main, not when it merges: a deploy of main's head
 // while its CI runs would ship the change again.
 
@@ -11,16 +11,17 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { teamKey, ciOf } from "./deployTargetsCi";
-import { mainCommitsAfter, repositoryArg, targetRows } from "./deployTargetsState";
+import { commitBySha, mainCommitsAfter, repositoryArg, targetRows } from "./deployTargetsState";
 import { deployTeamFor } from "./changesDeploy";
 import { requestTargetDeployCore } from "./deployTargetRequest";
 import { activePauseOf, liftCore, pauseViewOf, requirePauseHolder } from "./deployPause";
 import { cancelForPause, kickDispatch, sendsThroughGithub } from "./deployDispatch";
 import { createTaskAs } from "./tasks";
-import { tellRole } from "./pendingMessages";
 import { emitNotification } from "./notificationRouter";
 import { teamTimezone } from "./lib/teamDay";
-import { releaseCaptainOf } from "./lib/releaseCaptain";
+import { ownerOfCommit, tellOwnerSession, type ChangeOwner } from "./lib/changeOwners";
+import { MAX_BRIEFED_CANDIDATES } from "./lib/mainRedBrief";
+import { personName } from "./lib/deployProjects";
 import { PAUSE_REMIND_MS, inWorkingHours, rollbackEnding } from "@codecast/shared/contracts/deployPause";
 
 export type RollbackResult = {
@@ -33,6 +34,17 @@ export type RollbackResult = {
   migrations: string[];
   cancelled: string[];
 };
+
+/** The owners of the newest commits a rollback took off, newest first, each session or sessionless person once with the
+ *  newest of their commits. Read no further than a red main briefs: each session told is an agent turn. */
+async function ownersTakenOff(ctx: any, commits: Doc<"commits">[], scope: { workspace: string; team_id?: Id<"teams"> }): Promise<Array<ChangeOwner & { sha: string }>> {
+  const out: Array<ChangeOwner & { sha: string }> = [];
+  for (const c of commits.slice(-MAX_BRIEFED_CANDIDATES).reverse()) {
+    const o = await ownerOfCommit(ctx, c, scope);
+    if (o && !out.some((x) => String(x.session?._id ?? x.user_id) === String(o.session?._id ?? o.user_id))) out.push({ ...o, sha: c.sha });
+  }
+  return out;
+}
 
 /**
  * Roll a repository's production back to an earlier live deploy (`of`, else the one before the current), as `by`:
@@ -58,9 +70,11 @@ export async function rollbackCore(ctx: any, userId: Id<"users">, args: { team_i
   const readWhole = range.known && !range.truncated;
   const ending = readWhole ? rollbackEnding(range.commits.map((c) => ({ files: (c.files ?? []).map((f: any) => f.filename) }))) : { kind: "fix_forward" as const, migrations: [] };
   const lines = range.commits.map((c) => `- ${c.sha.slice(0, 10)} ${c.message.split("\n")[0].slice(0, 120)}`);
-  const captain = await releaseCaptainOf(ctx, args.team_id);
+  // The newest change taken off answers for the task; with no owner codecast knows, whoever rolled back does.
+  const owners = await ownersTakenOff(ctx, range.commits, { workspace, team_id: args.team_id });
+  const lead = owners[0];
   const task = await createTaskAs(ctx, userId, {
-    title: ending.kind === "revert" ? `Revert what rollback ${asked.short_id} took off production` : `Fix forward what rollback ${asked.short_id} took off production`,
+    title: ending.kind === "revert" ? `Revert what the ${t.name} rollback took off` : `Fix forward what the ${t.name} rollback took off`,
     description: [
       `${by.name} rolled ${t.repository}'s ${t.name} back to ${asked.sha!.slice(0, 10)} (${asked.short_id}): ${reason}`,
       "",
@@ -75,9 +89,16 @@ export async function rollbackCore(ctx: any, userId: Id<"users">, args: { team_i
     team_id: args.team_id,
     workspace: "team",
     priority: "high",
-    ...(captain ? { assignee: `@${captain.handle}` } : {}),
+    assignee: String(lead?.user_id ?? userId),
   });
   const taskId = ctx.db.normalizeId("tasks", String(task.id)) as Id<"tasks">;
+  const leadName = lead ? await personName(ctx, lead.user_id) : null;
+  for (const o of owners) {
+    if (!o.session) continue;
+    const taken = `Rollback ${asked.short_id} took your change ${o.sha.slice(0, 10)} off production (${t.repository}).`;
+    if (o === lead) await tellOwnerSession(ctx, o.session, `${taken} ${task.short_id} ends it and is yours: ${ending.kind === "revert" ? "a revert" : "a fix forward"} merged to main naming ${task.short_id}. Production stays paused until that commit is green on main. Read it with cast task show ${task.short_id}.`, `rollback:${asked.short_id}`);
+    else await tellOwnerSession(ctx, o.session, `${taken} ${task.short_id} ends it and is with ${leadName}, whose change was the newest taken off. If yours is the cause, say so on the task.`, `rollback:${asked.short_id}`, "inform");
+  }
 
   // A pause already standing is replaced by the rollback's, which says what ends it.
   const standing = await activePauseOf(ctx, workspace, t.repository);
@@ -155,8 +176,28 @@ export async function liftEndedPauses(ctx: any, repository?: string): Promise<st
 // ── reminders ────────────────────────────────────────────────────────────────
 
 /**
- * Remind whoever lifts each standing pause, inside the team's working hours and at most every PAUSE_REMIND_MS: a
- * rollback's pause reminds the Release Captain of its task, any other the one who paused.
+ * Who a rollback's reminder goes to: the session behind the newest change it took off while the task is still its
+ * person's (or was never a person's), else the person the task is assigned to.
+ */
+async function rollbackOwner(ctx: any, p: Doc<"deploy_pauses">): Promise<ChangeOwner> {
+  const until = p.until!;
+  const task: Doc<"tasks"> | null = await ctx.db.get(until.task_id);
+  const assigneeId = task?.assignee ? ctx.db.normalizeId("users", task.assignee) : null;
+  const assignee: Doc<"users"> | null = assigneeId ? await ctx.db.get(assigneeId) : null;
+  const commits: Doc<"commits">[] = [];
+  for (const sha of until.shas.slice(-MAX_BRIEFED_CANDIDATES)) {
+    const c = await commitBySha(ctx, p.repository, sha);
+    if (c) commits.push(c);
+  }
+  const lead = (await ownersTakenOff(ctx, commits, { workspace: p.workspace, team_id: p.team_id }))[0];
+  if (lead && (!assignee || String(assignee._id) === String(lead.user_id))) return lead;
+  return { user_id: assignee?._id ?? p.by.user_id, session: null };
+}
+
+/**
+ * Remind each standing pause's owner, inside the team's working hours and at most every PAUSE_REMIND_MS: a rollback's
+ * pause reminds whoever its task is with (rollbackOwner), any other the person who paused. A rollback's pause that
+ * will not lift by itself also reminds the person who paused, since only they can lift it.
  */
 export async function remindCore(ctx: any, now = Date.now()): Promise<number> {
   let told = 0;
@@ -164,14 +205,15 @@ export async function remindCore(ctx: any, now = Date.now()): Promise<number> {
     if (now - (p.reminded_at ?? p.created_at) < PAUSE_REMIND_MS) continue;
     if (!inWorkingHours(now, p.team_id ? await teamTimezone(ctx, p.team_id) : "UTC")) continue;
     const view = await pauseViewOf(ctx, p);
-    const lost = (await endingOf(ctx, p)) === "unreadable"
+    const unreadable = (await endingOf(ctx, p)) === "unreadable";
+    const lost = unreadable
       ? ` Codecast could not find the commit naming ${view.until?.task ?? "its task"} among main's commits since the rollback (more than it reads at once), so it will not lift by itself: lift it by hand once that commit is green on main.`
       : "";
     const message = `Production is still paused (${p.repository}): ${p.reason}. ${view.lifts}${lost}`;
-    const captain = p.until && p.team_id ? await releaseCaptainOf(ctx, p.team_id) : null;
-    const roleId = captain?._id ?? (p.by.kind === "role" ? p.by.role_id : undefined);
-    if (roleId) await tellRole(ctx, roleId, { content: message, client_id: `production-paused:${p._id}:${now}` });
-    else await emitNotification(ctx, { event_type: "production_paused", entity_type: "deploy", entity_id: p.rollback ?? String(p._id), link: "/deploys", message, recipient_ids: [p.by.user_id] });
+    const owner: ChangeOwner = p.until ? await rollbackOwner(ctx, p) : { user_id: p.by.user_id, session: null };
+    if (owner.session) await tellOwnerSession(ctx, owner.session, message, `production-paused:${p._id}:${now}`);
+    const people = [...(owner.session ? [] : [owner.user_id]), ...(unreadable ? [p.by.user_id] : [])];
+    if (people.length) await emitNotification(ctx, { event_type: "production_paused", entity_type: "deploy", entity_id: p.rollback ?? String(p._id), link: "/deploys", message, recipient_ids: people });
     await ctx.db.patch(p._id, { reminded_at: now });
     told++;
   }

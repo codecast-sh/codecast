@@ -36,6 +36,16 @@ describe("withTimeout", () => {
   });
 });
 
+describe("SyncService.checkManagedSession", () => {
+  it("answers null after 5 s when the read never comes back, so a resume goes on", async () => {
+    const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+    (sync as any).client = { query: () => new Promise(() => { /* never resolves */ }) };
+    const start = Date.now();
+    expect(await sync.checkManagedSession("conv")).toBeNull();
+    expect(Date.now() - start).toBeGreaterThanOrEqual(4_900);
+  }, 30_000);
+});
+
 describe("SyncService.addMessages timeout regression", () => {
   it("throws (instead of hanging silently) when the convex mutation never resolves", async () => {
     const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
@@ -373,6 +383,39 @@ describe("SyncService.addMessages remote reconciliation", () => {
     expect(result.inserted).toBe(1);
     expect(sentBatches).toHaveLength(1);
     expect(sentBatches[0].map((m: any) => m.message_uuid)).toEqual(["u2"]);
+  });
+
+  it("asks what the server has only once a write of the same conversation is done, so a line it is sending counts", async () => {
+    const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+    const rows = new Map<string, string>();
+    let land!: () => void;
+    const landing = new Promise<void>((resolve) => { land = resolve; });
+    (sync as any).client = {
+      query: async (_n: string, args: any) => args.message_uuids.filter((uuid: string) => rows.has(uuid)),
+      mutation: async (_n: string, args: any) => {
+        await landing;
+        for (const m of args.messages) rows.set(m.message_uuid, m.content);
+        return { inserted: args.messages.length, ids: [] };
+      },
+    };
+
+    const pass = sync.addMessages({ conversationId: "convA", messages: [{ ...msg("u1"), content: "the whole answer" }] });
+    const retry = sync.addMessages({ conversationId: "convA", messages: [{ ...msg("u1"), content: "the wh" }], reconcileRemoteExisting: true });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    land();
+    await Promise.all([pass, retry]);
+    expect([...rows]).toEqual([["u1", "the whole answer"]]);
+  });
+
+  it("sends a line that grows also when the server has it, and only its text", async () => {
+    const sync = new SyncService({ convexUrl: "http://localhost:0", userId: "u", authToken: "t" });
+    const sent: any[] = [];
+    (sync as any).client = {
+      query: async () => ["u1", "u2"],
+      mutation: async (_n: string, args: any) => { sent.push(...args.messages); return { inserted: args.messages.length, ids: [] }; },
+    };
+    await sync.addMessages({ conversationId: "convA", messages: [{ ...msg("u1"), content: "whole", grows: true }, msg("u2")], reconcileRemoteExisting: true });
+    expect(sent.map((m) => [m.message_uuid, m.content, "grows" in m])).toEqual([["u1", "whole", false]]);
   });
 
   it("skips the mutation entirely when every message already exists remotely", async () => {

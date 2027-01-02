@@ -10,11 +10,13 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { dropRecordFile } from "./workspace/recordHold.js";
 import { spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { liveDeployCheckout } from "./deployCheckout.js";
 import { claimPidFile, paneCommand, paneReplaceable, parseRunPane, pidFileClaim, readPaneExit, RUN_PANE_FORMAT, type RunPane } from "./workflow/runResume.js";
 import { cliFetch } from "./cliHttp.js";
+import { takeShipShare } from "./memoryScope.js";
 import { redactSecrets } from "./redact.js";
 import { SECRET_PAYLOAD_MAX } from "@codecast/shared/contracts/secrets";
 import { DEPLOY_OUTPUT_TAIL_MAX } from "@codecast/shared/contracts/deploys";
@@ -238,6 +240,7 @@ export async function hostClaimedDeploy(opts: {
   try {
     const echo = opts.echo ?? ((chunk: string) => { process.stdout.write(chunk); });
     log(`[LINE] Deploy ${deploy}: running in ${root} (pid ${process.pid})`);
+    await takeShipShare();
     const r = await runClaimedDeploy({
       deploy,
       run: (onOutput) => castChild(opts.cast, ["line", "deploy", "run", deploy], {
@@ -255,7 +258,7 @@ export async function hostClaimedDeploy(opts: {
 }
 
 /**
- * The daemon's line_deploy command (deploys.md DP2): the Line page or the line's role asked for dp-N, and `cast line
+ * The daemon's line_deploy command (deploys.md DP2): the Line page asked for dp-N, and `cast line
  * deploy run` in the checkout that publishes the line runs its steps as the line-deploy graph (DP8). CI and an eval gate
  * take hours, so this answers at once and the run goes on behind it, in a tmux pane of its own that outlives the daemon
  * (`panes`, hostClaimedDeploy), which reports the run's exit. A deploy whose run is alive here, or whose pane is still
@@ -292,7 +295,7 @@ export async function startLineDeploy(commandArgs: string | undefined, o: { site
     try {
       if (pane) o.panes.kill(name);
       fs.mkdirSync(path.dirname(deployLaunchLog(deploy)), { recursive: true, mode: 0o700 });
-      fs.rmSync(deployLaunchLog(deploy), { force: true });
+      dropRecordFile(deployLaunchLog(deploy), "logs");
       await o.panes.start(name, root, deployPaneCommand(o.panes.cast, deploy, { CODECAST_CWD: root, ...o.panes.env }));
       // A host that ended within the start: one its shell could not run (126, 127) never claimed the deploy, so the daemon runs it.
       const ended = readPaneExit(deployLaunchLog(deploy));

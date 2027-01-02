@@ -139,7 +139,7 @@ describe("cast flow run with no flow named", () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], "ship-now");
     expect(r.err).toContain("Running ship-now, the workspace's default flow");
     expect(r.err).not.toContain("No flow named");
-    expect(r.out).toMatch(/^Ship now: Review\non branch feature, bound to a new task "Run feature through Ship now"/);
+    expect(r.out).toMatch(/^Ship now: Review\non branch feature, bound to a new change "Run feature through Ship now", or a task where the server records no changes\n/);
   });
 
   test("runs Change when the workspace set no default", async () => {

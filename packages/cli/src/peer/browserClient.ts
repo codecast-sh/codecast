@@ -31,6 +31,7 @@ import { verifyOwnerPeer } from "./identity.js";
 import { awaitCommandOutcome } from "../cloud/askLaptop.js";
 import { deviceId } from "../remote/device.js";
 import { defaultConfigDir, readSharedConfig } from "../config/sharedConfig.js";
+import { retryWriteConflicts } from "../cliHttp.js";
 import { convexClient } from "../remote/cli.js";
 import { defaultShotPath } from "../browser/shotFile.js";
 import { secureTempFile, TEMP_FILE_MODE } from "../tempFiles.js";
@@ -188,14 +189,14 @@ export async function tryPeerBrowserLink(opts: {
 
   let asked: any;
   try {
-    asked = await client.mutation(api.cloud.requestPeerBrowserLink, {
+    asked = await retryWriteConflicts(() => client.mutation(api.cloud.requestPeerBrowserLink, {
       api_token: apiToken,
       device_id: deviceId(),
       token_hash: tokenHash,
       tailnet: { ip: self.ip, name: self.name },
       ...(opts.selector ? { selector: opts.selector } : {}),
       ...(opts.conversationId ? { conversation_id: opts.conversationId } : {}),
-    });
+    }));
   } catch (err) {
     const msg = (err as Error).message ?? String(err);
     if (/Could not find public function/i.test(msg)) return { mode: "none", reason: "server predates peer browser links" };
@@ -309,14 +310,16 @@ export async function tryPeerBrowserExec(opts: {
 
   let asked: any;
   try {
-    asked = await client.mutation(api.cloud.requestPeerBrowserExec, {
+    // Every device's heartbeat and host report writes the rows this reads, so it
+    // can lose a race while the desktop is online and connected.
+    asked = await retryWriteConflicts(() => client.mutation(api.cloud.requestPeerBrowserExec, {
       api_token: apiToken,
       device_id: deviceId(),
       argv: opts.argv,
       ...(opts.selector ? { selector: opts.selector } : {}),
       ...(opts.conversationId ? { conversation_id: opts.conversationId } : {}),
       ...(opts.sessionKey ? { session_key: opts.sessionKey } : {}),
-    });
+    }));
   } catch (err) {
     const msg = (err as Error).message ?? String(err);
     if (/Could not find public function/i.test(msg)) return { mode: "not_queued", reason: "server predates peer browser relay" };

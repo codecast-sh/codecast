@@ -42,9 +42,8 @@ import { goToTab } from '@/lib/tabNavigation';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
-import { api as _api } from '@codecast/convex/convex/_generated/api';
 import { effectivePriorityOrder, type PriorityHistory, type PriorityRow } from '@codecast/shared/contracts/priorities';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { usePriorityHistory } from '@codecast/web/hooks/usePriorityHistory';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/usePriorityModels';
@@ -77,7 +76,6 @@ import { EvaluatingSection } from '@/components/priorities/EvaluatingSection';
 import { WorkspaceMark } from '@/components/priorities/PrioritiesToolbar';
 import { showActionSheet } from '@/lib/popups';
 
-const api = _api as any;
 
 export default function PrioritiesScreen() {
   return <PrioritiesList leading="back" />;
@@ -87,12 +85,7 @@ export default function PrioritiesScreen() {
 export function PrioritiesList({ leading }: { leading: Leading }) {
   const Theme = useTheme();
   const { feed, rows, meta } = usePriorityList();
-  // Typing per day, every workspace's in one answer, is computed on read from typed messages: an enrichment beside the rows, which paint without it.
-  const history = useQueryNoThrow(
-    api.priorities.history,
-    { days: LIST_DAYS, tz_offset_minutes: new Date().getTimezoneOffset() },
-    { remember: true },
-  ).data as PriorityHistory | undefined;
+  const history = usePriorityHistory();
   const now = useCoarseNow(30_000);
   // The list draws its own header, with its count.
   const header = <PrioritiesHeader leading={leading} count={null} />;
@@ -383,7 +376,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
       )}
       {!compact && (
         <RNView style={styles.items}>
-          <PriorityGoalLine row={row} />
+          <PriorityGoalLine row={row} session={model.session} />
           <ItemList model={workModel(model)} now={now} own={own} />
         </RNView>
       )}

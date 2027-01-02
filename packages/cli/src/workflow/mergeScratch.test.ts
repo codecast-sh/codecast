@@ -4,12 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runShell } from "../land/shipCheckout";
-import { holderGone, SCRATCH_STALE_MS, shutDown, sweepScratchTrees, takeMergeLock, trackStep } from "./mergeScratch";
+import { holderGone, shutDown, takeMergeLock, trackStep } from "./mergeScratch";
 
-// What the Merge station holds on its machine: which scratch trees its sweep
-// may remove (only its own, only old ones, only a dead maker's), a checkout
-// lock that two waiters cannot both take over, and a step stopped as a whole
-// process group before its tree goes.
+// What the Merge station holds on its machine: a checkout lock that two
+// waiters cannot both take over, and a step stopped as a whole process group
+// before its tree goes. The tree itself is landPlace.test.ts's.
 
 function repo() {
   const root = mkdtempSync(join(tmpdir(), "merge-scratch-"));
@@ -26,34 +25,6 @@ function repo() {
 }
 
 const deadPid = () => spawnSync("true").pid!;
-
-describe("sweepScratchTrees", () => {
-  test("removes only the station's own trees that are old and whose maker died; a person's merge-* worktree and branch stay", async () => {
-    const r = repo();
-    try {
-      const { acquireWorkspace } = await import("../workspace/lifecycle.js");
-      const { listStates } = await import("../workspace/contract.js");
-      const now = Date.now();
-      const base = { noPorts: true, skipSetup: true, skipHooks: true, skipBrowser: true, startPoint: "HEAD" };
-      // A person's: hand-made with no state (as the main checkout's merge-auth is), and one acquired under a merge-* name.
-      r.git("worktree", "add", "-q", "-b", "jb/merge-auth", join(r.root, ".codecast", "worktrees", "merge-auth"));
-      await acquireWorkspace(r.root, "merge-auth-fix", { ...base, branch: "jb/merge-auth-fix" });
-      // The station's: old with a dead maker (swept), young (a step may still run there), and old with a live maker.
-      const scratch = (name: string, pid: number, age: number) => acquireWorkspace(r.root, name, { ...base, branch: `codecast/${name}`, purpose: { kind: "merge-scratch", pid, started_at: now - age } });
-      await scratch("merge-scratch-old", deadPid(), SCRATCH_STALE_MS + 60_000);
-      await scratch("merge-scratch-young", deadPid(), 10 * 60_000);
-      await scratch("merge-scratch-live", process.pid, SCRATCH_STALE_MS + 60_000);
-      // Marked as the station's but not named as one: not swept either.
-      await acquireWorkspace(r.root, "merge-oddly-marked", { ...base, branch: "jb/merge-oddly-marked", purpose: { kind: "merge-scratch", pid: deadPid(), started_at: now - SCRATCH_STALE_MS - 60_000 } });
-
-      await sweepScratchTrees(r.root, now);
-
-      expect(listStates(r.root).map((s) => s.name).sort()).toEqual(["merge-auth-fix", "merge-oddly-marked", "merge-scratch-live", "merge-scratch-young"]);
-      expect(existsSync(join(r.root, ".codecast", "worktrees", "merge-auth", "a.txt"))).toBe(true);
-      expect(r.git("branch", "--list", "--format=%(refname:short)").split("\n").sort()).toEqual(["codecast/merge-scratch-live", "codecast/merge-scratch-young", "jb/merge-auth", "jb/merge-auth-fix", "jb/merge-oddly-marked", "main"]);
-    } finally { r.done(); }
-  }, { timeout: 120_000 });
-});
 
 describe("takeMergeLock", () => {
   test("a lock left by a dead holder is taken over by exactly one of the waiters at a time", async () => {
@@ -137,13 +108,14 @@ describe("shutDown", () => {
     } finally { r.done(); }
   }, { timeout: 30_000 });
 
-  test("a station stopped after its merge landed releases its tree and says the sha with exit 0, not 'not merged'", async () => {
+  test("a station stopped after its merge landed releases its place and says the sha with exit 0, not 'not merged'", async () => {
     const r = repo();
     try {
       const script = join(r.root, "stopped.ts");
       writeFileSync(script, `
-import { acquiredTree, noteLanded, noteRestoring } from ${JSON.stringify(join(import.meta.dir, "mergeScratch.ts"))};
-await acquiredTree(${JSON.stringify(r.root)}, "HEAD");
+import { noteLanded, noteRestoring } from ${JSON.stringify(join(import.meta.dir, "mergeScratch.ts"))};
+import { landPlace } from ${JSON.stringify(join(import.meta.dir, "landPlace.ts"))};
+await landPlace()(${JSON.stringify(r.root)}, "HEAD");
 noteLanded("${"f".repeat(40)}");
 noteRestoring("sending convex again from main after the merge");
 process.kill(process.pid, "SIGTERM");
@@ -154,12 +126,14 @@ await new Promise((res) => setTimeout(res, 20_000));
       expect(child.stdout.trim().split("\n").pop()).toBe("f".repeat(40));
       // Stopped mid-restore, it says what production may be left on.
       expect(child.stdout).toContain("stopped while sending convex again from main after the merge: production may run a backend the default branch lacks");
+      // The place stays for the next landing, and its lock went with the release.
       const { listStates } = await import("../workspace/contract.js");
-      expect(listStates(r.root)).toEqual([]);
+      expect(listStates(r.root).map((s) => s.name)).toEqual(["land-place-1"]);
+      expect(existsSync(join(r.root, ".git", "codecast", "land-scratch", "land-place-1.lock"))).toBe(false);
     } finally { r.done(); }
   }, { timeout: 60_000 });
 
-  test("a step that will not stop keeps its tree, for the age-based sweep", async () => {
+  test("a step that will not stop keeps its tree as it is", async () => {
     const r = repo();
     let pid = 0;
     try {

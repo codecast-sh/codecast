@@ -24,7 +24,8 @@ import { ExecutionAuthorityError } from "../executionBindings";
 import { resolveConversationRefRanked } from "../conversationSessionLookup";
 import { canAccessConversation, canAccessPullRequest, canAccessTask } from "./access";
 import { taskByRef } from "./taskGraph";
-import { patchTask, tasksOriginatedBy } from "./agentTaskRows";
+import { liveTasksOf } from "../dormancy";
+import { patchTask } from "./agentTaskRows";
 import { taskName } from "./taskName";
 import { sessionSettledWhy } from "./sessionSettle";
 import { WORKER_SETTLE_WORDS } from "@codecast/shared/contracts";
@@ -125,11 +126,9 @@ export const PR_WAKE_EVENTS = ["pr_merged", "pr_closed"] as const;
 /** The title that marks a trigger as a PR wait's, so only those are cancelled. */
 export const prWakeTitle = (ref: string) => `Waiting on ${ref}`;
 
-const LIVE_TRIGGER = new Set(["scheduled", "running", "paused"]);
-
 export async function prWakeTriggers(ctx: { db: any }, convId: Id<"conversations">, ref: string): Promise<Doc<"agent_tasks">[]> {
-  return (await tasksOriginatedBy(ctx, convId)).filter((t) =>
-    t.schedule_type === "event" && LIVE_TRIGGER.has(t.status) && t.title === prWakeTitle(ref) &&
+  return (await liveTasksOf(ctx, convId)).filter((t) =>
+    t.schedule_type === "event" && t.title === prWakeTitle(ref) &&
     (PR_WAKE_EVENTS as readonly string[]).includes(t.event_filter?.event_type ?? ""));
 }
 

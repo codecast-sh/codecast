@@ -1,3 +1,4 @@
+import { dropRecordFile } from "./workspace/recordHold.js";
 import { execFileSync, spawnSync, execFileAsync, TOOL_PATH, whichBin, installCommandFor, installHintFor } from "./proc.js";
 import { snapshotProcessTable, snapshotProcessTableAsync, tmuxServerRows, type ProcRow } from "./processTable.js";
 import * as fs from "node:fs";
@@ -7,6 +8,7 @@ import { startLaunchdJob, startLaunchdJobAsync, stopLaunchdJob } from "./launchd
 import { tmuxSessionEnvUpdates } from "./processEnv.js";
 import { joinListings, ownServerSession, paneLogOf, readPaneExit, routeTmuxArgs, runRouted, runRoutedSync, sessionServerKey, sessionSocketName, splitServerFlags, tmuxCallWrites, tmuxSocketDir } from "./tmuxRoute.js";
 import { fleetInventory } from "./tmuxFleetInventory.js";
+import { scrubQuietLeak, scrubQuietLeakSync } from "./tmuxQuietEnv.js";
 
 const ENRICHED_PATH = TOOL_PATH;
 
@@ -113,7 +115,11 @@ export function runTmuxSync<T>(args: string[], env: TmuxEnv, exec: (argv: string
     startSessionServerSync(own, args, env, exec);
     return join([]);
   }
-  const run = (argv: string[]) => (startsTmuxServer(withoutGlobals(argv)) ? startTmuxGuardedSync(argv, exec) : exec(argv));
+  const run = (argv: string[]) => {
+    if (!startsTmuxServer(withoutGlobals(argv))) return exec(argv);
+    scrubQuietLeakSync(argv, (a) => stdoutText(exec(a)));
+    return startTmuxGuardedSync(argv, exec);
+  };
   const argvs = routeTmuxArgs(args, env);
   if (argvs.length === 1) {
     noteTmuxWrite(argvs[0], env);
@@ -265,7 +271,11 @@ export async function runTmux<T>(args: string[], env: TmuxEnv, exec: (argv: stri
     await startSessionServer(own, args, env, exec);
     return join([]);
   }
-  const run = (argv: string[]) => (startsTmuxServer(withoutGlobals(argv)) ? startTmuxGuarded(argv, exec) : exec(argv));
+  const run = async (argv: string[]) => {
+    if (!startsTmuxServer(withoutGlobals(argv))) return exec(argv);
+    await scrubQuietLeak(argv, async (a) => stdoutText(await exec(a)));
+    return startTmuxGuarded(argv, exec);
+  };
   const argvs = routeTmuxArgs(args, env);
   if (argvs.length === 1) {
     noteTmuxWrite(argvs[0], env);
@@ -407,7 +417,7 @@ function startFailure(plan: SessionServerPlan): Error | null {
 function finishSessionServer(plan: SessionServerPlan, ok: boolean): void {
   stopLaunchdJob(plan.label);
   fs.rmSync(plan.plistPath, { force: true });
-  if (ok) fs.rmSync(plan.logPath, { force: true });
+  if (ok) dropRecordFile(plan.logPath, "logs");
 }
 
 const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -427,11 +437,11 @@ export function startSessionServerSync(session: string, args: string[], env: Tmu
       fs.rmSync(plan.socketPath, { force: true });
     }
   }
-  fs.rmSync(plan.logPath, { force: true });
+  dropRecordFile(plan.logPath, "logs");
   // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
   // server before has-session can see them: its launch log's exit line says it started, and why it ended.
   const paneLog = paneLogOf(args);
-  if (paneLog) fs.rmSync(paneLog, { force: true });
+  if (paneLog) dropRecordFile(paneLog, "logs");
   if (!startLaunchdJob({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     exec([...L, ...withoutGlobals(args)]);
     carrySessionIdsSync(L, exec);
@@ -470,11 +480,11 @@ export async function startSessionServer(session: string, args: string[], env: T
       fs.rmSync(plan.socketPath, { force: true });
     }
   }
-  fs.rmSync(plan.logPath, { force: true });
+  dropRecordFile(plan.logPath, "logs");
   // A pane that runs its command through the wrapper (paneCommand) and exits within the first poll ends its session and
   // server before has-session can see them: its launch log's exit line says it started, and why it ended.
   const paneLog = paneLogOf(args);
-  if (paneLog) fs.rmSync(paneLog, { force: true });
+  if (paneLog) dropRecordFile(paneLog, "logs");
   if (!await startLaunchdJobAsync({ label: plan.label, argv: plan.argv, plistPath: plan.plistPath, logPath: plan.logPath, env: plan.env, exportLabel: false })) {
     await exec([...L, ...withoutGlobals(args)]);
     await carrySessionIds(L, exec);
@@ -527,8 +537,8 @@ export function tmuxExecSync(args: string[], opts?: { timeout?: number; encoding
     stdio: io as any,
     env: { ...process.env, PATH: ENRICHED_PATH },
   });
-  // The guard and the server start read the refusal off stderr, so a starter always pipes it.
-  const result = runTmuxSync(args, process.env, (argv) => exec(argv, startsTmuxServer(withoutGlobals(argv)) || ownServerSession(args) ? ["ignore", "pipe", "pipe"] : stdio), joinText);
+  // The guard and the server start read the refusal off stderr, so a starter always pipes it, and so does the look at a server's environment before it opens a pane (tmuxQuietEnv.ts).
+  const result = runTmuxSync(args, process.env, (argv) => exec(argv, startsTmuxServer(withoutGlobals(argv)) || withoutGlobals(argv)[0] === "show-environment" || ownServerSession(args) ? ["ignore", "pipe", "pipe"] : stdio), joinText);
   return typeof result === "string" ? result : "";
 }
 

@@ -57,7 +57,7 @@ const ROWS: Row[] = [
   { file: "ccAccounts.ts", name: "ensureProfileStoreAsync", kind: "function", minLines: 15, mustContain: "readProfileSecretRawAsync" },
   { file: "ccAccounts.ts", name: "writeProfileStoreCredentialsAsync", kind: "function", minLines: 15, mustContain: "await execFileAsync" },
   { file: "ccAccounts.ts", name: "deleteProfileStoreAsync", kind: "function", minLines: 10, mustContain: "await execFileAsync" },
-  ...["processSessionFile", "processCursorSession", "processCursorTranscriptFile", "processCodexSession", "processGeminiSession", "processOpencodeSession", "processTranscriptDeltaSession"].map(name => ({ file: D, name: `${name}Pass`, kind: "function" as const, minLines: 70, mustContain: "await readTranscriptIngest" })),
+  ...["processSessionFile", "processCursorSession", "processCursorTranscriptFile", "processCodexSession", "processGeminiSession", "processOpencodeSession", "processTranscriptDeltaSession"].map(name => ({ file: D, name: `${name}Pass`, kind: "function" as const, minLines: 70, mustContain: "await transcriptWaits.read" })),
   { file: D, name: "sendHeartbeat", kind: "function", minLines: 40, mustContain: "has_tmux" },
   // The `cast herd` mirror tick, and the herdr pane lookup message delivery uses.
   { file: D, name: "tickHerd", kind: "function", minLines: 10, mustContain: "await syncHerd" },
@@ -122,7 +122,7 @@ const ROWS: Row[] = [
   { file: D, name: "healSqueezedAgentWindows", kind: "function", minLines: 8, mustContain: "planLeadPaneHeal" },
   { file: D, name: "reconcileSessionLiveness", kind: "function", minLines: 20, mustContain: "list-panes" },
   { file: D, name: "prewarmRecentlyActiveSessions", kind: "function", minLines: 20, mustContain: "readAgentStatusFiles" },
-  { file: D, name: "checkDiskVersionMismatch", kind: "function", minLines: 10, mustContain: "restartDaemonProcess" },
+  { file: D, name: "checkDiskVersionMismatch", kind: "function", minLines: 10, mustContain: "plannedRestart" },
   { file: D, name: "saveDaemonState", kind: "function", minLines: 5, mustContain: "STATE_FILE" },
   { file: D, name: "readDaemonState", kind: "function", minLines: 5, mustContain: "STATE_FILE" },
   { file: D, name: "resolveTurnEndStatus", kind: "function", minLines: 15, mustContain: "declaredSettleVerdict" },
@@ -157,7 +157,8 @@ const ROWS: Row[] = [
   { file: D, name: "onClaudeTranscript", find: "const onClaudeTranscript", kind: "call", from: MAIN, minLines: 40, mustContain: "chooseSessionTranscript" },
   { file: "claudeCloud.ts", name: "poll", kind: "method", minLines: 10, mustContain: "mirrorSession" },
   { file: "claudeCloud.ts", name: "mirrorSession", kind: "method", minLines: 30, mustContain: "appendFile" },
-  { file: D, name: "setHookStatusSink(", kind: "call", from: MAIN, minLines: 15, mustContain: "claudeTranscriptRetrySync" },
+  { file: D, name: "setHookStatusSink(", kind: "call", from: MAIN, minLines: 15, mustContain: "syncHookTranscript" },
+  { file: D, name: "syncHookTranscript", kind: "function", minLines: 5, mustContain: "claudeTranscriptRetrySync" },
   { file: D, name: "main setInterval", kind: "intervals", from: MAIN, minLines: 1, mustContain: "", minCount: 14 },
   { file: D, name: "module setInterval", kind: "intervals", from: "", to: MAIN, minLines: 1, mustContain: "", minCount: 1 },
   // The loopback server listens a few lines into boot (pl-497 unit D1), so
@@ -294,9 +295,9 @@ function splitKey(key: string): [string, string, string, string] {
 
 describe("daemon loop budget guard", () => {
   test("migrated ingest bodies cannot read or parse transcripts on the supervisor", () => {
-    for (const {row,blocks} of extracted.filter(({row}) => row.name.endsWith("Pass") && row.mustContain === "await readTranscriptIngest")) {
+    for (const {row,blocks} of extracted.filter(({row}) => row.name.endsWith("Pass") && row.mustContain === "await transcriptWaits.read")) {
       for (const block of blocks) for (const {line} of codeLines(block.text)) {
-        expect(line, row.name).not.toMatch(/\b(readIngestWindow|readFileHead|readFileTailSync|parseTranscriptFor|parseSessionFile|parseCodexSessionFile|extractMessagesFromCursorDb|assembleOpencodeSession|recoverImagesFromBackup|readCodexModelBeforeOffset|generateTitleFromMessage|detectPermissionPrompt|codexSessionMetadataFor|resolveCodexForkRoot)\s*\(|JSON\.parse\s*\(|fs\.promises\.readFile\s*\(/);
+        expect(line, row.name).not.toMatch(/\b(readIngestWindow|readFileHead|readFileTailSync|parseTranscriptFor|parseSessionFile|parseCodexSessionFile|extractMessagesFromCursorDb|assembleOpencodeSession|recoverImagesFromBackup|readCodexModelBeforeOffset|readCodexTurnBeforeOffset|generateTitleFromMessage|detectPermissionPrompt|codexSessionMetadataFor|resolveCodexForkRoot)\s*\(|JSON\.parse\s*\(|fs\.promises\.readFile\s*\(/);
       }
     }
   });

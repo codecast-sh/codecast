@@ -12,7 +12,7 @@ import { buildHostsCommand } from "./cli";
 
 const PROXY = "/b/devbox ssh-proxy cast-box";
 const host: CloudHost = {
-  id: "box123", provider: "namespace", region: "iad", platform: "linux", user: "devbox", keyPath: "/k/cast-box.key",
+  id: "box123", provider: "namespace", region: "iad", platform: "linux", user: "devbox", keyPath: "/k/cast-box.key", reservationReadAt: 1,
   address: "cast-box", proxyCommand: PROXY,
 };
 const NOT_DIALED = "not dialed (no open connection)";

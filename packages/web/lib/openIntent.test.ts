@@ -159,7 +159,7 @@ describe("capture listener", () => {
   beforeEach(() => {
     onClick = null;
     (globalThis as any).window = {
-      addEventListener: (type: string, fn: (e: any) => void) => { if (type === "click") onClick = fn; },
+      addEventListener: (type: string, fn: (e: any) => void, capture?: boolean) => { if (type === "click" && capture) onClick = fn; },
       removeEventListener() {},
     };
     uninstall = installOpenIntent();

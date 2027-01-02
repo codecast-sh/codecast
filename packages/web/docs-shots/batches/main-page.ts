@@ -71,7 +71,7 @@ export const MAIN_PAGE: Shot[] = [
   },
   {
     name: "changes",
-    route: "/changes",
+    route: "/edition",
     viewport: { width: 1100, height: 900 },
     frame: "window",
     out: "public/docs/app/changes.webp",

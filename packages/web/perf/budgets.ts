@@ -10,17 +10,33 @@
 // in the change.
 // Each workload runs in a fresh process, as strobe runs every block: a world
 // built earlier in the process (a module clock, a warmed cache) would leak
-// into the next one's counts.
+// into the next one's counts. The processes run a few at once, since each uses
+// one core and shares nothing with the others; each one's output prints whole,
+// in the order below.
 import { deepStrictEqual } from "node:assert/strict";
+import { availableParallelism } from "node:os";
 import type { Report, Workload } from "./harness";
 
 const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "priorities-groupby", "priorities-compact", "priorities-compact-off", "priorities-heartbeat", "priorities-heartbeat-linked", "priorities-stream", "priorities-clock", "priorities-clock-inbox", "priorities-push", "priorities-push-unseen", "priorities-filter", "priorities-sort", "priorities-type", "priorities-focus", "priorities-pick"];
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
+  const workloads = ["switch", "switch-with-rail", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-selection-pointer", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES];
+  const queue = workloads.map((workload) => ({ workload, done: Promise.withResolvers<{ out: string; ok: boolean }>() }));
+  const waiting = [...queue];
+  for (let i = 0; i < Math.min(4, availableParallelism()); i++) {
+    void (async () => {
+      for (let next = waiting.shift(); next; next = waiting.shift()) {
+        const child = Bun.spawn(["bun", import.meta.path, next.workload], { stdout: "pipe", stderr: "pipe" });
+        const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        next.done.resolve({ out: out + err, ok: code === 0 });
+      }
+    })();
+  }
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
-    const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
-    if (child.exitCode !== 0) failed++;
+  for (const { done } of queue) {
+    const { out, ok } = await done.promise;
+    process.stdout.write(out);
+    if (!ok) failed++;
   }
   process.exit(failed ? 1 : 0);
 }
@@ -51,7 +67,7 @@ async function twice(): Promise<Report[]> {
   return out;
 }
 
-await test("switch", "a warm conversation switch fetches no history and opens the same 16 subscriptions each way", async () => {
+await test("switch", "a warm conversation switch fetches no history and opens the same 15 subscriptions each way", async () => {
   await setup("switch");
   // A third switch two minutes later on the wall clock: every age the pane
   // draws is measured from the fixtures' instant, so a slow host that lets a
@@ -63,15 +79,123 @@ await test("switch", "a warm conversation switch fetches no history and opens th
     expect({ ...pick(r, ["convexQueries", "convexActions", "convexSubscribes", "storeWrites", "domMutations"]), asked: r.detail.query }).toEqual({
       // A cached window of 200 rows needs no snapshot, backfill or reread.
       convexQueries: 0, convexActions: 0, asked: [],
-      // The destination's live queries (tail, meta, watermark, pane chrome),
-      // and the "you stopped here" read, which ends once it is answered.
-      convexSubscribes: 16,
-      // Two writes that change no key: each wakes every subscriber for nothing.
-      storeWrites: 2,
+      // The destination's live queries (tail, meta, watermark, pane chrome).
+      // The "you stopped here" read is not one: session_recap is off here.
+      convexSubscribes: 15,
+      // A closed comment rail publishes no width on entry or cleanup.
+      storeWrites: 0,
       // The pane swaps its subtrees; nothing else on the page moves. Six rows
       // of overscan each side (ConversationView) set how many it mounts.
       domMutations: 21,
     });
+  }
+});
+
+await test("switch-with-rail", "switching through the store updates the rail and conversation with one write", async () => {
+  await setup("switch-with-rail");
+  for (const r of await twice()) expect(pick(r, ["storeWrites", "domMutations", "convexSubscribes", "convexQueries"])).toEqual({ storeWrites: 1, domMutations: 23, convexSubscribes: 15, convexQueries: 0 });
+});
+
+await test("switch-with-rail", "the destination stays pinned when its last row grows after a switch", async () => {
+  const { act } = await import("react");
+  await run();
+  const feed = document.querySelector<HTMLElement>("[data-sv-feed]")!;
+  const spacer = feed.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')!;
+  const height = spacer.style.height;
+  const gap = () => feed.scrollHeight - feed.clientHeight - feed.scrollTop;
+  try {
+    expect(gap()).toBe(0);
+    spacer.style.height = (parseFloat(height) + 209) + "px";
+    expect(gap()).toBe(209);
+    // Returning to a visible tab asks the active hold to check the new height.
+    await act(async () => { document.dispatchEvent(new window.Event("visibilitychange")); });
+    expect(gap()).toBe(0);
+  } finally {
+    spacer.style.height = height;
+  }
+});
+
+await test("switch", "an open comment rail transfers its width on a switch and releases it on close", async () => {
+  const { act } = await import("react");
+  const { useInboxStore } = await import("../store/inboxStore");
+  const original = useInboxStore.getState().workspace;
+  try {
+    await act(async () => {
+      useInboxStore.setState({ workspace: { ...original, context: { ...original.context, pane: { kind: "comments", ref: "perf" }, presentation: "split", size: 384 } } });
+    });
+    await reset();
+    const before = Object.entries(useInboxStore.getState().commentRailWidth);
+    expect(before.length).toBe(1);
+    expect(before[0][1]).toBe(384);
+    await run();
+    const after = Object.entries(useInboxStore.getState().commentRailWidth);
+    expect(after.length).toBe(1);
+    expect(after[0][1]).toBe(384);
+    expect(after[0][0] === before[0][0]).toBe(false);
+  } finally {
+    await act(async () => { useInboxStore.setState({ workspace: original }); });
+    await reset();
+  }
+  expect(useInboxStore.getState().commentRailWidth).toEqual({});
+});
+
+await test("switch", "comment readers follow synced edits and keep conversations separate", async () => {
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { useInboxStore } = await import("../store/inboxStore");
+  const { useConversationCommentRows } = await import("../hooks/useConversationCommentsSync");
+  const saved = useInboxStore.getState().comments;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const row = { _id: "perf-comment", conversation_id: "perf-one", user_id: "reader", created_at: 1, content: "before" };
+  function Reader({ id }: { id: string }) {
+    return createElement("p", null, useConversationCommentRows(id).map(r => r.content).join("|"));
+  }
+  try {
+    await act(async () => {
+      useInboxStore.getState().syncTable("comments", [row]);
+      root.render(createElement("div", null, createElement(Reader, { id: "perf-one" }), createElement(Reader, { id: "perf-two" })));
+    });
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["before", ""]);
+    await act(async () => {
+      useInboxStore.getState().syncTable("comments", [{ ...row, content: "after" }, { ...row, _id: "perf-other-comment", conversation_id: "perf-two", content: "other" }]);
+    });
+    await reset();
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["after", "other"]);
+  } finally {
+    await act(async () => { root.unmount(); useInboxStore.setState({ comments: saved }); });
+    host.remove();
+  }
+});
+
+await test("switch", "pending decision readers follow sync updates without mixing sessions", async () => {
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { useInboxStore } = await import("../store/inboxStore");
+  const { usePendingDecisionItems } = await import("../hooks/useDecisionQueue");
+  const saved = useInboxStore.getState().sessionDecisions;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const row = { _id: "perf-ask", conversation_id: "perf-one", session_id: "s", question: "Before", options: [], blocking: true, status: "pending", created_at: 1 };
+  function Reader({ id }: { id: string }) {
+    return createElement("p", null, usePendingDecisionItems(id).map(r => r.question).join("|"));
+  }
+  try {
+    await act(async () => {
+      useInboxStore.getState().syncTable("sessionDecisions", [row] as any);
+      root.render(createElement("div", null, createElement(Reader, { id: "perf-one" }), createElement(Reader, { id: "perf-two" })));
+    });
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["Before", ""]);
+    await act(async () => {
+      useInboxStore.getState().syncTable("sessionDecisions", [{ ...row, status: "answered", updated_at: 2 }, { ...row, _id: "perf-other-ask", conversation_id: "perf-two", question: "Other" }] as any);
+    });
+    await reset();
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["", "Other"]);
+  } finally {
+    await act(async () => { root.unmount(); useInboxStore.setState({ sessionDecisions: saved }); });
+    host.remove();
   }
 });
 
@@ -141,6 +265,11 @@ await test("inbox-heartbeat-modern", "in the Modern style a heartbeat on a drawn
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), rendered: r.detail.rendered, storeKeys: r.detail.storeKeys }).toEqual({ storeKeys: ["sessions", "sessionsProjection"], storeWrites: 1, commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
   }
+});
+
+await test("inbox-selection-pointer", "a route-owned rail ignores the inbox's separate remembered selection", async () => {
+  await setup("inbox-selection-pointer");
+  for (const r of await twice()) expect(pick(r, ["commits", "domMutations", "layoutReads"])).toEqual({ commits: 0, domMutations: 0, layoutReads: 0 });
 });
 
 await test("inbox-priorities-pref", "a /priorities view press writes its pref and the inbox beside it commits nothing", async () => {
@@ -233,7 +362,8 @@ const ROWS = ["PrioritiesView", "PriorityBlock", "ItemRow", "DayStrip"];
 // domNodes count one spacer per priority (PriorityBlock data-row-spacer): a full row's extra top space, so Compact
 // never restyles the row itself. They also count one title span per priority (data-head-title): the box a mouse's ⋯
 // floats in, so a title runs to the row's edge.
-await test("priorities-load", "/priorities mounts 112 active priorities with one history subscription beside the list", async () => {
+// And 5 per priority of the reader's own with no orchestrator: its goal line's Start orchestrator.
+await test("priorities-load", "/priorities mounts 112 active priorities with one history read beside the list", async () => {
   await setup("priorities-load");
   for (const r of await twice()) {
     expect({ ...pick(r, ["commits", "storeWrites", "convexSubscribes", "convexQueries", "convexMutations", "priorities", "domNodes"]), rendered: renders(r, ROWS), radix: mounts(r, ["Popper", "HoverCard", "DropdownMenu"]) }).toEqual({
@@ -242,7 +372,9 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // answer, with empty commits between. Only the history gives the list
       // anything new (each strip's typing): the memoized list renders once
       // (was 3), every row once. ct-109737: the toolbar's "?" legend and its eager tooltip's measuring commits are gone (was 6).
-      commits: 4,
+      // ct-123329: one more commit, which draws nothing: the page lets go of the history once read (usePriorityHistory),
+      // where holding it live re-ran a 1.3 s query 27 times a minute for as long as the page stayed open (was 4).
+      commits: 5,
       // pl-1199: each row draws its first open items (the harness's rows hold 4, some fewer behind items_cut), was 299 milestone lines.
       rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 384, DayStrip: 112 },
       storeWrites: 0,
@@ -274,7 +406,7 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,207).
       // ct-112439: the toolbar's Filter, Group and Sort faces draw no chevron (was 11,799).
       // ct-113396: History's header folds as Stashed's does: a button, a rule and a chevron (was 11,793).
-      domNodes: 11797,
+      domNodes: 12037,
       // Radix roots mounted: the toolbar's four (Filter, Sort and Group by
       // are three; was two before Filter and Sort). Every strip shares one
       // day card (parts DayCardHost) and each ⋯, its Correct… and the
@@ -309,7 +441,7 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 8,801).
       // ct-112439: the toolbar's faces draw no chevron (was 8,441).
       // ct-113396: History's header folds: a button, a rule and a chevron (was 8,437).
-      priorities: 80, domNodes: 8441,
+      priorities: 80, domNodes: 8641,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -340,7 +472,7 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,241).
       // ct-112439: the toolbar's faces draw no chevron (was 11,833).
       // ct-113396: History's header folds: a button, a rule and a chevron (was 11,827).
-      priorities: 112, domNodes: 11831,
+      priorities: 112, domNodes: 12071,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -378,7 +510,7 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,278 and 12,207).
         // ct-112439: the toolbar's faces draw no chevron (was 11,870 and 11,799).
         // ct-113396: History's header folds: a button, a rule and a chevron (was 11,864 and 11,793).
-        priorities: 112, domNodes: workload === "priorities-compact" ? 11868 : 11797,
+        priorities: 112, domNodes: workload === "priorities-compact" ? 12108 : 12037,
         // Every block's shape changes; its items and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -498,7 +630,7 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 12,207).
       // ct-112439: the toolbar's faces draw no chevron (was 11,799).
       // ct-113396: History's header folds: a button, a rule and a chevron (was 11,793).
-      priorities: 112, domNodes: 11797,
+      priorities: 112, domNodes: 12037,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their item lines are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
@@ -526,7 +658,7 @@ await test("priorities-type", "typing a search writes nothing to the store and r
       // "Where your messages went" and the Completed header's counts are gone (was 3,290).
       // ct-110213: New session joins the owner's open rows' hover actions (was 3,056).
       // ct-110988: the open rows' hover actions are New session, Mark done and Close; a goal line replaces the card and done lines (was 3,104).
-      priorities: 28, domNodes: 3002,
+      priorities: 28, domNodes: 3062,
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -564,8 +696,8 @@ await test("priorities-pick", "a pick from the unfocused Priorities pane does no
   for (const r of await twice()) {
     expect({ ...pick(r, ["pressCommits", "pressStoreWrites", "storeWrites"]), keys: r.detail.storeKeys, press: renders({ ...r, detail: { ...r.detail, rendered: r.detail.pressRendered } }, ROWS), rendered: renders(r, ROWS) }).toEqual({
       pressCommits: 0, pressStoreWrites: 0, press: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
-      // The click's focus and navigation: five writes, every one to tabs.
-      storeWrites: 5, keys: ["tabs"],
+      // The click's focus and navigation: three writes, and only tabs changes.
+      storeWrites: 3, keys: ["tabs"],
       // Once for the pick. The 7 item lines are the same 7 as before (6 on the press, 1 on the click).
       rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 7, DayStrip: 2 },
     });

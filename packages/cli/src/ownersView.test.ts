@@ -19,6 +19,15 @@ describe("ownersLine", () => {
   });
 });
 
+describe("a person with no name", () => {
+  test("is printed by the name the server shows them, never as ?", () => {
+    const hider = { name: null, email: null, display_name: "Teammate" };
+    expect(ownersLine({ owners: [hider] })).toBe("Teammate");
+    expect(ownersLine({ session_owners: true, people: [ME, hider], implicit_starter: hider })).toBe("Jason Benn, Teammate, Teammate");
+    expect(ownersView({ session_owners: true, people: [hider], can_edit: false })[0]).toBe("people:  Teammate");
+  });
+});
+
 describe("ownersView", () => {
   test("names each kind of owner and which agent answers it", () => {
     expect(ownersView({ session_owners: true, people: [ME], role: ROLE, parent_session: PARENT, can_edit: true })).toEqual([

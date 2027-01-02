@@ -96,6 +96,8 @@
 .sj-since { color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
 .sj-sha { font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--sol-text); }
 .sj-now > :is(.sj-act, .sj-btn):first-of-type { margin-left: auto; }
+/* A button and a link are each the first of their type: the second one follows the first. */
+.sj-now > :is(.sj-act, .sj-btn) ~ :is(.sj-act, .sj-btn) { margin-left: 0; }
 .sj-note { flex-basis: 100%; margin: 2px 0 0; font-size: 12px; line-height: 1.45; color: var(--sol-text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
 .sj-note[data-whole] { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .sj-gate { flex-basis: 100%; margin-top: 4px; }
@@ -117,8 +119,16 @@
 .shp-chip[data-tone="ok"] { --shp-c: var(--sol-green); }
 .shp-chip[data-tone="bad"] { --shp-c: var(--sol-red); }
 .shp-chip[data-tone="wait"] { --shp-c: var(--sol-yellow); }
+/* A change's own tones (changes.md CH2), on both chips: yellow moves by itself, blue waits on a person. */
+.shp-chip[data-tone="yellow"] { --shp-c: var(--sol-yellow); }
+.shp-chip[data-tone="blue"] { --shp-c: var(--sol-blue); color: var(--sol-text); border-color: color-mix(in srgb, var(--sol-blue) 55%, transparent); background: color-mix(in srgb, var(--sol-blue) 12%, transparent); }
+.shp-chip[data-tone="orange"] { --shp-c: var(--sol-orange); }
+.shp-chip[data-tone="red"] { --shp-c: var(--sol-red); }
+.shp-chip[data-tone="green"] { --shp-c: var(--sol-green); }
+.shp-chip[data-tone="dim"] { --shp-c: var(--sol-text-dim); }
+.shp-chip-words::first-letter, .ssc-words::first-letter { text-transform: uppercase; }
 .shp-chip-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--shp-c); flex: none; }
-.shp-chip[data-tone="working"] .shp-chip-dot, .shp-chip[data-tone="agent"] .shp-chip-dot { animation: sj-pulse 1.6s ease-in-out infinite; }
+.shp-chip[data-tone="working"] .shp-chip-dot, .shp-chip[data-tone="agent"] .shp-chip-dot, .shp-chip[data-tone="yellow"] .shp-chip-dot { animation: sj-pulse 1.6s ease-in-out infinite; }
 /* Its words survive the header squeeze (the Daylight's 947px window reads "In CI and review", not a dot): level 3 sheds
    the targets after "·", level 5 caps what is left. Only a header under 360px keeps the dot alone, named by the
    button's aria-label, 44px wide (the header row's own height, 28px, bounds it the other way). */
@@ -149,6 +159,8 @@
 .shp-radio:focus-visible { outline: none; }
 .shp-radio:checked { border: 4px solid var(--sol-blue); }
 .shp-default { font-size: var(--fs-meta); font-weight: 600; color: var(--sol-blue); margin-left: 6px; }
+.shp-change { grid-template-columns: 14px minmax(0, 1fr) auto; }
+.shp-change b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shp-base { font-size: var(--fs-meta); font-weight: 400; color: var(--sol-text-dim); margin-left: 6px; }
 .shp-path { justify-self: end; max-width: 100%; font-size: var(--fs-meta); color: var(--sol-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .shp-preview { background: var(--sol-bg); }
@@ -325,6 +337,12 @@ button.shp-link { background: none; border: 0; padding: 0; cursor: pointer; font
 .ssc[data-tone="you"], .ssc[data-tone="wait"] { --ssc: var(--sol-yellow); }
 .ssc[data-tone="ok"] { --ssc: var(--sol-green); }
 .ssc[data-tone="bad"] { --ssc: var(--sol-red); }
+.ssc[data-tone="yellow"] { --ssc: var(--sol-yellow); }
+.ssc[data-tone="blue"] { --ssc: var(--sol-blue); }
+.ssc[data-tone="orange"] { --ssc: var(--sol-orange); }
+.ssc[data-tone="red"] { --ssc: var(--sol-red); }
+.ssc[data-tone="green"] { --ssc: var(--sol-green); }
+.ssc[data-tone="dim"] { --ssc: var(--sol-text-dim); }
 a.ssc:hover { text-decoration: underline; }
 
 /* A change run's page head: where the change stands, large, its tone a dot; what it waits on under it. */

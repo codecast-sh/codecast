@@ -1,6 +1,7 @@
 import { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation } from "./access";
 import { identityFieldsOf } from "./sessionIdentityFields";
+import { namerFor } from "./personNaming";
 
 // A comment posted from inside a session carries a conversation_id back-link;
 // the web renders the session's title as the comment author (an agent's
@@ -31,6 +32,8 @@ export async function attachCommentSessionInfo<
   comments: T[],
   userId: Id<"users">,
   cache: CommentSessionCache = new Map(),
+  // An agent is asking (sessionLeftOut): a comment from a session left out keeps its words and loses the session behind them (lib/noMemory.ts).
+  leftOut?: (conv: Doc<"conversations">) => boolean,
 ): Promise<(T & { session_info: CommentSessionInfo | null; delivered_to_info?: CommentSessionInfo | null })[]> {
   const infoFor = (id: Id<"conversations">): Promise<CommentSessionInfo | null> => {
     const key = id.toString();
@@ -38,7 +41,7 @@ export async function attachCommentSessionInfo<
     if (!hit) {
       hit = (async () => {
         const conv = await ctx.db.get(id);
-        if (!conv || !(await canAccessConversation(ctx, userId, conv))) return null;
+        if (!conv || leftOut?.(conv) || !(await canAccessConversation(ctx, userId, conv))) return null;
         return {
           _id: conv._id,
           session_id: conv.session_id,
@@ -76,10 +79,19 @@ export async function taskCommentsWithSessionInfo(
   taskId: Id<"tasks">,
   userId: Id<"users">,
   cache?: CommentSessionCache,
+  leftOut?: (conv: Doc<"conversations">) => boolean,
 ) {
   const comments: Doc<"task_comments">[] = await ctx.db
     .query("task_comments")
     .withIndex("by_task_id", (q: any) => q.eq("task_id", taskId))
     .collect();
-  return await attachCommentSessionInfo(ctx, comments, userId, cache);
+  const withInfo = await attachCommentSessionInfo(ctx, comments, userId, cache, leftOut);
+  // A person who has shown no name is stored under the neutral word (never a part of their address): their teammate reads
+  // them from their account, the way every other surface names a person for this reader.
+  return Promise.all(withInfo.map(async (c) => c.author === UNNAMED_AUTHOR && c.author_user_id
+    ? { ...c, author: await namerFor(ctx, userId).name(await ctx.db.get(c.author_user_id)) }
+    : c));
 }
+
+/** What a task comment is stored under when its author has shown no name. */
+export const UNNAMED_AUTHOR = "unknown";

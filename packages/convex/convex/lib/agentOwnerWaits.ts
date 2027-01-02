@@ -9,9 +9,10 @@
 // and the inbox and the needs-input push both read that one audience.
 import type { Id } from "../_generated/dataModel";
 import { formatScheduledTask, isClosedSession, waitReachedPeople, agentOwnerOfRow, type InboxAgentOwner } from "@codecast/shared/contracts";
-import { routeUpHears, routeUpWaitingSession, waitEpisode, type RoutedWait } from "./roleRouteUp";
+import { routeUpHears, routeUpWaitingSession, waitAlreadyTold, waitEpisode, type RoutedWait } from "./roleRouteUp";
 import { enqueuePendingMessage } from "../pendingMessages";
-import { inboxOwnersOf, unseatedChild } from "./inboxOwners";
+import { inboxOwnersOf, unseatedChild, waitAudienceOf } from "./inboxOwners";
+import { pinAsksPerson } from "@codecast/shared/contracts/inboxPlacement";
 export { escalateWait } from "./inboxOwners";
 import { isSpawnedWorker } from "./workerSettleTrigger";
 import { distinctShortRef } from "../conversationSessionLookup";
@@ -54,6 +55,39 @@ export async function agentOwnerHears(ctx: any, conv: any, agent: InboxAgentOwne
 export const ownedWaitAdvice = (ref: string) =>
   `You own it, so its waits are yours to answer: read it with cast read ${ref} and answer with cast send ${ref}. If a person must decide, pass it up with cast own ${ref} --pass-up.`;
 
+/** A spawned worker's block that asks nothing of the person is its lead's to
+ *  clear, for as long as the lead can hear it and still has the worker (a
+ *  person who took it over answers for it). Three such blocks went up to their
+ *  person, one of them pinned "the lead session picks another machine" (jx77e27r). */
+export async function leadHoldsBlock(ctx: any, conv: any): Promise<boolean> {
+  if (!isSpawnedWorker(conv) || conv.parent_released_at != null || pinAsksPerson(conv)) return false;
+  return !!(await reachableParent(ctx, conv.parent_conversation_id));
+}
+
+/** The wait goes to the session's people instead of the session that owns it
+ *  (passed up, or that session cannot hear). The stamp keeps its count and
+ *  drops its line: the next turn ends the escalation, and the same block then
+ *  has to be told to the owner again or nobody holds it. A spawned worker's
+ *  stamp belongs to its settle report (workerSettle). */
+export async function waitLeftOwner(ctx: any, conv: any): Promise<void> {
+  if (!conv.hand_wake_notified_key || isSpawnedWorker(conv)) return;
+  const stamp = { hand_wake_notified_key: `${String(conv.hand_wake_notified_key).split(":")[0]}:` };
+  await ctx.db.patch(conv._id, stamp);
+  Object.assign(conv, stamp);
+}
+
+/** Whether a wait says more than the session's open cards already do. With none open it does. A card is an ask of its
+ *  own, put to whoever it names, so beside one the pin has to ask something in a "You:" line, and the wait has to reach
+ *  someone no card is in front of. */
+export async function asksBesideCards(ctx: { db: any }, conv: any): Promise<boolean> {
+  const cards: any[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).filter(notPriorityCard).take(50);
+  if (!cards.length) return true;
+  if (conv.thread_state_status !== "blocked" || !pinAsksPerson(conv)) return false;
+  const holds = new Set(cards.flatMap((d) => (d.asked_user_ids ?? [d.user_id]).map(String)));
+  const audience = await waitAudienceOf(ctx, conv, { agentReachable: false });
+  return !!audience?.people.some((id) => !holds.has(String(id)));
+}
+
 /** Deliver the wait to the agent owner, once per ask (the route up's own
  *  hand_wake_notified_key episode). A session waiting on its own open
  *  decision tells nobody: a decision goes to people (sessionDecisions
@@ -74,13 +108,21 @@ export async function routeWaitToAgentOwner(
     .first();
   if (openDecision) return "already";
   const parent = await reachableParent(ctx, agent.id);
-  if (!parent) return "unreachable";
+  if (!parent) {
+    if (!wait.reach) await waitLeftOwner(ctx, conv);
+    return "unreachable";
+  }
   // A spawned worker already reports its settle to the session it nests under
   // (workerSettle.tellParent), stalls and blocks included.
   if (isSpawnedWorker(conv) && String(parent._id) === String(conv.parent_conversation_id) && String(parent.user_id) === String(conv.user_id)) return "told";
   const state = String(conv.thread_state ?? "").split("\n")[0].slice(0, 200);
   const episode = waitEpisode(conv);
-  if (conv.hand_wake_notified_key === episode) return "already";
+  if (waitAlreadyTold(conv, wait)) {
+    // The same block, further on: the stamp follows it unsent, so the wait still
+    // counts as standing if the parent ends (notifications standingWait).
+    if (!wait.reach && conv.hand_wake_notified_key !== episode) await ctx.db.patch(conv._id, { hand_wake_notified_key: episode });
+    return "already";
+  }
   if (wait.reach) {
     wait.reach.set(parent._id, "owner");
     return "told";

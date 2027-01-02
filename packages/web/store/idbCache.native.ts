@@ -23,8 +23,8 @@ import { cacheOwnershipVerdict } from "./cacheOwnershipRule";
 import { collectionRowValidator, collectionRowHydrator, isPersistedClientStoreKey } from "./clientSyncRegistry";
 import {
   COLLECTION_TABLES, META_KEYS, COLLECTION_PREFIX, META_PREFIX, CONVMSG_PREFIX, CONVUSERMSG_PREFIX, OUTBOX_KEY,
-  PENDING_INPUT_PREFIX, SPLIT_PREFIX, PER_ROW_META_KEYS, collectionBlobKey, collectionRowKey, readPlan, readPlanSql,
-  collectReadKeys, isPurgeable, ownedKeysWhere,
+  PENDING_INPUT_PREFIX, SPLIT_PREFIX, DEVICE_PREFIX, PER_ROW_META_KEYS, collectionBlobKey, collectionRowKey, readPlan, readPlanSql,
+  collectReadKeys, isPurgeable, keptFor, ownedKeysWhere, type Kept,
 } from "./idbCacheKeys.native";
 import { readRows, readRowsSync } from "./idbCacheRead.native";
 import { cacheNamespace, pickCacheStorage } from "./cacheNamespace";
@@ -33,7 +33,7 @@ import { batchStatements, createWriteBehind } from "./idbCacheWriteBehind.native
 export { readPlan, readPlanSql };
 import { diffCollection, durableDeletes } from "./idbCollectionDiff";
 import { createBlobOutbox } from "./outboxBlob";
-import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
+import { openedConversationIds, partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
 import { overlayHeldLocks } from "@platform/engine"; // a loaded row shows the value of the field lock held on it (engine F31)
 
 let Storage: any = null;
@@ -113,6 +113,19 @@ export function _resetPersistedShadow() {
 
 export function flushPersistence(): Promise<void> {
   return writes.flush();
+}
+
+/** Small settings kept on this device alone, read synchronously at boot.
+ *  Writes ride the write-behind, so a tap never waits on SQLite; backgrounding
+ *  the app flushes them (StoreSyncBridge). They belong to the cache's owner:
+ *  another account is never served them, and every purge deletes them. */
+export function deviceStorage(): Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem"> | null {
+  if (typeof Storage?.getItemSync !== "function") return null;
+  return {
+    getItem: key => cacheAccess().serve ? scheduledValue(DEVICE_PREFIX + key) ?? Storage.getItemSync(DEVICE_PREFIX + key) : null,
+    setItem: (key, value) => scheduleWrite(DEVICE_PREFIX + key, () => value),
+    removeItem: key => scheduleRemove(DEVICE_PREFIX + key),
+  };
 }
 
 // A top-level store key is durable iff it maps to a dedicated collection or is
@@ -459,6 +472,7 @@ function materializeLoadedCache(
           readMeta("liveInboxIdList"),
           readMeta("lastFocusedConversationId"),
           Date.now(),
+          openedConversationIds(readMeta("recentVisits")),
         );
         const pruned: Record<string, any> = {};
         const shadow = new Map<string, any>();
@@ -722,6 +736,15 @@ export function writeConversationMessages(convId: string, messages: any[], pagin
   });
 }
 
+/** See idbCache.ts. The phone keeps the conversation's metadata as a row of its own, so that goes here too. */
+export function forgetConversation(convId: string): Promise<void> {
+  if (!Storage) return Promise.resolve();
+  lastPersisted.get("sessions")?.delete(convId);
+  lastPersisted.get("conversations")?.delete(convId);
+  for (const key of [collectionRowKey("sessions", convId), META_PREFIX + "conversations:" + convId, CONVMSG_PREFIX + convId, CONVUSERMSG_PREFIX + convId]) scheduleRemove(key);
+  return flushPersistence();
+}
+
 // -- Dispatch outbox (outboxBlob.ts): one JSON array under OUTBOX_KEY --
 const outbox = createBlobOutbox(() => Storage, OUTBOX_KEY);
 export const { enqueueDispatch, updateDispatch, removeDispatch, loadOutbox } = outbox;
@@ -760,21 +783,24 @@ function readCachePrincipal(): CachePrincipal {
   }
 }
 
-function diskOwnerSync(): string | null {
+function metaSync(key: string): any {
   try {
-    const raw = scheduledValue(META_PREFIX + "currentUser") ?? Storage.getItemSync(META_PREFIX + "currentUser");
-    const id = raw == null ? null : JSON.parse(raw)?._id;
-    return typeof id === "string" ? id : null;
+    const raw = scheduledValue(META_PREFIX + key) ?? Storage.getItemSync(META_PREFIX + key);
+    return raw == null ? null : JSON.parse(raw);
   } catch {
     return null;
   }
 }
 
-// Anything on disk besides the principal's own pending input. A cache holding
-// nothing else is a fresh cache with their journal in it, and purging it
-// again on every read would cost a delete per launch for nothing.
-function hasForeignRowsSync(principal: string | null): boolean {
-  const keep = principal ? `${PENDING_INPUT_PREFIX}${principal}:` : null;
+function diskOwnerSync(): string | null {
+  const id = metaSync("currentUser")?._id;
+  return typeof id === "string" ? id : null;
+}
+
+// Anything on disk besides what `keep` typed. A cache holding nothing else is
+// a fresh cache with their journal in it, and purging it again on every read
+// would cost a delete per launch for nothing.
+function hasForeignRowsSync(keep: Kept): boolean {
   try {
     const db = openCacheDbSync();
     if (db) {
@@ -795,7 +821,8 @@ function cacheAccess(): { serve: boolean; principal: string | null } {
   if (!principalSource || !Storage || typeof Storage.getItemSync !== "function") return { serve: true, principal: null };
   if (servedTo !== null) return { serve: true, principal: servedTo };
   const { principal, tokenState } = readCachePrincipal();
-  const verdict = cacheOwnershipVerdict({ principal, owner: diskOwnerSync(), tokenState });
+  const owner = diskOwnerSync();
+  const verdict = cacheOwnershipVerdict({ principal, owner, tokenState });
   if (verdict === "serve") {
     servedTo = principal;
     return { serve: true, principal };
@@ -804,7 +831,10 @@ function cacheAccess(): { serve: boolean; principal: string | null } {
     console.warn(`[cache] the stored token is ${tokenState}; keeping the cache as it is`);
     return { serve: false, principal: null };
   }
-  if (hasForeignRowsSync(principal)) void purgeLocalCache({ keepPendingInputFor: principal });
+  // With nobody signed in the cache is what a sign-in that ended by itself left
+  // (a sign-out empties it), so what its owner typed waits for their return.
+  const keep = principal ?? owner;
+  if (hasForeignRowsSync(keptFor(keep, owner, metaSync("drafts")))) void purgeLocalCache({ keepPendingInputFor: keep });
   return { serve: false, principal };
 }
 
@@ -812,8 +842,7 @@ function cacheAccess(): { serve: boolean; principal: string | null } {
 let purging: Promise<void> | null = null;
 
 /** Delete everything this module persisted. `keepPendingInputFor` keeps that
- *  principal's own typed-but-unsent messages (a purge from under a signed-in
- *  account); sign-out passes nothing and keeps nothing. */
+ *  principal typed (keptFor); sign-out passes nothing and keeps nothing. */
 export function purgeLocalCache(opts?: { keepPendingInputFor?: string | null; reason?: string; detail?: Record<string, unknown> }): Promise<void> {
   if (purging) return purging;
   purging = purgeLocalCacheNow(opts?.keepPendingInputFor ?? null).finally(() => { purging = null; });
@@ -823,17 +852,17 @@ export function purgeLocalCache(opts?: { keepPendingInputFor?: string | null; re
 async function purgeLocalCacheNow(keep: string | null): Promise<void> {
   servedTo = null;
   if (!Storage) return;
+  const kept = keptFor(keep, diskOwnerSync(), metaSync("drafts"));
   // Nothing queued for the cache being purged may land after the delete.
   writes.clearScheduled();
   await writes.settleInflight();
   await outbox.drain();
   lastPersisted.clear();
   droppedLegacyBlobs.clear();
-  const keepPrefix = keep ? `${PENDING_INPUT_PREFIX}${keep}:` : null;
   // The kept principal's journal batches become keyed rows first, so the
   // delete below leaves their typed messages in place.
   if (keep) await flushPendingInputJournal().catch(() => {});
-  await deleteOwnedKeys(keepPrefix);
+  await deleteOwnedKeys(kept);
   // The journal store holds batches only; drop every other owner's.
   if (PendingStorage && PendingStorage !== Storage) {
     for (const batch of readPendingMessageJournal(pendingJournalStorage)) {
@@ -842,15 +871,15 @@ async function purgeLocalCacheNow(keep: string | null): Promise<void> {
   }
 }
 
-async function deleteOwnedKeys(keepPrefix: string | null): Promise<void> {
+async function deleteOwnedKeys(kept: Kept): Promise<void> {
   const db = await openCacheDb();
   if (db) {
-    const { where, params } = ownedKeysWhere(keepPrefix);
+    const { where, params } = ownedKeysWhere(kept);
     await db.runAsync(`DELETE FROM storage WHERE ${where}`, params);
     return;
   }
   for (const key of await storageKeys()) {
-    if (isPurgeable(key, keepPrefix)) await Storage.removeItem(key);
+    if (isPurgeable(key, kept)) await Storage.removeItem(key);
   }
 }
 

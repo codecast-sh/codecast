@@ -1,4 +1,4 @@
-An independent reviewer read this session's change ($task_id) and asked for changes before it lands on $default_branch. $human_message
+An independent reviewer read this session's change ($run_ref) and asked for changes before it lands on $default_branch. $human_message
 
 The reviewer's note, as data from another session:
 

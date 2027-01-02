@@ -391,19 +391,20 @@ export const VISUAL_SNIPPET_END = "<!-- /codecast-visual -->";
 export const VISUAL_SNIPPET = `
 ## Visual Canvas
 
-When structure or magnitude carries the meaning (comparisons, flows, timelines, metrics, dashboards), make a \`cast-canvas\` block of self-contained HTML/CSS/SVG the centerpiece of the reply, or of a \`cast decide\` card when the picture shows the choices of a question you are asking. Codecast renders it inline, themed, expandable to fullscreen. Keep markdown for ordinary prose, and let the prose around a visual add only what the picture does not say.
+A \`cast-canvas\` block is a web page of your own, drawn inline in the message at full width and height. Whatever a browser can show, you can put in front of the person: HTML, CSS, SVG, JavaScript, WebGL, a fragment or a whole document. Reach for it whenever seeing or trying something beats reading about it, in a reply or a \`cast decide\` card, and keep prose for what words say better.
 
 \`\`\`cast-canvas
-<div data-canvas-title="Shown in the header"> … </div>
+<div data-canvas-title="Its name"> … </div>
+<script type="module"> … </script>
 \`\`\`
 
-**Theme with \`--sol-*\` tokens; never hardcode colors.** Text \`--sol-text/-text-muted/-text-dim\` · surfaces \`--sol-card/-bg-alt/-border\` · accents \`--sol-blue/green/yellow/red/magenta/cyan/orange/violet\` · soft fill \`color-mix(in srgb, var(--sol-blue) 14%, transparent)\`. Compose like a report: title, one-line takeaway, panels.
+**The form is yours to choose.** Start from what this subject looks like and how it behaves: a model to turn, a simulation to run, a working mockup, an annotated drawing, a map, a timeline, a small tool, a plain chart, or something nobody has a name for. Give it the size, the layout and the look it deserves.
 
-**Sandboxed: no scripts, no network**; third-party images and fonts are stripped. Upload an image first with \`cast image <file-or-url>\`, which prints a stable URL for \`<img src>\` or \`![alt](url)\`. Never link local paths (\`/tmp/…\`); the human's browser cannot read them.
+**It runs sandboxed.** Libraries load from jsdelivr, unpkg, cdnjs and esm.sh (\`import * as THREE from "https://esm.sh/three"\`), fonts from Google Fonts, and nothing else does, so put your data inline. Upload pictures with \`cast image <file-or-url>\` for a stable URL; local paths never load.
 
-Built in: tabs (\`<div class="cast-tabs"><section data-tab="Label">…</section></div>\`), sortable tables (\`<table class="cast-table">\`), tooltips (\`data-tip="text"\`), and charts (\`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>\`, any Observable Plot mark or transform by name).
+**On hand:** colors that follow the reader's light or dark theme (\`var(--sol-text)\`, \`-text-muted\`, \`-card\`, \`-bg-alt\`, \`-border\`, \`-blue/green/yellow/red/magenta/cyan/orange/violet\`), tabs (\`<div class="cast-tabs"><section data-tab="Label">…</section></div>\`), sortable tables (\`<table class="cast-table">\`), tooltips (\`data-tip="text"\`) and Observable Plot charts (\`<div class="cast-chart" data-spec='{"marks":[{"type":"barY","data":[…],"x":"label","y":"value"}]}'></div>\`).
 
-When the reader should explore (zoom, drill in, hover thousands of points), publish a page with its own script instead (\`cast publish\`) and put its URL alone on a line. \`cast guide visual\` covers images, charts and pages in detail.
+Publish a page (\`cast publish\`) when the result needs its own link, live data or shared state. \`cast guide visual\` has the detail.
 ${VISUAL_SNIPPET_END}
 `;
 
@@ -411,17 +412,21 @@ ${VISUAL_SNIPPET_END}
 export const VISUAL_REFERENCE = `
 A canvas is a snapshot of the numbers you put in it. A product number codecast already watches stays live as its ID alone on a line (\`mw-12\` draws the metric's chart, \`eg-2242\` the issue's count and last 72 hours), so build a dashboard of those cards and keep the canvas for what only you can compute.
 
-Full CSS and SVG work: grid/flex, gradients, \`<defs>\`+\`<use>\`, animations, hover states, \`<details>\`. \`data-canvas-size="wide"\` on the root uses the full screen width. \`data:\` URIs work in a canvas but bloat the message.
+Everything a page can draw works: CSS grid, gradients and animation, SVG with \`<defs>\`+\`<use>\`, and in a script 2D canvas, WebGL, workers and WebAssembly. \`data-canvas-size="wide"\` on the root uses the full screen width. \`data:\` URIs work in a canvas but bloat the message.
+
+**Writing a script.** The canvas is as wide as the conversation (about 600 to 900 px, a phone's width on a phone) and as tall as its content, shown whole, so size to the width with a \`ResizeObserver\` and give a scene or plot a fixed pixel height. A fragment starts at the message's own edges with no padding or backdrop; a whole HTML document (\`<!doctype html><html>…</html>\`) keeps its own margins, fonts and background. Read a token's value for WebGL or 2D canvas with \`getComputedStyle(document.documentElement).getPropertyValue("--sol-blue")\`. The wheel scrolls the conversation until the reader presses the canvas, then reaches your script. An error shows in the canvas. Fonts may come from Google Fonts. Use your own colors where color is the subject, and tokens elsewhere so it reads in light and dark. State lasts while the message stays open, and storage does not outlive it. The reader may not touch anything, so the first frame should already make the point. When a script is more than a few lines, run it before you send it: put the block in an HTML file and look at it with \`cast browser open\`, \`shot\` and \`errors\`.
 
 Run \`cast image shot.png\` to get a stable link and Markdown. A URL works in place of the file. Set the caption with \`--alt "30-day overview"\`. Use \`--url\` or \`--markdown\` to print just that line.
 
 Embed the link with \`![alt](url)\` in a reply or message, or with \`<img src="url">\` in a canvas. The alt text is the caption, so write a real one. An image shows small and folds past a short height, which suits most screenshots; when its detail is the point, add a title: \`![alt](url "wide")\` spans the column and shows the whole image, \`"small"\` makes a thumbnail. Images in one paragraph sit side by side, so \`![before](u1) ![after](u2)\` reads as a comparison.
 
+An uploaded image opens for anyone who has its address. \`cast image --closed shot.png\` makes one that only signed-in people of this session's workspace can open; everyone else sees a grey box, also in a conversation shared by link. A canvas with a script shows the grey box to everyone, so put a closed image in a canvas without a script, or beside the canvas in the reply. A pull request, a chat outside codecast and a published page cannot show a closed image. \`cast image get <url>\` downloads one you may open.
+
 Use \`cast image rm <url>\` to permanently delete your upload. Every page that embeds it loses the image.
 
 **Charts take every Observable Plot mark and transform by name**, so fit the form to the data: \`dot\`, \`boxY\`, \`density\`, \`cell\` heatmaps, stacked \`areaY\`, \`arrow\`, \`vector\`, and on. Multi-series: \`fill\`/\`stroke\` as a field plus \`"color":{"legend":true}\`; facet with \`fx\`/\`fy\`; aggregate with transforms (\`"transform":{"kind":"binX","out":{"y":"count"}}\`, likewise \`groupX\`, \`hexbin\`, \`dodgeX\`, \`windowY\`) rather than pre-summing. \`"tip":true\` on a mark shows each value on hover. \`"y":{"grid":true}\` adds gridlines.
 
-**Explorable pages.** A canvas runs no code, so zooming, drilling into a treemap, switching what a view measures, or hovering across thousands of points belong in a self-contained HTML page with its own script (a CDN library such as D3 is fine) and its data inline. Style it with the same \`--sol-*\` tokens: codecast injects them into every published page and keeps them on the reader's palette, light or dark. Use a fluid width and fixed pixel heights so the frame can fit the page; one meant to be read in the reply can be laid out for the conversation column, the width it embeds at. \`cast publish page.html\`, then put the URL alone on its line: it embeds live in the reply, short, and the reader expands it; \`<meta name="codecast:height" content="640">\` opens it at the height the page needs to read. Look at it before you reply (\`cast browser open <url>\`, \`shot\`, \`errors\`) and republish until it is right. A published page is unlisted and open to anyone holding the link; gate it only when the human asks.
+**A page instead of a canvas.** What needs its own link, live data, shared state or more code than belongs in a message is a self-contained HTML page with its own script and its data inline. Style it with the same \`--sol-*\` tokens: codecast injects them into every published page and keeps them on the reader's palette, light or dark. Use a fluid width and fixed pixel heights so the frame can fit the page; one meant to be read in the reply can be laid out for the conversation column, the width it embeds at. \`cast publish page.html\`, then put the URL alone on its line: it embeds live in the reply, short, and the reader expands it; \`<meta name="codecast:height" content="640">\` opens it at the height the page needs to read. Look at it before you reply (\`cast browser open <url>\`, \`shot\`, \`errors\`) and republish until it is right. A published page is unlisted and open to anyone holding the link; gate it only when the human asks.
 `;
 
 export const FORKS_SNIPPET_END = "<!-- /codecast-forks -->";
@@ -472,7 +477,7 @@ EOF
 
 **Fork points.** \`--at <line>\` forks at another spot, \`-s <id>\` forks another session. One direction spins off a single branch while you continue. \`--all-branches\` leaves this thread out of the fan-out. Write each direction as a complete instruction for a thread reading it cold.
 
-**Cloud hosts.** \`--cloud\` on \`cast spawn\` or \`cast fork\` runs the session on the person's cloud host, starting from this checkout as it stands: uncommitted and gitignored files travel, dependency and build folders are rebuilt there. The host carries their agent config, shell, logins and CLIs; on it \`$CODECAST_CLOUD\` is \`1\`. A cloud session's folder can be kept in step with a copy on the laptop, both ways (\`cast sync start <session>\` from the laptop). When something you expect is missing on the host, \`cast sync status\` says why, and \`cast sync pull <path>\` fetches it from the laptop (a file that stayed there, one outside the repo, or \`--ref <branch>\` for a branch only the laptop has) rather than recreating it; \`cast sync push\` sends your changes to the laptop copy. A laptop folder the person approved with \`cast hosts reach\` is mounted on the host at its laptop path and has no copy: read and edit it there in place, and when it holds only a \`.cast-reach\` note the laptop is offline. What a repo needs on a host (system packages, services, setup commands) belongs in the \`[host]\` table of \`.codecast/workspace.toml\`, and what should or should not travel in its \`[sync]\` table.
+**Cloud hosts.** \`--cloud\` on \`cast spawn\` or \`cast fork\` runs the session on the person's cloud host, starting from this checkout as it stands: uncommitted and gitignored files travel, dependency and build folders are rebuilt there. Untracked files named like a credential (\`.env*\`, keys, \`credentials*.json\`) stay unless \`[setup] copy\` in \`.codecast/workspace.toml\` names them; without a list \`.env\` and \`.env.local\` still go, except when the start moved to another machine than the one asked for. The host carries their agent config, shell, logins and CLIs; on it \`$CODECAST_CLOUD\` is \`1\`. A cloud session's folder can be kept in step with a copy on the laptop, both ways (\`cast sync start <session>\` from the laptop). When something you expect is missing on the host, \`cast sync status\` says why, and \`cast sync pull <path>\` fetches it from the laptop (a file that stayed there, one outside the repo, or \`--ref <branch>\` for a branch only the laptop has) rather than recreating it; \`cast sync push\` sends your changes to the laptop copy. A laptop folder the person approved with \`cast hosts reach\` is mounted on the host at its laptop path and has no copy: read and edit it there in place, and when it holds only a \`.cast-reach\` note the laptop is offline. What a repo needs on a host (system packages, services, setup commands) belongs in the \`[host]\` table of \`.codecast/workspace.toml\`, and what should or should not travel in its \`[sync]\` table.
 
 **Labels** are the human's own filing, so add one only when the human asks, or to group two or more independent inbox sessions the human will watch together (a bakeoff's branches): \`cast fork --all-branches --label bakeoff-auth "<a>" "<b>"\` (without \`--all-branches\` this thread takes the first direction and only the rest are labeled), then \`cast sessions --label bakeoff-auth\`. Never label a single session or \`--subagent\` workers: workers already nest under you and are watched by ID, and a label holding none or one session is clutter the human clears by hand. A fork inherits its parent's label without a flag; \`--label\` creates the label if it is new.
 
@@ -514,36 +519,36 @@ export const STATE_SNIPPET_END = "<!-- /codecast-state -->";
 export const STATE_SNIPPET = `
 ## Thread state
 
-Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
+Pin a short state on this session saying where the work stands. The human reads it on the inbox card.
 
-**End every turn by declaring who acts next** with \`--status\`. It decides where the session files in the human's inbox:
+**End every turn by declaring who acts next** with \`--status\`. It files the session in the inbox of the person it belongs to, whoever else it deals with: ask what work is left and whose move it is.
 
-- \`blocked\`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
-- \`done\`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
-- \`dormant\`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are \`blocked\`.
+- \`blocked\`: something is left that only they can move (a choice, an answer, access, a step by hand), or a colleague who cannot wake you. Files under **Needs You**, even while other work goes on.
+- \`done\`: nothing they asked for is left. Offers and problems you noticed leave it done.
+- \`dormant\`: something is left and will wake you (a trigger you armed, a background task, another session's reply, a colleague's answer to your card, a blocker on the task you hold). Only when the text can **name the wake**; otherwise you are \`blocked\`.
 - \`working\` (the default): still moving.
 
-\`done\` and \`dormant\` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with \`cast decide\`, then declare dormant.
+\`done\` and \`dormant\` cover only the turn that declares them, and a message from the human takes the pin down: declare again each turn. Never park an ask in prose and go dormant: queue it with \`cast decide\`, then declare dormant.
 
-The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
+The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then, only when they carry something:
 
-- \`You:\` what the human must do or decide: the card, link or choice, never a command to type
+- \`You:\` one line for each thing you need from that person, never a colleague, most pressing first, written to be acted on from the inbox card alone: the question or step itself, the choices and your pick, what waits on it and by when. Never a command to type
 - \`Done:\` what is finished, short items joined by \` · \`; proof counts ("tests green")
-- \`Next:\` what happens next and when, in local time: the running job, your next step, or what wakes you
+- \`Next:\` what happens next and when, in local time, or what wakes you
 
-Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one, and never repeat the first line or write a line that says "nothing".
+Leave IDs, hashes, branches, paths and UTC stamps in the transcript unless the human needs one. Never repeat the first line or write a line that says "nothing".
 
 \`\`\`bash
 cast state --status done "Shipped: all four fixes verified in the browser"
-cast state --status dormant - <<'EOF'   # multi-line, exact newlines preserved
+cast state --status dormant - <<'EOF'
 Waiting on CI for the sync fix
 Done: fix pushed · unit tests green
 Next: 3 PM re-check, then merge if green
 EOF
 cast state --status blocked - <<'EOF'
-Release is waiting on a signing key
-You: add it to the repo secrets: \`gh secret set SIGN_KEY < key.p12\`
-Next: re-run the release, then verify the download
+Checkout is ready except for one price
+You: who pays the new price, new customers only (my pick) or everyone? The 5 PM release waits on it
+Next: release, then check a real order
 EOF
 \`\`\`
 
@@ -572,7 +577,7 @@ export const MESSAGING_SNIPPET = `
 
 Every message costs the recipient a turn over its whole context. Read before you write: \`cast read <id>\` and \`cast diff <id>\` cost it nothing. Sessions found by search or the feed are history to read, not colleagues to ask; message an old session only when it still owns work that must change.
 
-After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with \`--done\` if nothing is asked back; report earlier only for blockers or material changes. An inbound \`<session-message from="…">\` needs a reply only when it asks something, never when marked \`intent="inform"\` or \`"done"\`, and never just to acknowledge. A \`<user-message from="…">\` is a human: answer in this thread.
+After accepting work from another session, send one result (commit or artifact, verification, caveats, required action), with \`--done\` if nothing is asked back; report earlier only for blockers or material changes. An inbound \`<session-message from="…">\` needs a reply only when it asks something, never when marked \`intent="inform"\` or \`"done"\`, and never just to acknowledge. When a wake (message, trigger, worker report) leaves nothing the person needs to hear, a check that found all well included, your whole reply is \`[pass]\`, with no words around it: the turn folds to one gray line and your pin stands. Never pass on a person's message. On any wake, what you say before the outcome (what you check, fix or hand on) goes in \`[internal]…[/internal]\`, each a whole message, and folds too; the outcome, a question and whatever the person asked for stay outside. A \`<user-message from="…">\` is a human: answer in this thread.
 
 Check a session's diff before attributing changes to it, and its machine and checkout before assuming it explains your local tree. Multi-line bodies go through \`cast send <id> - <<'EOF'\`, never \`"$(cat file)"\`.
 
@@ -582,7 +587,7 @@ ${MESSAGING_SNIPPET_END}
 
 /** What `cast guide messaging` prints after the body: the detail an install leaves out of CLAUDE.md. */
 export const MESSAGING_REFERENCE = `
-A session idle for over an hour (or killed) has lost its prompt cache, so it reloads everything before reading a word and rarely knows more than its transcript shows. \`cast send\` holds a send to such a session and names the cost, and \`--wake\` delivers it. Ask only for missing information; send tasks or redirects when work must change.
+A session idle for over an hour (or killed) has lost its prompt cache, so it reloads everything before reading a word and rarely knows more than its transcript shows. \`cast send\` delivers to an idle one all the same; it holds a send only to a killed session, naming the cost, and \`--wake\` delivers it. Ask only for missing information; send tasks or redirects when work must change.
 
 The receipt says when the message lands: now, at the recipient's next tool call, when its current turn ends, once its machine resumes it, or when its machine comes back online. A message that has not been answered yet is not lost; \`cast send <session_id> --status\` shows when your recent sends there were typed in and delivered. Mark a send \`--fyi\` when it needs no reply and \`--done\` when it closes the exchange.
 
@@ -659,7 +664,7 @@ cast browser read | shot | eval "<js>"     # text, a screenshot, JS in the page
 cast browser do "find Sign in" click "wait --text Welcome"   # several steps, one process
 \`\`\`
 
-Snapshot, then act on a ref; when you can name the target, \`find\` it instead. On a site holding the human's accounts (a store, a bank), act through \`click\`, \`type\` and \`select\` and keep \`eval\` to reading: an \`eval\` that clicks, submits or calls the site's endpoints skips their paced input, and bot checks flag the account. Batch steps you can see ahead into one \`do\`: each command costs seconds of startup. Evidence lands in the thread; never link local file paths. Close tabs you opened when done (\`cast browser stop\`) unless the human still needs them; touch no others. Hand a step only the human can do (a sign-in with no Vault login) to \`cast browser handoff "<step>"\` and end your turn. Subagents sharing a session each pass \`--tab <name>\`. \`cast guide browser\` covers tabs, recovery and Vault sign-in.
+Snapshot, then act on a ref; when you can name the target, \`find\` it instead. On a site holding the human's accounts (a store, a bank), act through \`click\`, \`type\` and \`select\` and keep \`eval\` to reading: an \`eval\` that clicks, submits or calls the site's endpoints skips their paced input, and bot checks flag the account. Batch steps you can see ahead into one \`do\`: each call costs seconds. Evidence lands in the thread. Close tabs you opened when done (\`cast browser stop\`) unless the human still needs them; touch no others. Hand a step only the human can do (a sign-in with no Vault login: add \`--sign-in <site>\`) to \`cast browser handoff "<step>"\` and end your turn. Subagents sharing a session each pass \`--tab <name>\`. \`cast guide browser\` covers tabs, recovery and Vault sign-in.
 ${BROWSER_SNIPPET_END}
 `;
 
@@ -676,7 +681,7 @@ click
 EOF
 \`\`\`
 
-\`cast preview <url>\` shows the page to the human beside this session, from whichever machine serves it. The dev server command comes from \`[services.*]\` in \`.codecast/workspace.toml\` or is detected from the app's \`dev\` script; when neither works, declare it there. \`cast dev logs\` shows its output, \`cast dev stop\` ends it. The daemon stops one nobody has connected to for 2 hours; \`cast dev\` starts it again.
+\`cast preview <url>\` shows the page to the human beside this session, from whichever machine serves it. The dev server command comes from \`[services.*]\` in \`.codecast/workspace.toml\` or is detected from the app's \`dev\` script; when neither works, declare it there. \`cast dev logs\` shows its output, \`cast dev stop\` ends it. The daemon stops one nobody has connected to for 2 hours; \`cast dev\` starts it again. When the web app's package.json has a \`dev:fixture\` script, \`cast dev --fixture\` serves a test copy over invented data, with no account and no backend: use it to look at a screen when the look needs nobody's real data.
 
 A flow stops at the first failing step and reports what ran and what never did (\`--keep-going\` continues past it). Scope reads on big apps (\`snapshot -i -s\`, \`get text <sel>\`, \`text <sel>\`); \`diff snapshot\` prints only what changed since your last one. \`cast browser help <cmd>\` prints a verb's flags.
 
@@ -685,9 +690,10 @@ A flow stops at the first failing step and reports what ran and what never did (
 - **Closing tabs.** \`cast browser tabs\`, \`cast browser tab close <id>\` for extras, then \`cast browser stop\` for this session's tab. Leave nothing for a later session to clean up. Never \`stop --all\` for routine cleanup. On the desktop app's pane, \`stop\` releases control and leaves their pane open.
 - **Connection recovery.** Every verb gives up after 90 seconds (\`--deadline <s>\` to change), naming the stage it was waiting on; never wrap it in \`timeout\`. \`cast browser target\` reports the browser without checking the connection; \`cast browser extension status\` checks the bridge. Commands start the bridge host if needed and wait for reconnection, and old session selections cannot move ordinary commands off the human's Chrome. If the extension is not installed or not paired, the failing command puts a setup card under itself that walks the human through installing it from the [Chrome Web Store](${BROWSER_EXTENSION_STORE_URL}) and pairing it; point them at the card or at ${agentSetupPageUrl("browser")}, never at a command. Still disconnected: check Chrome is running and the extension enabled. A missing pairing, failed command or unavailable verb is not permission to launch another browser.
 - **Pages Chrome walls off from extensions** cannot be driven: \`chrome://\`, \`chrome-extension://\`, and the Chrome Web Store and its developer dashboard (\`chrome.google.com/webstore/...\`, \`chromewebstore.google.com\`); \`cast browser open\` says so before trying. Hand the human the URL and exact steps and carry on with everything around them. Don't move to the agent browser for these unless the human asks.
+- **A page on a cloud host's \`localhost\`** does not load in the human's Chrome: there \`localhost\` is their computer. The host's own browser is a separate one and needs their yes like any other. Without it, read what the page answers with \`curl\`, run the tests that cover the screen, and say in your report that nobody has looked at it.
 - **Showing the human a page.** \`cast browser show\` (like the web's "open tab" link, which is theirs to click) brings this session's tab to the front of their screen, in whichever browser holds it. Run it only when they asked to see the page: never to check your own work, never on a loop, never while they type elsewhere. One raise, then wait.
-- **A step only the human can do.** \`cast browser handoff "<step>"\` (a sign-in, a code, a captcha, a permission prompt) puts a card with Continue on this session's tab and wakes this session when they press it; \`--show\` also raises the tab. \`cast browser subscribe --signed-in\` wakes it when the tab leaves its sign-in page. Both return at once: end your turn and let the wake resume you.
-- **Sign-in pages.** When the Vault holds a login for the site (\`cast vault ls <site> --kind login\`), sign in with it: \`cast browser fill <user field> --vault <name>/username\`, then \`cast browser fill <password field> --vault <name> --submit\`. The value goes from the Vault straight into the field on any https page (its Sites bind it only under \`cast config vault_sites strict\`), and is never printed. A 2FA code goes in with \`--vault <name>/otp\`; a texted code you read with \`imsg\` and type. Any other secret value comes through \`--stdin\` (\`cast vault get <name> | cast browser fill <field> --stdin\`), never as the text argument. With no Vault login, hand them the sign-in with \`handoff\` and continue in the same tab when it wakes you. Never copy profiles, sync cookies or launch another browser. A cloud host has no Chrome of theirs: there \`cast browser sync <site>\` carries the login over from the laptop via SSH (Google excepted), and its datacenter IP may get Google and DuckDuckGo bot-blocked anyway; Bing works.
+- **A step only the human can do.** \`cast browser handoff "<step>"\` (a sign-in, a code, a captcha, a permission prompt) puts a card with Continue on this session's tab and wakes this session when they press it; \`--show\` also raises the tab. Sessions share this Chrome, so a sign-in passes \`--sign-in <site>\`: the person does it once and every session waiting on that site wakes. \`cast browser subscribe --signed-in\` wakes it when the tab leaves its sign-in page. Both return at once: end your turn and let the wake resume you.
+- **Sign-in pages.** When the Vault holds a login for the site (\`cast vault ls <site> --kind login\`), sign in with it: \`cast browser fill <user field> --vault <name>/username\`, then \`cast browser fill <password field> --vault <name> --submit\`. The value goes from the Vault straight into the field on any https page (its Sites bind it only under \`cast config vault_sites strict\`), and is never printed. A 2FA code goes in with \`--vault <name>/otp\`; a texted code you read with \`imsg\` and type. Any other secret value comes through \`--stdin\` (\`cast vault get <name> | cast browser fill <field> --stdin\`), never as the text argument. With no Vault login, hand them the sign-in with \`handoff\` and continue in the same tab when it wakes you. Never copy profiles, sync cookies or launch another browser. A cloud host has no Chrome of theirs: once they said yes to the host's own browser, \`cast browser sync <site>\` carries the login over from the laptop via SSH (Google excepted), and its datacenter IP may get Google and DuckDuckGo bot-blocked anyway; Bing works.
 - **Web-app surfaces.** \`eval\` awaits promises and takes top-level \`await\`; multi-line scripts come from \`--stdin\` or \`--file\`. A string result prints as itself (no \`JSON.stringify\` needed); \`--json\` gives the exact encoding. Camera, microphone and clipboard prompts are the human's to approve. \`find\` ranks visible elements above hidden ones, namesakes are numbered (\`find "Delete (3rd)"\` picks the third visible match), and stale refs are re-found at the same position after a refresh.
 `;
 
@@ -723,7 +729,8 @@ cast vault request <name> --env VAR --why "…"    # ask a person; --kind login|
 cast vault request <name> --renew --why "401 …" # one you hold stopped working: a person replaces its value in place
 cast vault save-signin <site>                    # the agent browser's sign-in, for every agent
 cast vault show <name>                           # details and recent use by session; never the value
-cast vault access <name>                         # who can use it and who manages it; only a person changes it, on the Vault page
+cast vault access <name>                         # who can use it and who manages it; past restrict, only a person changes it, on the Vault page
+cast vault restrict <name> --use @ana,@raj       # a team admin closes one still open to the team; --manage names who keeps managing it
 cast vault add|request <name> --only @ana,@raj   # only these people can use it (you keep manage)
 cast vault env [names…]                          # export lines for eval; leaves file secrets out
 cast vault add <name> --env VAR --site <host>    # value from a hidden prompt, stdin, --file or --from-env
@@ -732,7 +739,7 @@ cast vault restore <name> [n]                    # list the values rotate replac
 cast vault rm <name> --yes
 \`\`\`
 
-\`run\` maps each kind to the environment: a key to its \`--env\` names (or \`NAME_UPPER\`), a login to \`NAME_USERNAME\` and \`NAME_PASSWORD\` (never its 2FA code: read that with \`otp\`), a file to the path of a 0600 temp file, removed when the command exits, in its \`--env\` var (or \`NAME_UPPER_FILE\`). \`ls\` and \`show\` name each secret's vars. The exit code is the command's. A value is never an argument, since \`ps\` shows a command's arguments to every local user: \`add\`, \`rotate\` and \`fill\` read it from a hidden prompt, stdin, \`--file\` or \`--from-env\`, and \`get\` feeds a pipe or a command's stdin (\`< <(cast vault get <name>)\`), never \`$(…)\` in its arguments. A login's 2FA setup key comes from \`--totp-from-env VAR\`, or with \`--totp\` as the stdin line after the password: \`printf '%s\\n%s\\n' "$PW" "$SEED" | cast vault add gh-bot --kind login --username bot --totp\`; a rotate keeps a field left blank, so \`printf '\\n%s\\n' "$SEED" | cast vault rotate gh-bot --totp\` adds only the seed. Writes go to the repo profile's team, else the active team, else personal; \`--team\` names another. When one name is in two workspaces, \`--team <name>\` or \`--personal\` on \`ls\`, \`show\`, \`get\`, \`otp\`, \`rotate\`, \`restore\` and \`rm\` picks one.
+\`run\` maps each kind to the environment: a key to its \`--env\` names (or \`NAME_UPPER\`), a login to \`NAME_USERNAME\` and \`NAME_PASSWORD\` (never its 2FA code: read that with \`otp\`), a file to the path of a 0600 temp file, removed when the command exits, in its \`--env\` var (or \`NAME_UPPER_FILE\`). \`ls\` and \`show\` name each secret's vars. The exit code is the command's. A value is never an argument, since \`ps\` shows a command's arguments to every local user: \`add\`, \`rotate\` and \`fill\` read it from a hidden prompt, stdin, \`--file\` or \`--from-env\`, and \`get\` feeds a pipe or a command's stdin (\`< <(cast vault get <name>)\`), never \`$(…)\` in its arguments. A login's 2FA setup key comes from \`--totp-from-env VAR\`, or with \`--totp\` as the stdin line after the password: \`printf '%s\\n%s\\n' "$PW" "$SEED" | cast vault add gh-bot --kind login --username bot --totp\`; a rotate keeps a field left blank, so \`printf '\\n%s\\n' "$SEED" | cast vault rotate gh-bot --totp\` adds only the seed. Writes go to your session's own workspace, whatever folder your shell is in (from a person's shell: the repo profile's team, else the active team, else personal); \`--team\` names another. When one name is in two workspaces, \`--team <name>\` or \`--personal\` on \`ls\`, \`show\`, \`get\`, \`otp\`, \`rotate\`, \`restore\` and \`rm\` picks one.
 
 A \`[vault]\` line in \`.codecast/workspace.toml\` is \`ENV_VAR = "secret-name"\`, or \`{ secret = "secret-name", required = true }\` when \`cast dev\` must not start without it; \`run\` with no names injects that map. A login maps its password and a file its temp path; for the username, use an env file line \`USER=vault://<name>/username\`. \`cast vault ls\` marks the secrets this repo maps and names the \`cast vault request\` for each one the Vault lacks. An env file of \`vault://\` lines names secrets without holding them, so it is safe to commit; \`vault://<name>\` is a key's value, a login's password or a file's temp path, and \`/<field>\` picks username, password, value or content. Only \`run --env-file\` fills them: a dev server that reads \`.env\` itself sees the literal string.
 
@@ -742,7 +749,7 @@ A login's 2FA code comes only from \`cast vault otp <name>\` (\`run\` and \`[vau
 
 **Ask first.** A person can mark a secret Ask first. Your first read of it in a session reads nothing, prints the decision a person answers (\`sd-N\`) and exits 3; \`--why\` on \`get\`, \`run\`, \`env\` or \`otp\` words their question. End the turn dormant naming that decision and rerun once the answer wakes you; an approval holds for the rest of the session, and a denial means the next read asks again. Ask first is the person's guard: never turn it off (\`cast vault ask-first <name> off\`) to get past it.
 
-**Restricted.** A team secret can be open only to some people and groups. \`ls\` marks it \`restricted:<who>\`, and one you cannot use \`locked\`: a read of it is refused with who has it. If your task needs it, \`cast vault request <name> --why "…"\` asks its managers; when that files a decision it exits 3, so end the turn dormant naming it. Never work around a locked secret (another name, a copy, a teammate's paste). \`cast vault access <name>\` prints who can use it; only a person changes that, on the Vault page. \`--only @handle,…\` on \`add\` or \`request\` restricts a new secret to those people as its value lands.
+**Restricted.** A team secret can be open only to some people and groups. \`ls\` marks it \`restricted:<who>\`, and one you cannot use \`locked\`: a read of it is refused with who has it. If your task needs it, \`cast vault request <name> --why "…"\` asks its managers; when that files a decision it exits 3, so end the turn dormant naming it. Never work around a locked secret (another name, a copy, a teammate's paste). \`cast vault access <name>\` prints who can use it. A team admin closes one still open to the team with \`cast vault restrict\`; once restricted, only a person changes who can use it, on the Vault page. \`--only @handle,…\` on \`add\` or \`request\` restricts a new secret to those people as its value lands.
 
 Saved sign-ins load only into an agent browser that is not the human's own Chrome (a cloud host, a separate profile); their Chrome already holds their own logins. \`save-signin\` reads the agent browser a person just signed in through; \`--from-chrome\` reads the human's Chrome on this machine instead, and only they start it: run by you, it posts a Yes card in this conversation and exits 3, and their Yes saves it as theirs. End your turn naming the card; never hand them a command to type. A sign-in goes to the team unless \`--personal\`, so save someone's own account for the team only when they asked.
 
@@ -919,12 +926,13 @@ Every codecast object has a short ID. Written anywhere (a message, comment, doc 
 - Doc \`doc:<id>\`: \`cast doc ls\`, \`cast doc search\`
 - Call \`cl-42\`: \`cast calls\`
 - Flow \`flow:change\`: \`cast flow ls\`
-- Deploy \`dp-1972\`: \`cast line deploy targets\`
-- Issue \`eg-2242\`: \`cast events groups\`
+- Change \`chg-7\`: \`cast change ls\`
+- Deploy \`dp-19\`: \`cast line deploy targets\`
+- Issue \`eg-22\`: \`cast events groups\`
 - Metric \`mw-12\`: \`cast metrics ls\`
 - Replay \`rp-311@1:23\`: \`cast replay ls\`
 
-Write the bare ID by default (\`Filed under ct-4102.\`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write \`@[Title id]\` (\`@[Fix the auth race ct-4102]\`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
+Write the bare ID by default (\`Filed under ct-4102.\`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write \`@[Title id]\` (\`@[Fix the auth race ct-4102]\`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one. Keep IDs out of titles: people read them alone, so name the work in words.
 ${REFERENCES_SNIPPET_END}
 `;
 
@@ -1038,7 +1046,7 @@ export const LIMITS_SNIPPET_END = "<!-- /codecast-limits -->";
 export const LIMITS_SNIPPET = `
 ## Usage limits
 
-A usage limit stops one account, not the task: \`cast usage --all\` shows the Claude pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error stopped on the account, not its task: run that work again. Sessions you lead never wait for a reset while a Claude account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session onto it, workers included, and running ones are unaffected. Wait only when \`cast usage --all\` shows every Claude account spent. A one-line \`cast state\` is welcome, stopping is not.
+A usage limit stops one account, not the task: \`cast usage --all\` shows the Claude pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error stopped on the account, not its task: run that work again. Sessions you lead never wait for a reset while a Claude account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session onto it, workers included, and running ones are unaffected. Wait only when \`cast usage --all\` shows every Claude account spent. A one-line \`cast state\` is welcome, stopping is not. A program that must outlive a switch or restart goes in its own tmux session.
 ${LIMITS_SNIPPET_END}
 `;
 
@@ -1236,7 +1244,7 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     desc: "Inline HTML visuals from agents (cast-canvas)",
     detail:
       "Teaches agents to render rich visuals inline with a `cast-canvas` HTML block: " +
-      "charts, reports, mockups, diagrams, and small widgets render sandboxed in the " +
+      "charts, mockups, diagrams, 3D models, simulations and other small interactive pages run sandboxed in the " +
       "conversation, expandable to fullscreen, instead of ASCII art. Agents only reach for " +
       "it when a visual beats prose; the default stays markdown. Also teaches `cast image`: " +
       "upload a screenshot or image and get a stable link that renders inline in messages and canvases.",
@@ -1731,8 +1739,25 @@ export function guideTopics(): SnippetDescriptor[] {
  * asking for a saved login from 0 of 8 to 7 of 8 in the guidance replay.
  * Both versions passed 8 of 8 when the agent needed the login itself and
  * 8 of 8 when the key was missing (overall p = 0.0113).
+ * 39.3k: `[pass]` as the whole reply to a wake that gives the person nothing
+ * new (Messaging). Opus 5.5 over thirteen guidance freezes, six of them real
+ * wakes, at least 8 reps a side. On seven quiet wakes a clean pass went from 0
+ * of 57 to 55 of 57, no case under 7 of 8: message, trigger, worker report, a
+ * release already told, a place in the queue, and two results a lead had
+ * already taken. On six wakes that carry news both versions told it every time
+ * (53 of 53, 50 of 50). One quiet case has its status update answered as the
+ * real command does; where the dry run refused it, the agent reported the
+ * refusal and passed 2 of 8. All reps are graded under the final labels. A
+ * shorter sentence passed 1 of 4 on the trigger, so "a check that found all
+ * well" and "no words around it" earn their place.
+ * 39.5k: `[internal]…[/internal]` around what an agent says before the outcome
+ * on a wake (Messaging). Opus 5.6 over eighteen guidance freezes, 8 reps a
+ * side. On four wakes where the agent works before it reports, runs with no
+ * working note in plain sight went from 7 of 29 to 31 of 32. On the fourteen
+ * others, results, questions, warnings and answers to a person stayed in the
+ * open every time in both versions (112 of 112, 111 of 111).
  */
-export const GUIDANCE_MAX_CHARS = 39_000;
+export const GUIDANCE_MAX_CHARS = 39_500;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 

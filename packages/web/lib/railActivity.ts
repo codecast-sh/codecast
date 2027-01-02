@@ -9,13 +9,13 @@
 // to live (lib/ship/sessionShip through sessionShipMap), and the workers it
 // spawned (their own rows, childrenRunningOf).
 import {
-  childrenRunningOf,
+  childRunningAt,
   sessionActivity,
   type PrRef,
   type SessionActivity,
   type ShipInput,
 } from "@codecast/shared/contracts/sessionActivity";
-import { canAnswer, runShipsChange, selectSessionRun, shipOfLiveRun, type RunViewerFacts, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
+import { canAnswer, runShipsChange, selectSessionRun, shipOfLiveRun, shipOfStoppedRun, stoppedShipRun, type RunViewerFacts, type ShipRunFacts } from "@codecast/shared/contracts/shipRun";
 import { deviceDisplayName, type DeviceNameSource } from "@codecast/shared/contracts";
 import type { DormantTriggerRow } from "@codecast/shared/contracts/dormantWake";
 import type { InboxSession } from "../store/inboxStore";
@@ -39,6 +39,7 @@ export type RailActivityState = ShipState & {
 type Run = ShipRunFacts & {
   _id: string;
   spawner_conversation_id?: string | null;
+  subject_conversation_id?: string | null;
   workflow_label?: string | null;
   workspace?: string | null;
 };
@@ -112,8 +113,10 @@ export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(sta
   // The run that speaks for the row (shared selectSessionRun): its live ship
   // run first, never an ended one. Where it stands is the shared rule the
   // server's `cast sessions` reads too (shipOfLiveRun); with none in flight, a
-  // landed change going out still reads off the ship map's deploy reach.
+  // landed change going out still reads off the ship map's deploy reach, and a
+  // change whose run stopped says where, so it never passes for a sleeping row.
   const live = liveRunOf(state, row._id);
+  const stopped = live ? null : stoppedShipRun(sessionRuns(state).bySession.get(row._id) ?? [], now);
   const liveShips = !!live && runShipsChange(live);
   const ownStatus = row.pr_status && row.pr_status.state !== "merged" && row.pr_status.state !== "closed" ? row.pr_status : null;
   const runPr = liveShips && live!.pr ? live!.pr : null;
@@ -121,10 +124,10 @@ export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(sta
   const pr = ownPr ? `#${ownPr.number}` : null;
   const ship = live
     ? (liveShips ? { ...shipOfLiveRun(live, viewerFactsOf(state, live)), ...(pr ? { pr } : {}) } : null)
-    : reachShipOf(sessionShipMap(state).get(row._id), pr);
+    : reachShipOf(sessionShipMap(state).get(row._id), pr) ?? (stopped ? shipOfStoppedRun(stopped) : null);
   const workers = workersBySpawner(state.sessions).get(row._id) ?? [];
-  // childrenRunningOf is the one judge of a running child (alive, not closed).
-  const running = workers.filter((w) => childrenRunningOf([w], now) > 0);
+  // The shared predicate judges whether a child is alive and still running.
+  const running = workers.filter((w) => childRunningAt(w, now));
   const ownRun = row.workflow_run_id ? (state.workflowRuns?.[row.workflow_run_id] as Run | undefined) : undefined;
   return sessionActivity<T>({
     row,
@@ -143,25 +146,27 @@ export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(sta
   });
 }
 
-let runsMemo: { runs: unknown; bySpawner: Map<string, Run[]> } | null = null;
-/** The runs each session started, by spawner. */
-function runsBySpawner(state: RailActivityState): Map<string, Run[]> {
-  if (runsMemo && runsMemo.runs === state.workflowRuns) return runsMemo.bySpawner;
-  const bySpawner = new Map<string, Run[]>();
+let runsMemo: { runs: unknown; bySession: Map<string, Run[]>; live: Map<string, Run | null> } | null = null;
+/** The runs behind each session (the ones it started, and the ones that carry its change whoever started them) and the
+ *  live one that speaks for it, rebuilt only when run facts change. */
+function sessionRuns(state: RailActivityState): { bySession: Map<string, Run[]>; live: Map<string, Run | null> } {
+  if (runsMemo && runsMemo.runs === state.workflowRuns) return runsMemo;
+  const bySession = new Map<string, Run[]>();
   for (const id in state.workflowRuns ?? {}) {
     const r = state.workflowRuns![id] as Run;
-    const by = r.spawner_conversation_id ? String(r.spawner_conversation_id) : null;
-    if (!by) continue;
-    const list = bySpawner.get(by);
-    if (list) list.push(r); else bySpawner.set(by, [r]);
+    for (const by of new Set([r.spawner_conversation_id, r.subject_conversation_id].filter(Boolean).map(String))) {
+      const list = bySession.get(by);
+      if (list) list.push(r); else bySession.set(by, [r]);
+    }
   }
-  runsMemo = { runs: state.workflowRuns, bySpawner };
-  return bySpawner;
+  const live = new Map([...bySession].map(([id, runs]) => [id, selectSessionRun(runs)] as const));
+  runsMemo = { runs: state.workflowRuns, bySession, live };
+  return runsMemo;
 }
 
 /** The session's newest live run (pending, running or paused), if the store holds one. */
 export function liveRunOf(state: RailActivityState, rowId: string): Run | null {
-  return selectSessionRun(runsBySpawner(state).get(rowId) ?? []);
+  return sessionRuns(state).live.get(rowId) ?? null;
 }
 
 /** Who a held run waits on, as the viewer's store knows it: their open approval card, the card its session asks with. */
@@ -230,6 +235,7 @@ export const RUN_FEED_CAP = 12;
 export function activitySig(a: SessionActivity): string {
   if (a.state === "working") return `w|${a.words}`;
   if (a.state === "shipping") return `s|${a.stage}|${a.failed ? 1 : 0}|${a.holder ?? ""}|${a.words}`;
+  if (a.flavor === "asking") return `z|asking|${a.hibernated ? 1 : 0}|${a.by ?? ""}`;
   const wake = a.wake;
   const wakeKey = !wake ? ""
     : wake.kind === "trigger" ? `trigger:${wake.row.task.run_at ?? ""}:${wake.row.task.status}:${wake.others}`

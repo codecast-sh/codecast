@@ -7,10 +7,11 @@ import * as linearApi from "../linearApi";
 import { repositoryOwner } from "./gitRefs";
 import { installationCoversRepo, installationForRepo, installationOwner, installationRoutingRepoTo, routingTeamForInstallation } from "../githubApp";
 import { connectionForWork } from "../oauthConnectors";
-import { connectionSecretsKey, decryptConnectionSecret } from "../tokenConnectors";
+import { decryptConnectionSecret } from "../tokenConnectors";
+import { connectionPlace } from "./sealedPlaces";
 import { siteKey, siteOfId } from "./issueProviders/jiraMapping";
 import { parseStoredEndpoint } from "./issueEndpoint";
-import { parseWorkspaceKey, workspaceKey } from "./accessKeys";
+import { parseWorkspaceKey, workspaceGrantsAccess, workspaceKey } from "./accessKeys";
 
 /** The fields of a source row these checks read. */
 type SourceKeys = { user_id: Id<"users">; team_id?: Id<"teams">; workspace: string };
@@ -21,7 +22,8 @@ type SourceKeys = { user_id: Id<"users">; team_id?: Id<"teams">; workspace: stri
  * that registered the name would receive the repository's issues. The
  * delivery must come from an installation whose team is the source's
  * workspace, or from the personal installation of the person who added the
- * source (their grant follows them into every workspace they work in).
+ * source (their grant follows them into every workspace they work in, and out
+ * of one they leave).
  */
 export async function githubDeliveryServesSource(ctx: any, source: SourceKeys, payload: any, repo: string): Promise<boolean> {
   const installationId = payload?.installation?.id;
@@ -32,7 +34,7 @@ export async function githubDeliveryServesSource(ctx: any, source: SourceKeys, p
     .first();
   if (!installation) return false;
   const owner = installationOwner(installation);
-  if (owner && String(owner) === String(source.user_id)) return true;
+  if (owner && String(owner) === String(source.user_id)) return await workspaceGrantsAccess(ctx, source.user_id, source.workspace);
   let team: Id<"teams"> | undefined;
   try {
     team = await routingTeamForInstallation(ctx, installation, repo);
@@ -71,8 +73,7 @@ export async function delegatedToSourceApp(ctx: any, source: SourceKeys, delegat
 async function jiraConnectionReaches(ctx: any, teamId: Id<"teams"> | undefined, userId: Id<"users">, externalId: string): Promise<boolean> {
   const row = await connectionForWork(ctx, "jira", { team_id: teamId, user_id: userId });
   if (!row?.endpoint_enc) return false;
-  const key = connectionSecretsKey();
-  const plain = key ? await decryptConnectionSecret(row.endpoint_enc, key) : null;
+  const plain = await decryptConnectionSecret(row.endpoint_enc, connectionPlace("jira", row, "endpoint_enc"));
   const base = plain ? parseStoredEndpoint(plain)?.base_url : undefined;
   const site = siteKey(base);
   return !!site && siteOfId(externalId) === site;

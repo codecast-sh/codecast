@@ -21,10 +21,12 @@ import { formatShortDate } from "./utils";
 import { featurePageRedirect } from "./teamFeatures";
 import { isConvexId } from "./entityLinks";
 import { teamMembersOf } from "./activeTeam";
+import { changeRefOf } from "@codecast/shared/contracts/codeChange";
+import { codeChangeInStore } from "./changes/inStore";
 
 // What a visit points at, resolved live so a row can show the object's own
 // detail (a task's status, a plan's progress, a label's session count).
-export type VisitObjectType = "session" | "task" | "plan" | "doc" | "channel" | "label" | "project" | "page";
+export type VisitObjectType = "session" | "task" | "plan" | "doc" | "channel" | "label" | "project" | "change" | "page";
 
 export type ResolvedVisit = {
   key: string;
@@ -47,6 +49,11 @@ export type ResolvedVisit = {
 };
 
 function resolvePageObject(state: any, path: string): { objectType: VisitObjectType; entity?: any; title?: string } {
+  const change = changeRefOf(path.match(/^\/changes\/([^/?#]+)/)?.[1]);
+  if (change) {
+    const row = codeChangeInStore(state, change);
+    return { objectType: "change", entity: row, title: row?.title };
+  }
   const m = path.match(/^\/(tasks|docs|plans|chat)\/([^/?#]+)/);
   if (!m) return { objectType: "page" };
   const [, kind, id] = m;
@@ -207,6 +214,7 @@ export const VISIT_OBJECT_LABEL: Record<VisitObjectType, string> = {
   channel: "Channel",
   label: "Label",
   project: "Project",
+  change: "Change",
   page: "Page",
 };
 

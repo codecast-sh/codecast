@@ -31,10 +31,10 @@ const api = _api as any;
 export { APP_LOOK } from "./appLook";
 export { ISSUE_PROVIDER_NAME, ISSUE_SYNC_APPS } from "./issueProviders";
 
-/** The line a restricted Jira task shows beside its title (S14). */
+/** The line a restricted Jira task shows beside its title (S15). */
 export const RESTRICTED_LINE = "Edits stay in Codecast";
 
-/** The mark on a comment that was written where it could not go (S14). */
+/** The mark on a comment that was written where it could not go (S15). */
 export function commentNotSentLine(provider: keyof typeof ISSUE_PROVIDER_NAME): string {
   return `Not sent to ${ISSUE_PROVIDER_NAME[provider]}`;
 }

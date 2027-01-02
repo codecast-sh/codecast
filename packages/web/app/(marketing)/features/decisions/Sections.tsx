@@ -415,7 +415,6 @@ const REF: [string, string][] = [
   ['cast stack create "<title>" [--policy auto-default:24h]', "Start a stack"],
   ["cast stack add | remove | reorder | show | ls", "Shape and read stacks"],
   ["cast stack policy ds-N --due <when> | --auto-default <dur>", "When you mean to clear it; when advisory members default"],
-  ["cast stack delegate ds-N @handle", "A role answers every open category for the stack's members"],
 ];
 
 /** Words that wrap only at spaces, so a flag never splits at its own hyphen. */

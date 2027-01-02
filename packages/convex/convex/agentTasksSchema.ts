@@ -47,6 +47,15 @@ export const agentTaskTables = {
     // `cast trigger add --as <name>`: the agent definition a SPAWNED run
     // launches as (resolved by the scheduler at run time).
     agent_definition: v.optional(v.string()),
+    // `cast trigger add --account <name>`: the saved Claude account a SPAWNED run launches on. A pin the machine no
+    // longer has fails the run; it never falls back to the fleet account or the active login. Absent = the fleet's.
+    cc_account: v.optional(v.string()),
+    // `cast trigger add --profile <id>`: the profile a SPAWNED run launches under (same rule). Which field holds it follows
+    // the agent the trigger runs: a Claude provider profile, or an OpenCode profile. A Codex profile cannot carry a run yet
+    // (a trigger's run is a pane, a Codex profile lives in its app-server): codex_profile is the field, and always refused.
+    claude_profile: v.optional(v.string()),
+    codex_profile: v.optional(v.string()),
+    opencode_profile: v.optional(v.string()),
     // Device that created the task (CLI `cast trigger add`). When set, only
     // that device's scheduler may claim it. Absent on web-created/legacy tasks,
     // which fall back to checkout-existence eligibility.
@@ -60,7 +69,7 @@ export const agentTaskTables = {
     run_at: v.optional(v.number()),
     interval_ms: v.optional(v.number()),
     // A recurring trigger's cadence slot, held only while run_at is off the
-    // cadence (a manual run, a retry, a limit park: agentTasks.offCadence), so
+    // cadence (a manual run, a retry, a limit park: agentTaskRows.offCadence), so
     // the arming after the run returns to the cadence. Absent otherwise:
     // run_at is then the slot.
     cadence_slot_at: v.optional(v.number()),
@@ -97,8 +106,10 @@ export const agentTaskTables = {
     // itself changes.
     precheck_state: v.optional(v.string()),
     // What the precheck reported when it woke the current run, for the run's
-    // frame. Set by passTaskPrecheck, cleared at every claim.
+    // frame. Kept across retries, cleared for a fresh firing.
     precheck_message: v.optional(v.string()),
+    // A passed inject gate still owes delivery even if its send never arrived.
+    precheck_delivery_pending: v.optional(v.boolean()),
     requested_run_source: v.optional(v.literal("manual")),
     // A focus a person gave the next run (org-staffing.md S24: "Plan the
     // goal tree" from the Head of People's thread): a key of
@@ -150,6 +161,8 @@ export const agentTaskTables = {
     max_retries: v.optional(v.number()),
 
     last_run_at: v.optional(v.number()),
+    // Exact refusal prefix added by the server, so real summary prose is never stripped.
+    records_refusal_line: v.optional(v.string()),
     last_run_summary: v.optional(v.string()),
     // True when the last run ended in failTaskRun. Drives the panel's outcome
     // color and gates run auto-fold: a failed previous run must stay visible in
@@ -176,16 +189,41 @@ export const agentTaskTables = {
     // firing stays one conversation and the agent continues where it stopped.
     // Set by agentTasks.parkRunAtLimit, consumed by the claim.
     parked_run_session_uuid: v.optional(v.string()),
+    // When the block that parked the run stood (blockedAt of its conversation: the machine's clock), kept beside the session id
+    // for the whole park and moved by nothing. The trigger stands aside for a run only on a user message in that conversation
+    // newer than this that is neither a tool result nor the trigger's own frame (parkedRunLook, continuedByOther), Run now drops
+    // the park on the same evidence, and recovery leaves a resumed run to its trigger while this is set (heldByTrigger,
+    // triggerOwnsRun). A claim that starts the run anew drops only the id, so this still names the run the firing resumed or replaced until
+    // that firing ends: a lost lease or a failed launch leaves it for the retry, which replaces the same run. Each end of a firing clears
+    // it (a completion, retries spent, a lease that lapsed with none left, a skipped precheck, an edit that drops the park) and a new
+    // park overwrites it. A row parked before this field has none, and its trigger takes the run as it always did.
+    parked_run_at: v.optional(v.number()),
+    // The runs this trigger let go, newest last (letGoRun): one that went on without it, or one it replaced (`replaced`: an edit
+    // or a claim that starts anew). Their late report never ends a newer firing (olderRunReport), and a switch made before `at`
+    // does not continue a replaced one (refusesTakenSwitchContinue).
+    let_go_runs: v.optional(v.array(v.object({ uuid: v.string(), at: v.number(), replaced: v.optional(v.boolean()) }))),
+    // When the first look in a row found a message on its way into the parked run (parkedRunLook): it bounds that wait.
+    parked_message_wait_at: v.optional(v.number()),
     // Denormalized newest precheck skip, same role as last_run_* above: the
     // trigger rows and `cast trigger log` read one row, not the skip history.
     last_precheck_skip_at: v.optional(v.number()),
     /** When the firing now holding the lease was claimed: a lapsed lease is judged only by a run started after it. */
     firing_claimed_at: v.optional(v.number()),
+    // Monotone across stops and retries, including claims in the same millisecond.
+    firing_generation: v.optional(v.number()),
+    // Absent on claims made by clients predating structured delivery identity.
+    firing_protocol: v.optional(v.literal("claim-v1")),
+    // The accepted inject send for this generation; also its retry receipt.
+    firing_message_id: v.optional(v.id("pending_messages")),
     last_precheck_skip_reason: v.optional(v.string()),
     /** That skip's gate never answered (triggerPrecheckErrored): a broken gate, not a "no". */
     last_precheck_skip_errored: v.optional(v.boolean()),
     run_count: v.number(),
     created_at: v.number(),
+    // When anything a trigger surface shows last changed, on the server's clock:
+    // the web feed watches the rows past a cursor (triggerFeed.webListChanged).
+    // Absent on a row nothing has written since the field came in.
+    touched_at: v.optional(v.number()),
     // Haiku-generated presentation fields (agentTasks.generateDisplaySummary).
     // Most titles are just prompt.slice(0, 60) — unreadable in rows — so the
     // model distills a short name and a one-sentence gist of what each run
@@ -203,12 +241,21 @@ export const agentTaskTables = {
     // that from a natural completion, so restoring the session can re-arm
     // exactly the schedules its kill took down. Cleared on reactivation.
     canceled_on_kill_at: v.optional(v.number()),
+    // What it was when that stop came: one that was paused returns paused.
+    // Missing means the row is from before this field: its earlier state is
+    // unknown, so it is armed like any other and never taken for paused.
+    canceled_on_kill_from: v.optional(v.union(v.literal("scheduled"), v.literal("running"), v.literal("paused"))),
     // Public sharing: "anyone with the link" (publicShare.ts).
     share_token: v.optional(v.string()),
   })
     .index("by_share_token", ["share_token"])
     .index("by_user_status", ["user_id", "status"])
+    .index("by_user_touched", ["user_id", "touched_at"])
+    // `cast trigger ls --stopped`: what closes stopped, by when.
+    .index("by_user_canceled_on_kill", ["user_id", "canceled_on_kill_at"])
     .index("by_user_run_at", ["user_id", "run_at"])
+    // A daemon's poll reads only what is due (getDueTasks).
+    .index("by_user_status_run_at", ["user_id", "status", "run_at"])
     .index("by_watch_status_run_at", ["watch", "status", "run_at"])
     .index("by_status_run_at", ["status", "run_at"])
     // The hosted routines a deployment with no cloud wake host still fires.
@@ -224,8 +271,18 @@ export const agentTaskTables = {
     // a trigger armed from a session is findable from that session even when a
     // different account (a remote daemon's bot login) owns the trigger row.
     .index("by_created_by_conversation", ["created_by_conversation_id"])
+    .index("by_creator_status_origin", ["created_by_conversation_id", "status", "originating_conversation_id"])
     .index("by_originating_conversation", ["originating_conversation_id"])
+    .index("by_origin_status", ["originating_conversation_id", "status"])
+    .index("by_origin_role", ["originating_conversation_id", "role_id"])
     .index("by_project", ["project_id"]),
+
+  // Triggers deleted or handed to another account, so a window that watches only changes hears of them.
+  agent_task_departures: defineTable({
+    user_id: v.id("users"),
+    task_id: v.id("agent_tasks"),
+    departed_at: v.number(),
+  }).index("by_user_departed", ["user_id", "departed_at"]),
 
   // Version history + audit log for trigger edits. One row per edit — both
   // `cast trigger update` and the web edit dialog write through
@@ -255,6 +312,10 @@ export const agentTaskTables = {
       mode: v.union(v.literal("propose"), v.literal("apply")),
       agent_type: v.optional(v.string()),
       model: v.optional(v.string()),
+      cc_account: v.optional(v.string()),
+      claude_profile: v.optional(v.string()),
+      codex_profile: v.optional(v.string()),
+      opencode_profile: v.optional(v.string()),
       project_path: v.optional(v.string()),
       max_runtime_ms: v.optional(v.number()),
       watch: v.optional(v.boolean()),

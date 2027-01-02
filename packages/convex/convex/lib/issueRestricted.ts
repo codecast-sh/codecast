@@ -1,4 +1,4 @@
-// An issue under a Jira security level, or limited to project roles (issue-sync.md S14). It is visible to only some of the people
+// An issue under a Jira security level, or limited to project roles (issue-sync.md S15). It is visible to only some of the people
 // who can see the project, and the team is those people and more, so such an issue is not imported, and one already held stops
 // syncing and is taken out of every copy that holds what Jira said. Plain functions over `ctx.db`, no Convex function of their own.
 
@@ -143,7 +143,7 @@ function contentOf(task: Doc<"tasks">) {
 /**
  * The text of a field that a read of Jira is about to replace, as far as a person wrote it. A restriction takes out everything a read
  * wrote, the history rows of the read included, so the person's own text would go with the row that held it: this row is the one
- * that stays (docs S14). Nothing is written for a value that came from Jira, nor for the placeholder.
+ * that stays (docs S15). Nothing is written for a value that came from Jira, nor for the placeholder.
  */
 export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?: string; description?: string; labels?: string[]; status?: string; assignee?: string | null }, now: number): Promise<void> {
   const record = labelsOf(task.external);
@@ -211,7 +211,7 @@ export async function commentMayGo(ctx: any, task: Doc<"tasks">): Promise<boolea
 
 /** Send a comment to its issue, or mark it as one that stays here. Every comment written on a linked task goes through this. */
 export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">, marked = true) {
-  // A Jira comment is decided where it is written: under a level, or in a workspace that is not the issue's, it is never sent (issue-sync.md S14).
+  // A Jira comment is decided where it is written: under a level, or in a workspace that is not the issue's, it is never sent (issue-sync.md S15).
   if (!task?.external) return;
   // It stays here for good, and the comment says so on itself (a note Codecast writes for itself does not: a person did not write it).
   if (!(await commentMayGo(ctx, task))) return void (marked && task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true } })));
@@ -243,7 +243,7 @@ export const levelIsNews = (ext: any, at: number): boolean => at > (ext?.lifted_
 
 /** The titles a session is named after the task's: `spawnSessionForTask` cuts the title at this many characters. */
 const SESSION_TITLE_CHARS = 80;
-/** Rows one step of the cleaning reads, so that a task with a long history is cleaned in several short transactions (docs S14). */
+/** Rows one step of the cleaning reads, so that a task with a long history is cleaned in several short transactions (docs S15). */
 export const SWEEP_ROWS = 2000;
 /**
  * UTF-8 bytes of rows one step reads as well, counted as stored (a Japanese description is three bytes a character, a history row holds
@@ -369,7 +369,7 @@ export type Sweep = { stage: "comments" | "history" | "events" | "notifications"
 const STAGES: Sweep["stage"][] = ["comments", "history", "events", "notifications"];
 
 /**
- * One step of the cleaning of the copies a restricted task has (docs S14), reading at most `maxRows` (`SWEEP_ROWS`) rows, and the state to go on
+ * One step of the cleaning of the copies a restricted task has (docs S15), reading at most `maxRows` (`SWEEP_ROWS`) rows, and the state to go on
  * from, or null when it is done. Every action is safe to repeat. It does nothing for a task that is no longer restricted: a level
  * lifted meanwhile has had its comments and fields read in again, and those are not for this step to take out.
  */

@@ -12,6 +12,18 @@ export interface CiFailure {
   excerpt: string;
 }
 
+/** Opens the line that names test files which failed in a job and passed when it ran them once more (scripts/ci/tests-once-more.ts). */
+export const PASSED_AGAIN = "flaky, passed when run again: ";
+/** Opens the line that names tests which failed in a job and failed again when it ran their files once more: no flake,
+ *  so Land takes the red run as its answer (landingCi.ts). */
+export const FAILED_AGAIN = "failed again when run once more: ";
+/** What a job's log names on the lines `opening` opens, or null. */
+const namedOn = (log: string, opening: string): string | null => logLines(log).filter((l) => l.text.startsWith(opening)).map((l) => l.text.slice(opening.length).trim()).join("; ") || null;
+/** What was flaky in a job, by its log, or null. */
+export const flakyIn = (log: string): string | null => namedOn(log, PASSED_AGAIN);
+/** What a job's log says of its second runs, as the notes its verdict carries: each opens with PASSED_AGAIN or FAILED_AGAIN. */
+export const secondRunNotes = (log: string): string[] => [PASSED_AGAIN, FAILED_AGAIN].flatMap((o) => { const named = namedOn(log, o); return named ? [`${o}${named}`.slice(0, 300)] : []; });
+
 const EXCERPT_LINES = 40;
 const EXCERPT_CHARS = 4000;
 
@@ -85,12 +97,20 @@ function splitSteps(log: string): Step[] {
  * The failures in one step: bun test's `(fail)` lines with the expect output printed above each, tsc's
  * `file(line,col): error TSnnnn`, eslint's stylish `line:col error message rule` under its file. Bun's own
  * summary (`N fail`, `N error`) must be accounted for: an error between tests (a file that no longer loads)
- * or more failures than the log names adds a failure with no test. A step that names nothing is one failure
- * with the step's tail.
+ * or more failures than the log names adds a failure with no test. A test that failed and then passed in a
+ * later bun run of the step (a retry) is no failure. A file a runner lists as `FAIL <file>` with nothing printed
+ * under it is one with no test. A step that names nothing is one failure with the step's tail.
  */
 function scanStep(job: string, step: Step): NamedFailure[] {
   const named: NamedFailure[] = [];
   const seen = new Set<string>();
+  // The bun run being read, the run each test last failed in, and the failures named in this run.
+  let run = 0;
+  const failedIn = new Map<string, number>();
+  const inRun = new Set<string>();
+  // Each `FAIL <file>` with the lines after it.
+  const failFiles = new Map<string, string[]>();
+  let failTail: string[] | null = null;
   const add = (failure: CiFailure, id: string) => {
     if (seen.has(id)) return;
     seen.add(id);
@@ -119,20 +139,35 @@ function scanStep(job: string, step: Step): NamedFailure[] {
     if (count) { if (count[2] === "fail") fails += Number(count[1]); else errors += Number(count[1]); continue; }
     if (/^# Unhandled error/.test(text)) { unhandled = []; unhandledIn.push(group); }
     if (unhandled && unhandled.length < EXCERPT_LINES) unhandled.push(text);
+    if (/^bun test v\d/.test(text)) { run++; inRun.clear(); }
     // Bun ends each run by listing its failures again, outside any file's group: copies, not more failures.
     if (/^\s*\d+ tests? failed:\s*$/.test(text)) { summary = true; continue; }
     // A file's output opens with its `##[group]<file>:` (or a `FAIL <file>` line) and ends at `##[endgroup]`.
     const g = /^(?:##\[group\]|FAIL )(\S+\.(?:test|spec)\.[cm]?[jt]sx?):?\s*$/.exec(text);
-    if (g || text.startsWith("##[")) { group = g ? g[1]! : text.startsWith("##[endgroup]") ? null : group; block = []; summary = false; continue; }
+    if (g || text.startsWith("##[")) { group = g ? g[1]! : text.startsWith("##[endgroup]") ? null : group; block = []; summary = false; failTail = null; if (g && text.startsWith("FAIL ")) failFiles.set(g[1]!, (failTail = [text])); continue; }
+    // A line naming another test file (the runner's list of the rest) or the rule above the runner's summary ends what
+    // was printed for this one.
+    if (failTail && (/^─{10,}$/.test(text) || !(/\S+\.(?:test|spec)\.[cm]?[jt]sx?/.exec(text)?.[0] ?? group!).endsWith(group!))) failTail = null;
+    if (failTail && failTail.length < EXCERPT_LINES / 2) failTail.push(text);
     const fail = /^\(fail\) (.+?)(?: \[[\d.]+m?s\])?\s*$/.exec(text);
     if (fail && summary) continue;
     if (fail) {
       const f = bunFailure(job, fail[1]!, block, group);
       const id = `${group ?? f.file ?? ""}::${fail[1]}`;
-      if (!seen.has(id)) bunNamed++;
+      if (!inRun.has(id)) bunNamed++;
+      inRun.add(id);
+      failedIn.set(id, run);
       add(f, id);
       block = [];
       continue;
+    }
+    const pass = /^\(pass\) (.+?)(?: \[[\d.]+m?s\])?\s*$/.exec(text);
+    const passed = pass && group ? `${group}::${pass[1]}` : null;
+    // Only a later run's pass clears it: two tests of one file can share a name.
+    if (passed && seen.has(passed) && failedIn.get(passed)! < run) {
+      seen.delete(passed);
+      named.splice(named.findIndex((n) => n.id === passed), 1);
+      failFiles.delete(group!);
     }
     if (/^\((pass|skip|todo)\) /.test(text)) { block = []; continue; }
     block.push(text);
@@ -154,6 +189,10 @@ function scanStep(job: string, step: Step): NamedFailure[] {
   const between = errors > 0 && unhandledIn.length >= errors && new Set(unhandledIn).size === 1 ? unhandledIn[0] : null;
   const unnamed = (assertion: string | null, excerpt: string[], file: string | null = null) =>
     named.push({ failure: { job, test: null, assertion, file, line: null, excerpt: excerptOf([step.header, ...excerpt]) }, id: `step:${step.header}` });
+  for (const [file, tail] of failFiles) {
+    if (named.some((n) => n.failure.file === file || n.id.startsWith(`${file}::`)) || (errors > 0 && unhandledIn.includes(file))) continue;
+    named.push({ failure: { job, test: null, assertion: null, file, line: null, excerpt: excerptOf(tail) }, id: `${file}::` });
+  }
   if (errors > 0 || fails > bunNamed) {
     const what = [errors ? `${errors} error${errors === 1 ? "" : "s"} between tests` : "", fails > bunNamed ? `${fails - bunNamed} failure${fails - bunNamed === 1 ? "" : "s"} the log names no test for` : ""].filter(Boolean).join(" and ");
     unnamed(`bun reported ${what}`, unhandled ?? lines.slice(-60), fails > bunNamed ? null : between);

@@ -37,6 +37,7 @@ import { ConversationHeaderTitle } from "../../conversation/ConversationHeaderBa
 import { SeatLead } from "./SeatLead";
 import { RoleOffer } from "./RoleOffer";
 import { useDiffViewerStore } from "../../../store/diffViewerStore";
+import { useOverviewRailStore } from "../../../store/overviewRailStore";
 import { RoleFace } from "../RoleFace";
 import { RolePausedNote } from "../RolePausedNote";
 import { RoleFailoverLine } from "../RoleFailoverNote";
@@ -220,6 +221,15 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
     if (diffOpen && !diffWasOpen.current) setPanelOpen(false);
     diffWasOpen.current = diffOpen;
   }, [diffOpen]);
+  // Asking for the session overview puts the board away too, as it does the
+  // diff. Opening the board ends that ask, so the next press is a new one.
+  const overviewAsked = useOverviewRailStore((s) => !!standingId && s.peek === standingId);
+  const overviewWasAsked = useRef(overviewAsked);
+  useWatchEffect(() => {
+    if (overviewAsked && !overviewWasAsked.current) setPanelOpen(false);
+    overviewWasAsked.current = overviewAsked;
+  }, [overviewAsked]);
+  useWatchEffect(() => { if (panelOpen && overviewAsked) useOverviewRailStore.getState().setPeek(null); }, [panelOpen]);
   const { onSessionView, ...paneProps } = session ?? ({} as Partial<SeatSession>);
   const speaker = role ? role.name : anchor?.name ?? "the workspace agent";
   // The composer is Talk (F4.1): the host, the person the role reports to
@@ -385,7 +395,7 @@ export function ScopePageInner({ id, session, href }: { id: string; session?: Se
       <ConversationWithPanel open={panelOpen} layout={panelLayout} panel={panelNode} conversation={
         <div className="flex-1 min-w-0 min-h-0 flex flex-col" data-scope-conversation={standingId ?? "none"}>
           {paused && role && <RolePausedNote name={role.name} className={cn("mx-3 mt-2")} onResume={canEdit ? () => update({ status: "active" }) : undefined} />}
-          {role?.failover && <RoleFailoverLine role={role} failover={role.failover} viewerId={me?.user_id ?? meId} nameOf={(id) => tree?.people.find((p) => p.user_id === id)?.name || "a teammate"} className={cn("mx-3 mt-2")} {...(canEdit || role.failover.from.user_id === (me?.user_id ?? meId) ? { onMoveBack: () => store().moveOrgRoleBack(role._id), onKeep: () => store().keepOrgRoleHere(role._id) } : {})} />}
+          {role?.failover && <RoleFailoverLine role={role} failover={role.failover} viewerId={me?.user_id ?? meId} nameOf={(id) => tree?.people.find((p) => p.user_id === id)?.name || "a teammate"} className={cn("mx-3 mt-2")} {...(canEdit || role.failover.from.user_id === (me?.user_id ?? meId) ? { onMoveBack: () => store().moveOrgRoleBack(role._id), onKeep: () => store().keepOrgRoleHere(role._id) } : {})} {...(canEdit ? { onMoveNow: (deviceId: string) => store().moveOrgRoleNow(role._id, deviceId) } : {})} />}
           {standingId ? (
             <div className="flex-1 min-h-0">
               <InboxConversation

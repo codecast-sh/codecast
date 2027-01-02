@@ -7,6 +7,7 @@ import { verifyApiToken } from "./apiTokens";
 import { matchHandle } from "@codecast/shared/chat";
 import { decisionSuperseded, newLineMemo } from "./lib/superseded";
 import { userMayRead } from "./lib/decisionAccess";
+import { emailHidden, personNamer } from "./lib/personNaming";
 import { classifyStaleCards, isTypedWords, type CardFacts, type StaleCard } from "@codecast/shared/contracts/staleCards";
 
 type Ctx = { db: any };
@@ -25,9 +26,11 @@ async function personFor(ctx: Ctx, callerId: Id<"users">, ref: string | undefine
     }
   }
   const needle = ref.trim().replace(/^@/, "").toLowerCase();
-  const hit = candidates.find((u: any) => String(u._id) === ref.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle)
-    ?? matchHandle(candidates as any[], needle)
-    ?? candidates.find((u: any) => (u.email ?? "").toLowerCase().split("@")[0] === needle);
+  // The whole address typed by the caller names its person, hidden or not. A part of a hidden one (the @handle made
+  // from it, the part before the @) names nobody.
+  const hit = candidates.find((u) => String(u._id) === ref.trim() || (u.email ?? "").toLowerCase() === needle || (u.name ?? "").toLowerCase() === needle)
+    ?? matchHandle(candidates, needle)
+    ?? candidates.find((u) => !emailHidden(u) && (u.email ?? "").toLowerCase().split("@")[0] === needle);
   return hit ? (hit as Doc<"users">) : { error: `--user ${ref}: nobody by that name, email or @handle in a team you administer` };
 }
 
@@ -86,6 +89,7 @@ function factsOf(d: Doc<"session_decisions">): CardFacts {
     reask: d.reask,
     created_at: d.created_at,
     resolved_at: d.resolved_at,
+    until_at: d.until?.at,
     group: groupOf(d),
     answer_label: label ?? d.answer_text,
     resolved_by_person: !!d.resolved_by && (!by?.kind || by.kind === "user"),
@@ -136,13 +140,15 @@ export async function staleCardsOf(ctx: Ctx, personId: Id<"users">, from: number
 
 /** `cast decide stale`'s read: one window of the caller's stale cards, or (--user) a member's of a team they administer. */
 export const forCli = query({
-  args: { api_token: v.string(), user: v.optional(v.string()), from: v.number(), to: v.number(), pending: v.optional(v.boolean()) },
+  args: { api_token: v.string(), user: v.optional(v.string()), from: v.number(), to: v.number(), pending: v.optional(v.boolean()), time_passed: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
     const person = await personFor(ctx, auth.userId, args.user);
     if ("error" in person) return person;
     const { read, stale, now } = await staleCardsOf(ctx, person._id, args.from, args.to, !!args.pending, auth.userId);
-    return { person: { name: person.name ?? person.email ?? null }, now, read, stale };
+    // A cast from before this kind breaks on one it does not know, so only one that asks for it gets it.
+    const known = args.time_passed ? stale : stale.filter((s) => s.kind !== "time_passed");
+    return { person: { name: await personNamer(ctx, auth.userId).name(person) }, now, read, stale: known };
   },
 });

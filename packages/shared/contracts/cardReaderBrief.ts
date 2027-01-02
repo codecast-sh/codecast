@@ -2,6 +2,8 @@
 // readers: `cast decide` right after it posts a card (cli decideCheck.ts), and the server's sweep when a reader died
 // before it gave a verdict (convex cardRescue.ts).
 
+import type { DecisionForm } from "./decisionForm";
+
 /** The readers, in the order their briefs are spawned. */
 export const READER_ANGLES = ["cold", "record"] as const;
 export type ReaderAngle = (typeof READER_ANGLES)[number];
@@ -57,6 +59,21 @@ them to understand the card, that is your finding.
    it, the moment at fault marked, and beside it the same case after the
    change, produced by running it. An after written in prose, a paraphrase, a
    cropped excerpt that drops what matters, or an after nobody ran, fails.
+   Two gaps do not fail. When today's product cannot do the thing at all, the
+   page saying so is the before. When someone other than the writer ruled out a
+   run, the page names the missing run, who ruled it out and why, shows the
+   nearest real run whole with any failure marked, says what has changed since,
+   and the card says what nobody has seen. Take the ruling as given: the reader
+   who checks the record tests it. Such a gap is what the person weighs, so note
+   it and do not ask for the run. It is a finding only when one of those parts
+   is missing or it leaves you unable to pick.
+   Who can open the page decides how people appear on it. A page closed to
+   everyone outside the team, which the lines about the card above say when it
+   is so, shows them as they are, named and quoted. A page people outside the
+   team can open, such as one posted with \`--public\`, may reach anyone: there
+   each person is shown by role, their words retold and marked so. That is no
+   paraphrase to send back; a real person's name or own words there are a
+   finding.
 6. **The numbers hold up.** Each number on the card is on the page with what
    it counted, out of how many, and where from, and the two match. A cause is
    either shown to have been tested or called a reading.
@@ -91,8 +108,8 @@ cut them or, when a rule does require them, to say so in one short line.
 
 - **pass** only when your sentence matches the question, the card has every
   part in item 2 and nothing more, you have no stops, any change in behaviour
-  or wording has its whole before and after, and every answer says what it
-  does. Words noted as required count against none of these.
+  or wording has its whole before and after or a gap item 5 allows, and every
+  answer says what it does. Words noted as required count against none of these.
 - **revise** otherwise. Number your findings. Each quotes the exact words or
   names the exact picture, says why it stops you, and says what would fix it.
   A fix cuts, replaces or moves words to the page; it adds words to the card
@@ -128,6 +145,13 @@ project's instructions and the team addendum below, the repository and its
 history, and the team's own record tools the addendum names. You may ask the
 asking session where something came from (\`cast read <session> --ask "..."\`),
 then check what it says. Read only.
+
+When a file is named without its full path, look beside whatever named it, then
+ask the asking session for the path and the machine: it may not be on yours. A
+search across the whole disk or home folder slows everyone who works on the
+machine, and can go on after you have ended. A file you still cannot find is a
+finding, and its fix is the full path. Before you end, stop any command of yours
+that is still running.
 
 ## First: does a person need to be asked
 
@@ -173,11 +197,19 @@ Rebuild each number, quote, name, time and before or after from its source:
 run the \`data-source\` command, open the record it names, read the commit or
 the run. For each:
 
-- a quote is word for word what someone wrote or said, and who said it;
+- a quote is word for word what someone wrote or said, and who said it. A page
+  people outside the team can open names and quotes nobody: it shows people by
+  role and marks their words as retold, and each retelling says what the source
+  says, with nothing added;
 - a count says what it counted, out of how many, from where, and you get the
   same figure; it is the same everywhere it appears;
 - every after shown for a change came from a recorded run of that change, not
   from a hand-written example, and the before is the same case;
+- a run the page says was ruled out was ruled out on the record, by someone
+  other than the writer with the say over it, for the reason given; and the run
+  shown in its place differs from this version only as the page says. The reader
+  who sees only the card lets the gap stand on the page's word, so you are the
+  only check;
 - a cause stated as a finding was isolated by something that ran; otherwise
   the page must call it a reading;
 - what the page says is already settled (a review passed, checks green, an
@@ -190,6 +222,21 @@ the run. For each:
   card claims, that is a finding, and the fix is to cut what is not required.
 
 Anything you cannot rebuild is a finding: say what you ran and what you got.
+
+Some of those commands write: a script that replays a case, a test run, a
+checkout moved to another commit. Run them in a private folder, so the evidence
+stays as its author left it. Readers copying whole checkouts have filled a
+machine's disk, so make one folder (\`mktemp -d\`), copy into it only what the
+command writes to, and link the rest (\`ln -s\`) from the evidence. A write
+through a link changes the evidence, so check that everything the command writes
+lands on a copy. When that folder cannot be made, make one elsewhere that only
+you can open (\`chmod 700\`); the evidence itself is never the place to run them.
+Use it for every check, one at a time, setting it back between them instead of
+making another: two checks sharing it at once can spoil each other's result.
+Leave the folder in place when you finish, because it holds what your verdict
+rests on. The last line of your findings, on a pass too, gives its full path and
+machine, and says that it shows only the last check and that a restart may clear
+it.
 
 ## Your verdict
 
@@ -211,27 +258,55 @@ export function withAddendum(brief: string, addendum: string | null): string {
   return addendum ? `${brief.trim()}\n\n# This team's addendum (${PRESENTER_ADDENDUM})\n\n${addendum.trim()}` : brief.trim();
 }
 
+/** A form's fields as the person meets them, a line each: the label and its choices. Every field starts empty and must be
+ *  answered (decisionForm.unansweredFields). Empty for a card of another kind, which may still hold the form it once was. */
+export function formFieldLines(card: { kind?: string; form?: DecisionForm }): string[] {
+  if (card.kind !== "form") return [];
+  return (card.form?.fields ?? []).map((f, i) => {
+    const choices = (f.options ?? []).map((o) => `"${o}"`);
+    if (f.type === "select" && !choices.length) return `${i + 1}. "${f.label}": a menu with no choices; required, so the form cannot be sent`;
+    const takes = f.type === "select" ? `a menu of ${choices.join(", ")}` : f.type === "bool" ? "yes or no" : f.type === "number" ? "a number" : "a line of text";
+    return `${i + 1}. "${f.label}": ${takes}; required, starts empty`;
+  });
+}
+
 /** What a reader is handed about the card besides its brief: which card and version, and the round before. */
 export interface CardToRead {
   handle: string;
   version: number;
   question: string;
+  kind?: string;
+  form?: DecisionForm;
   report_url?: string;
+  /** The addresses to open a closed page at: each carries the card's reader key, good while the card is being read, so a browser with no sign-in and curl both open it. */
+  pages?: { report_url?: string; options: Array<{ label: string; url: string }> };
   task?: string;
   asked_in?: string;
+  recipients?: string;
   prior_checks?: Array<{ angle: string; verdict: string; findings: string; version: number }>;
   check_reply?: string;
 }
 
+/** Whether a page is closed, said beside its address: a closed one's carries a key (convex lib/cardPages readerPages). One card can hold both kinds. */
+const standing = (url: string | undefined): string => (/[?&]m=/.test(url ?? "") ? " (closed to everyone outside this card's team)" : " (not closed to people outside this card's team)");
+
 /** One reader's whole prompt: the card, the last round when there was one, the angle's brief, the addendum, the verdict command. */
 export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: string | null): string {
+  const fields = formFieldLines(card);
   const facts = [
     `# The card`,
     ``,
     `Card ${card.handle}, version ${card.version}: "${card.question}"`,
-    card.report_url ? `Its page: ${card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
+    card.report_url ? `Its page: ${card.pages?.report_url ?? card.report_url}${card.pages ? standing(card.pages.report_url) : ""}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
+    ...(card.pages?.options ?? []).map((o) => `The page of the answer "${o.label}": ${o.url}${standing(o.url)}`),
+    ...(card.pages ? [`The address above of a closed page opens it for you, whatever address the card shows. Everything after its "?" is a key: never write that part into your findings or send it to anyone.`] : []),
+    ...(fields.length ? [`The person answers it by filling in this form. Nothing is filled in for them, and it can be sent only once every field has an answer:`, ...fields] : []),
     // The cold reader sees only what the person will; where the card came from is the record reader's to open.
-    ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
+    ...(angle === "record" ? [
+      `It goes to: ${card.recipients ?? "could not be read"}`,
+      card.task ? `Its task: ${card.task}` : "",
+      card.asked_in ? `Asked from session ${card.asked_in}.` : "",
+    ].filter(Boolean) : []),
   ];
   const mine = (card.prior_checks ?? []).filter((c) => c.angle === angle);
   const before = mine.length || card.check_reply

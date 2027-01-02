@@ -11,11 +11,11 @@ import { toast } from "sonner";
 import { AlertTriangle, ShieldCheck, Undo2 } from "lucide-react";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { answerOpenToChange } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, checkingNote, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { answersForOthers, mayAnswerFromDocument } from "../../store/decisionAnswering";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useDecisionDetail, useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { useWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -58,7 +58,7 @@ const causeByShortId = (tasks: Record<string, CauseRow> | undefined, ref: string
  * short id ("sd-N") or a Convex id.
  */
 export function useDecisionPage(id: string | undefined) {
-  const { ready, missing, error } = useSyncDecisionDetail(id);
+  const { ready, missing, gone, error } = useSyncDecisionDetail(id);
   const detail = useDecisionDetail(id);
   // The store holds the row before the page's context arrives (the queue, or the team's line decisions): the decision
   // paints from it at once, and the context (its doc, task, ladder) fills in when getWithDoc answers.
@@ -70,7 +70,7 @@ export function useDecisionPage(id: string | undefined) {
   // queue, not out of their hands (onAnswer adopts the detail's copy first).
   const decision: SessionDecisionItem | null = liveRow ?? detail?.decision ?? null;
   const shown = useMemo(() => detail ?? (liveRow ? rowOnlyDetail(liveRow) : null), [detail, liveRow]);
-  return { ready, missing, error: error ?? null, detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)) };
+  return { ready, missing, gone, error: error ?? null, detail: shown, decision, answerable: !!liveRow || (!!detail && mayAnswerFromDocument(detail, meId)) };
 }
 
 /** A decision's page before its context arrives: the row alone, nothing yet known around it. */
@@ -149,7 +149,7 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
       ? <>answered by policy: stack <span className="modern:font-mono">{detail.stack?.short_id ?? answeredBy.id.replace(/^stack:/, "")}</span> default</>
       : answeredBy.kind === "role"
         ? <>answered by {detail.holder_role?.name ?? detail.ladder.find((h) => h.role_id === answeredBy.id)?.role?.name ?? "a role"} under a grant</>
-        : <span className="inline-flex items-center gap-1.5 flex-wrap">answered by <PersonChip userId={answeredBy.id} fallbackName={answeredPerson?.name ?? (answeredBy.id === meId ? "you" : "a person")} fallbackImage={answeredPerson?.avatar_url} />{answeredBy.via && <>through their agent in <EntityIdPill id={answeredBy.via} type="session" compact /></>}</span>;
+        : <span className="inline-flex items-center gap-1.5 flex-wrap">answered by <PersonChip userId={answeredBy.id} fallbackName={answeredPerson?.name ?? (answeredBy.id === meId ? "you" : "a person")} fallbackImage={answeredPerson?.avatar_url} />{answeredBy.via && <>through their agent in <EntityIdPill id={answeredBy.via} type="session" compact /></>}{answeredBy.agent_tab && <>in an agent's tab</>}</span>;
 
   // A settled change card says what happened once: the verdict, who gave it and when, as the card's last line.
   const answererName = answererNameOf(detail, meId);
@@ -181,10 +181,8 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   // With its readers: only its own people may answer yet (the server refuses anyone else), so anyone else reads what
   // it waits on and gets no controls, and its people get the controls with a line saying the readers are not done.
   const checking = isCheckingDecision(decision) && !checkingForMe;
-  const banner: ReactNode = checking ? (
-    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_NEXT}</span>
-  ) : checkingForMe ? (
-    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_YOURS}</span>
+  const banner: ReactNode = checking || checkingForMe ? (
+    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {checkingNote(decision, checkingForMe)}</span>
   ) : decision.status === "pending" && detail.superseded ? (
     <span className="inline-flex flex-wrap items-center gap-3">
       <SupersededNote superseded={detail.superseded} runId={decision.workflow_run_id} />
@@ -291,7 +289,7 @@ function GrantOffer({ offer, decisionId, ladder, grant }: {
 }) {
   const hop = ladder.find((h) => h.role_id === offer.role_id);
   const mayGrant = offer.may_grant;
-  const { data: brief } = useQueryNoThrow(api.org.brief, { role_id: offer.role_id });
+  const { data: brief } = useStoredQuery(api.org.brief, { role_id: offer.role_id });
   const trust: string | undefined = brief?.role?.trust;
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);

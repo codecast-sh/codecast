@@ -99,7 +99,7 @@ describe("createConversation retry preserves subagent params", () => {
     await expect(processSessionFile(
       filePath,
       agentSessionId,
-      projDir,
+      "/nowhere/demo",
       syncService,
       "user123",
       undefined,
@@ -164,7 +164,7 @@ describe("a sidechain transcript outside subagents/ is still a subagent", () => 
     const retryQueue = { getPendingOperations: () => [], add: () => "op-id" } as unknown as RetryQueue;
 
     await expect(processSessionFile(
-      filePath, agentSessionId, projDir, syncService, "user123", undefined,
+      filePath, agentSessionId, "/nowhere/demo", syncService, "user123", undefined,
       { [PARENT_SESSION]: PARENT_CONV }, retryQueue, {}, {}, () => {},
     )).rejects.toThrow("retains unread data");
 
@@ -202,7 +202,7 @@ describe("a recreated subagent keeps its parent", () => {
     }) as unknown as RetryQueue;
 
     await processSessionFile(
-      filePath, agentSessionId, projDir, syncService, "user123", undefined,
+      filePath, agentSessionId, "/nowhere/demo", syncService, "user123", undefined,
       { [PARENT_SESSION]: PARENT_CONV, [agentSessionId]: "convGone" }, retryQueue, {}, {}, () => {},
     ).catch(() => {});
 
@@ -242,7 +242,7 @@ describe("a session the server refuses is consumed, not retried", () => {
     const retryQueue = strictStub<RetryQueue>("RetryQueue", { getPendingOperations: () => [] });
     const pending = {};
 
-    await processSessionFile(filePath, sessionId, projDir, syncService, "user123", undefined, {}, retryQueue, pending, {}, () => {});
+    await processSessionFile(filePath, sessionId, "/nowhere/demo", syncService, "user123", undefined, {}, retryQueue, pending, {}, () => {});
 
     expect(creates).toBe(1);
     expect(pending).toEqual({});

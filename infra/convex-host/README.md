@@ -1,8 +1,7 @@
 # The production Convex host
 
-**Nobody restarts or changes this server without telling the Infra lead
-(`cast send jx7fe2r`) and the Head of Infrastructure (`cast send jx7b8x6b`)
-first.** Everyone on codecast is on it.
+**Nobody restarts or changes this server without a person's yes (Ashot), and the
+Infra lead (`cast role wake @infra`) hears of it first.** Everyone on codecast is on it.
 
 What is actually running, as of 2026-11-12. The files beside this one are the
 source of truth for configuration; this file records the facts about the machine
@@ -68,9 +67,42 @@ and already holds ports 80 and 443.
 - **Postgres lives in its own project**, `/srv/postgres`, from
   `infra/host/postgres/docker-compose.yml`. It is a separate compose project on
   the shared external `codecast` network.
+- **Caddy also reads rules that exist only on the host**, `*.caddy` in
+  `/srv/caddy/config/local`. If a path answers 403 and the Caddyfile does not
+  say why, look there. See "Rules on the host" below.
 
-Both mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
+The first two mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
 this stack. Restart one container by name instead.
+
+## Rules on the host
+
+`/srv/caddy/config/local/*.caddy` (inside the container `/config/local`) holds
+rules that stay out of this repository. No file is fine. A rebuilt host needs
+the directory copied over from the old one.
+
+To change one, check first, then have Caddy reread its files:
+
+```bash
+docker exec codecast-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker kill -s USR1 codecast-caddy
+docker logs --since 10s codecast-caddy 2>&1 | grep "config from file"
+```
+
+- **Never leave a file there that does not pass `validate`.** The signal still
+  succeeds and Caddy keeps serving the old rules, but its next start exits 1
+  and `convex.codecast.sh` stays down. The log says `successfully reloaded` or
+  `failed to reload`.
+- The reread needs no restart, but it closes every open sync connection once;
+  clients reconnect by themselves.
+- A bare `respond` loses to the `handle` blocks of the Caddyfile, so put each
+  rule in a `handle` of its own, with the braces on separate lines:
+
+```caddy
+@blocked path /some/path
+handle @blocked {
+	respond 403
+}
+```
 
 ## Getting the image back
 
@@ -118,6 +150,42 @@ source packages, 9 GB of deleted files and ~67 GB of dead processes' tmp dirs.
   `docker inspect -f '{{.State.StartedAt}}' convex-backend-1` belongs to a dead
   process. The live one grows ~6 GB a day until the next restart.
 
+## How full the disks are
+
+Nobody needs to sign in here to learn it. `disk-report/` is a systemd timer that
+sends the size and free space of `/srv` and of the root disk to PostHog every ten
+minutes, as the event `server_disk`:
+
+```bash
+cast metrics query "select timestamp, properties.srv_free_percent, properties.root_free_percent from events where event = 'server_disk' and properties.host = 'convex-prod' order by timestamp desc limit 5" --source codecast-posthog
+```
+
+It runs as a user that exists only during the run, reads two disk figures, tries
+once and ends within 30 seconds. The only key in it is the public one our apps
+ship with, which can write events and read nothing. If `/srv` is not mounted it
+sends nothing, because the figure would be the root disk's.
+
+Copy the directory to the host and run there, each safe to repeat:
+
+```bash
+sudo ./disk-report.sh install   # sends one value, then starts the timer; takes itself out again if that fails
+sudo ./disk-report.sh check     # prints the value without sending it, and the last and next run
+sudo ./disk-report.sh remove    # takes it out; only its lines in the system journal stay
+```
+
+`install` and `remove` run `systemctl daemon-reload`, which also picks up any
+other unit file changed on the host since the last one.
+
+`./alarms.sh add`, from any machine signed in to codecast, makes the four
+alarms: under 1,300 GiB free on `/srv` (the backup refuses to run under
+800), under 10 days until it is full at the growth of the last 3 days (once a
+day of reports exists), under 15 percent free on the root disk, and no report
+for an hour. The key is public, so anyone could send a false figure: let no
+deletion or restart depend on one alone. Run it after the first value has arrived. Remove them with `cast metrics
+rm` before taking the report out, or the last one rings.
+
+`disk_report_test.py` and `./alarms.sh try` test it with made-up figures.
+
 ## Old revisions in Postgres
 
 Convex writes a new row for every change to a document and deletes the replaced
@@ -159,26 +227,36 @@ Deleted rows leave space that Postgres reuses. The files do not shrink.
 
 ## What the backend can reach from inside
 
-Mods and deploy-target readers make server-side fetches to addresses users
-choose. `convex/lib/guardedFetch.ts` refuses private, loopback, link-local and
-metadata addresses, but it resolves the name once and `fetch` resolves it again,
-so an attacker who runs their own DNS can still rebind a name to an internal
-address. What that reaches, checked 2026-11-11:
+Mods, connectors, link previews and deploy-target readers make server-side
+fetches to addresses users choose. `convex/lib/guardedFetch.ts` refuses private,
+loopback, link-local and metadata addresses and calls a host name over https
+only. It resolves the name once and `fetch` resolves it again, and Convex's
+`fetch` cannot be told which address to use, so a name can still be pointed at an
+internal address between the two. Over https such a connection ends at the
+certificate check. What the address itself reaches, checked 2026-11-11:
 
 | Target | Reachable from `convex-backend-1` | Exposure |
 |---|---|---|
-| Instance metadata `169.254.169.254` | yes, IMDSv1 (`HttpTokens=optional`, hop limit 1) | no IAM role and no user data, so instance facts only |
+| Instance metadata `169.254.169.254` | answers only with a session token (`HttpTokens=required`, 2026-12), which the hop limit of 1 keeps from containers | none while both settings hold |
 | Other hosts in `vpc-02f1e86a336a35ce7` | none exist; this is the account's only instance | none today |
 | `codecast` docker network (postgres, dashboard 6791, pg-backup, logtail) | yes | dashboard and backend admin APIs need the admin key; postgres is not HTTP |
 | Host services | only sshd on 22; Caddy has no admin listener, everything else binds 127.0.0.1 | none over HTTP |
 
-Keep it that way: never attach an IAM role or user data with secrets to this
-instance, and never put another service in this VPC, without first adding a
-`DOCKER-USER` iptables rule that drops traffic from `172.18.0.0/16` to
-`169.254.0.0/16` and the private ranges other than `172.18.0.0/16`, with an
-exception for the VPC resolver `172.31.0.2` port 53, which the container's DNS
-uses. Setting `HttpTokens=required` takes metadata away from containers
-entirely (the hop limit of 1 already blocks their token request).
+The rules that take those ranges away from the containers altogether are in
+`egress-firewall.sh` (`check`, `apply`, `remove`; `codecast-egress.service` puts
+them back after a reboot). They drop traffic from `172.18.0.0/16` to
+`169.254.0.0/16` and to the private ranges, apart from the containers' own
+network and the VPC resolver `172.31.0.2` port 53, which the containers' DNS uses.
+The instance has an IAM role, so keep them in place, and keep `HttpTokens=required`
+with a hop limit of 1, which keeps containers from instance metadata by itself.
+
+Once the Vault uses AWS KMS (docs/architecture/vault.md "Moving to the key
+service"), the backend calls `kms.us-east-1.amazonaws.com` from this host's
+Elastic IP, and the policies of its three keys (the Vault's, the one that signs
+people in and the GitHub App's) admit that address alone. Change them all before the
+address changes, or nothing opens, nobody can sign in and GitHub is out of reach. `guardedFetch` refuses KMS hosts, so no request a
+user wrote reaches it from here. A KMS VPC endpoint would change the address KMS
+sees: do not add one without changing the policy.
 
 ## Stopping and starting the machine
 

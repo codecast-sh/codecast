@@ -10,6 +10,7 @@ import { DECISION_KIT_GUIDE } from '../../../../cli/src/decisionKit';
 import { formatDecisionList } from '../../../../cli/src/decideCommand';
 import { expandPromptVars, lineRunDir, recordNodeOutput, stationBrief } from '../../../../cli/src/workflow/runner';
 import { parseWorkflowSource } from '../../../../cli/src/workflow/parser';
+import { runRefVars } from '../../../../cli/src/workflow/runChange';
 import { BUILTIN_WORKFLOW_TEMPLATES } from '../../../../cli/src/workflow/templates';
 import { inlineForeignText } from '../../../../shared/contracts';
 import { CHANGE_VERDICTS, validateChangeCard, type ChangeCard } from '../../../../shared/contracts/changeCard';
@@ -84,7 +85,7 @@ export function cardWritePrompt(snap: CardWriteSnap, places: { worktree: string;
   const node = graph.nodes.get('card_write');
   if (!node) throw new Error('the line template has no card_write node');
   const context: Record<string, string> = {
-    task_id: snap.task.short_id,
+    ...runRefVars({ taskId: snap.task.short_id }, {}, REPO_ROOT),
     task_title: inlineForeignText(snap.task.title),
     default_branch: BASE_BRANCH,
     diff_base: BASE_BRANCH,
@@ -103,7 +104,7 @@ function segmentPrompt(snap: CardWriteSnap, segment: NonNullable<CardWriteSnap['
   const node = graph.nodes.get('present');
   if (!node) throw new Error('the decide segment has no present node');
   const context: Record<string, string> = {
-    task_id: snap.task.short_id,
+    ...runRefVars({ taskId: snap.task.short_id }, {}, REPO_ROOT),
     task_title: inlineForeignText(snap.task.title),
     default_branch: BASE_BRANCH,
     diff_base: BASE_BRANCH,

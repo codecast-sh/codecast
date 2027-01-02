@@ -19,6 +19,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import type { SessionQuery } from "@codecast/shared/search";
 import { newResolveCaches, resolveCommitSessions, type CommitDescriptor } from "./lib/commitSessions";
+import { SHA_BYTES, rowsWithin } from "./lib/commitRows";
 import { extractSessionTrailer } from "./lib/gitRefs";
 import { resolveLabelConvIds } from "./buckets";
 import {
@@ -234,6 +235,9 @@ export async function narrowByOperators(
     candidates = intersectCandidates(candidates, await fileCandidates(ctx, path, path.startsWith("/") ? [] : await checkoutRoots(), q, budget, limits));
   }
 
+  const commitCaches = newResolveCaches();
+  // All the typed shas together: a commit row carries its patches.
+  const namedRoom = { rows: 0, bytes: 2 * SHA_BYTES };
   for (const sha of q.commits) {
     const found: Candidates = new Map();
     // A commit matches at the time it was made, held to after:/before: like an edit.
@@ -242,10 +246,11 @@ export async function narrowByOperators(
     };
     // Pushed commits carry the full sha; a typed prefix finds them by range.
     budget.spend(3);
-    const named = await ctx.db
-      .query("commits")
-      .withIndex("by_sha", (ix) => ix.gte("sha", sha).lt("sha", `${sha}~`))
-      .take(10);
+    namedRoom.rows = 10;
+    const named = await rowsWithin(
+      ctx.db.query("commits").withIndex("by_sha", (ix) => ix.gte("sha", sha).lt("sha", `${sha}~`)),
+      namedRoom,
+    );
     // The typed sha itself goes to blame's resolution too: a stored short
     // hash that prefixes it attributes it, however long it was typed. A pushed
     // commit also brings its subject and time, which is how blame finds the
@@ -267,7 +272,7 @@ export async function narrowByOperators(
       add(row.conversation_id.toString(), row.timestamp);
     }
     // ...or a prefix of the full sha, which is cast blame's resolution.
-    const resolved = await resolveCommitSessions(ctx, scope.viewerId, [...descriptors.values()], newResolveCaches());
+    const resolved = await resolveCommitSessions(ctx, scope.viewerId, [...descriptors.values()], commitCaches);
     for (const [key, session] of Object.entries(resolved)) {
       const id = session.conversation_id.toString();
       add(id, descriptors.get(key)?.author_time ?? rowTime.get(id));

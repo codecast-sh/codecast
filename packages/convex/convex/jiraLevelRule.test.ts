@@ -1,4 +1,4 @@
-// The rule of a security level (issue-sync.md S14): nothing written while a level is on is ever sent, and the lift is an ordinary first read. These are the
+// The rule of a security level (issue-sync.md S15): nothing written while a level is on is ever sent, and the lift is an ordinary first read. These are the
 // cases a review found at the old, longer rule, each as it reads under this one, and the rules of the refused write and of a deletion that came with them.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { api, internal } from "./_generated/api";

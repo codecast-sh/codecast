@@ -54,7 +54,7 @@ export function filterResourceSnapshot(snapshot: MachineResourceSnapshot, ownerO
   };
 }
 
-type ResourceAnswer = { accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number } | undefined;
+type ResourceAnswer = { accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number>; idle_park_requested_at?: number; push_checks?: boolean } | undefined;
 
 /** One server's answer to the resource report, with who gave it and whether that server may drive this machine (rules.ts drivesMachine). */
 export type ServerResourceAnswer = { server: string; held: boolean; answer: ResourceAnswer };
@@ -86,6 +86,8 @@ export function mergeResourceAnswers(answers: ReadonlyArray<ServerResourceAnswer
   }
   const parked = live.filter((a) => a.server === DEFAULT_SERVER).map((a) => a.answer.idle_park_requested_at);
   if (typeof parked[0] === "number") out.idle_park_requested_at = parked[0];
+  // Every server that knows the machine must allow it: one that keeps it for its records does not.
+  if (real.every((a) => a.answer.push_checks)) out.push_checks = true;
   return out;
 }
 

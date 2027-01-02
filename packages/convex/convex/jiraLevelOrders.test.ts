@@ -1,5 +1,5 @@
 // Every order of a task filed in another workspace ("away"), a security level ("level"), the task back ("back") and the level gone ("lift"),
-// with a person's edit, comment or failing push made at each point between them (issue-sync.md S5, S14). Whichever order, five things hold:
+// with a person's edit, comment or failing push made at each point between them (issue-sync.md S5, S15). Whichever order, five things hold:
 //   1. nothing reaches Jira while the level is on, and nothing that waited reaches it after,
 //   2. what the lift's read does not carry (anything written before it) is not sent by anyone else either: the only write is one made after the lift,
 //   3. once the lift has been read the task equals Jira,

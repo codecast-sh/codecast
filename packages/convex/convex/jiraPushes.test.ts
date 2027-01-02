@@ -1,4 +1,4 @@
-// What a push stamps, what it does when it finds a level, and what waits across one (issue-sync.md S3, S14).
+// What a push stamps, what it does when it finds a level, and what waits across one (issue-sync.md S3, S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { adf } from "./lib/issueProviders/jira.testkit";

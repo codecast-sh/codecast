@@ -3,9 +3,11 @@
  * machine that cannot hold cli, whose watcher answers web with STAND_IN_WEB_ERRORS errors. Its one host is too small on
  * the first ask (memory total STAND_IN_HOST_GB) and has room for a clean cli from the second. With
  * STAND_IN_HOST_S it has room at once, and its run takes that many seconds unless it is stopped. With STAND_IN_PHANTOM web's errors all name
- * what exists on disk, and are gone from the second ask.
+ * what exists on disk, and are gone from the second ask. The tree is its own, one that runs tsc watchers, whatever
+ * checker the repository's check.toml names.
  */
 import * as fs from "node:fs";
+import * as path from "node:path";
 import type { HostInfoWire } from "../run/hostRunner.js";
 import { repoRoot } from "../check.js";
 import { repoOf } from "../checkCapacity.js";
@@ -24,6 +26,10 @@ const first = !slowS && firstAsk;
 const phantom = !!process.env.STAND_IN_PHANTOM;
 
 Object.assign(machineMemoryProbe, { platform: "linux", totalBytes: () => 7.6 * GB, read: () => ({ availableBytes: 6.7 * GB, swapUsedBytes: 0, swapTotalBytes: 0 }) });
+const tree = path.join(path.dirname(log), "tree");
+fs.mkdirSync(path.join(tree, ".codecast"), { recursive: true });
+fs.writeFileSync(path.join(tree, ".codecast/check.toml"), '[projects]\ncli = "cli/tsconfig.json"\nweb = "web/tsconfig.json"\n');
+process.chdir(tree);
 const repo = repoOf(repoRoot());
 for (const [project, gb] of [["cli", 6.1], ["web", 0.5]] as const) for (const at of [1, 2, 3]) recordPeak(repo, project, { at, bytes: gb * GB, outcome: "clean", root: repo });
 

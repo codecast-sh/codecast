@@ -39,7 +39,7 @@ export async function schedulePushTask(ctx: any, task: any, updates: Record<stri
   if (!task?.external) return;
   const fields = changedExternalFields(task, updates);
   if (fields.length === 0) return;
-  // Nothing written while a security level is on is ever sent, and nothing waits for the lift (issue-sync.md S14).
+  // Nothing written while a security level is on is ever sent, and nothing waits for the lift (issue-sync.md S15).
   if (task.external.restricted) return;
   // A Jira edit is unconfirmed from now until a push of it is accepted: a level that comes first names it. A field Jira is never sent (a priority) has nothing to accept.
   const sent = fields.filter((f) => JIRA_SENT.includes(f));

@@ -3,7 +3,7 @@
 // sessionGoals, orgRoles) do not load conversations.ts.
 import type { MutationCtx } from "../functions";
 import type { Doc, Id } from "../_generated/dataModel";
-import { type ThreadStateStatus, closeReturnsOnDone, pinHideFields } from "@codecast/shared/contracts";
+import { type ThreadStateStatus, closeReturnsOnDone, pinHideFields, threadStateAskRow, threadStateCardLine, threadStateRows } from "@codecast/shared/contracts";
 import { type WaitingOnTarget, writeWaitingOn } from "./waitingOn";
 import { askClassifier } from "./priorityClassifierHook";
 import { resurfaceViewerTriageOnPin } from "./viewerTriage";
@@ -13,7 +13,13 @@ import { internal } from "../_generated/api";
 import { focusHolds } from "./priorityFocus";
 import { stageTextAlert } from "./textRail";
 import { outcomeOfDeclaration, subagentEnded } from "../subagentFleet";
-import { schedulePrioritySessionPin } from "./prioritySessionRow";
+
+/** Put `text` in place of a pin's words, keeping its status and time: for
+ *  words that may no longer be shown (a brief limited to its owner), or their
+ *  return. Declares nothing, so nothing resurfaces or notifies. */
+export async function replacePinnedText(ctx: Pick<MutationCtx, "db">, conv: Doc<"conversations">, text: string): Promise<void> {
+  if (conv.thread_state && conv.thread_state !== text) await ctx.db.patch(conv._id, { thread_state: text });
+}
 
 // The one write path for a pinned thread state (`cast state`, and the brief
 // edit that mirrors a role's first line, orgRoles.performBriefEdit). `text`
@@ -35,10 +41,15 @@ export async function performSetThreadState(
     thread_state_at: at,
     thread_state_msg_count: conv.message_count ?? 0,
     thread_state_status: status,
+    pin_reopened_at: undefined,
     // Every write replaces the result, so a later state never carries an
     // earlier station's report.
     thread_state_result: result ?? undefined,
     thread_state_result_at: result ? at : undefined,
+    // A person's answer takes the pin down, and so does the session withdrawing
+    // it. A pin written where none stands starts over: the same ask is asked
+    // again, and texts again.
+    ...(!conv.thread_state && conv.texted_ask ? { texted_ask: undefined } : {}),
   });
   // The pin keeps only the latest; this keeps the trail the priorities pass reads,
   // one row per change of words, status or what it says it serves (an agent
@@ -81,9 +92,10 @@ export async function performSetThreadState(
     await ctx.scheduler?.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   }
   // A person's own session newly declaring blocked texts them, if they paired
-  // a phone with blocked sessions on (lib/textRail). A role's sessions reach
-  // the role first, as above, and a worker reaches its parent, so neither
-  // texts anybody from here.
+  // a phone with blocked sessions on (lib/textRail). It carries the ask, not
+  // the note, and the flush drops an ask already texted (channels/textRail). A role's sessions
+  // reach the role first, as above, and a worker reaches its parent, so
+  // neither texts anybody from here.
   else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
     const personId = (conv.owner_user_id ?? conv.user_id) as Id<"users">;
     const person = await ctx.db.get(personId);
@@ -91,7 +103,8 @@ export async function performSetThreadState(
     if (person && !(await focusHolds(ctx, person, conv))) {
       await stageTextAlert(ctx, personId, {
         kind: "blocked",
-        body: `${conv.title?.trim() || "A session"} is blocked: ${text}`,
+        // The ask whole: a card gives a command that ends it a line of its own, a text has none.
+        body: threadStateAskRow(threadStateRows(text))?.text.replace(/`/g, "") ?? threadStateCardLine(text),
         conversation_id: conv._id,
       });
     }
@@ -100,7 +113,5 @@ export async function performSetThreadState(
   // worktree (subagentFleet.ts).
   const outcome = outcomeOfDeclaration(status);
   if (outcome && conv.parent_conversation_id) await subagentEnded(ctx, conv, outcome);
-  // A priority's own session ending a turn (a settled pin) advances its owner's migration (prioritySessions).
-  await schedulePrioritySessionPin(ctx, conv, status);
   return { at, resurfaced };
 }

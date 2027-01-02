@@ -1,5 +1,5 @@
 // `POST /api/webhooks/jira?source=<source id>`: a Jira admin webhook
-// (docs/architecture/issue-sync.md S14). Every source has its own secret, shown
+// (docs/architecture/issue-sync.md S15). Every source has its own secret, shown
 // once when the webhook is set up, and Jira signs the exact body with it
 // (`X-Hub-Signature: sha256=<hex>`). The URL only says which secret to judge by:
 // a source that does not exist, or has no secret, gets the same status and body
@@ -9,7 +9,9 @@
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { jiraAdapter } from "./issueProviders/jira";
-import { connectionSecretsKey, decryptConnectionSecret } from "../tokenConnectors";
+import { canStoreCredentials, decryptConnectionSecret } from "../tokenConnectors";
+import { webhookSecretPlace } from "./sealedPlaces";
+import { orKeyServiceError } from "./keyService";
 
 // Stands in for the secret of a source that has none, so the HMAC runs; nobody can sign with it, since the answer is refused regardless.
 const NOBODYS_SECRET = "no-source-no-secret";
@@ -30,13 +32,14 @@ export const jiraWebhook = httpAction(async (ctx, request) => {
     (internal as any).kaneoWebhooks.webhookTarget,
     { source: (new URL(request.url).searchParams.get("source") ?? "").slice(0, 64), provider: "jira" },
   );
-  const key = connectionSecretsKey();
   // Our own misconfiguration is told apart (a 500 asks Jira to retry once it is fixed), and it is the same for every target.
-  if (!key) {
+  if (!canStoreCredentials()) {
     console.error("[jira webhook] connection secrets key not configured; refusing webhook");
     return json(500, { error: "Webhook not configured" });
   }
-  const secret = target?.secret_enc ? await decryptConnectionSecret(target.secret_enc, key) : null;
+  const secret = target?.secret_enc ? await orKeyServiceError(() => decryptConnectionSecret(target.secret_enc!, webhookSecretPlace(target.source_id))) : null;
+  // The key service gave no answer: Jira asks again, rather than taking the delivery for a forged one.
+  if (secret && typeof secret === "object") return json(503, { error: "Try again" });
   const verdict = await jiraAdapter.verifyWebhook({ rawBody, header: (name) => request.headers.get(name), secret: secret ?? NOBODYS_SECRET });
   if (!target || !secret) return json(401, { error: "Invalid signature" });
   if (!verdict.ok) return json(verdict.status, { error: verdict.error });

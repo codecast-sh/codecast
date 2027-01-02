@@ -1,5 +1,5 @@
 // Rotating a Kaneo or Jira source's webhook secret: what stops working at once and
-// what the person does next (issue-sync.md S13, S14).
+// what the person does next (issue-sync.md S13, S15).
 import type { SwitchLedger } from "./ConsequentialSwitch";
 
 export function rotateWebhookLedger(r: { source: string; vendor?: string }): SwitchLedger {

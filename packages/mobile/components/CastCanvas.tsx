@@ -1,29 +1,37 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Modal,
   StyleSheet,
   TouchableOpacity,
   View as RNView,
 } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
+import { RecordingMask } from '@/components/RecordingMask';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { copyToClipboard } from '@/lib/clipboard';
-import { openLink } from '@/lib/links';
-import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
+import { openLink, opensInApp } from '@/lib/links';
+import { Theme, CHROME_FONT_CAP, themedStyles, useTheme, useAppearanceKey, getActiveScheme } from '@/constants/Theme';
 import { buildCanvasShell } from '@/lib/canvasShell';
 import { CONVEX_ORIGIN } from '@/lib/convex';
+import { useClosedPictures } from '@codecast/web/hooks/useClosedPicture';
+import { closedPicturesDrawn, coverClosedPictures, fillClosedPictures } from '@codecast/web/lib/canvasClosedPictures';
+import { MEDIA_ORIGIN } from '@codecast/shared/contracts/castPlayer';
+import { buildLiveCanvas } from '@codecast/shared/render/liveCanvas';
+import { CANVAS_LINK_SETTLE_MS, canvasLinkShown } from '@codecast/shared/render/canvasLink';
+import { isLiveCanvas } from '@codecast/shared/render/isLiveCanvas';
+import type { PageThemeTokens } from '@codecast/shared/render';
 import { solTokens } from '@/lib/solColor';
 import { optionalNative } from '@/lib/optionalNative';
 
 // Inline visual canvas — the mobile twin of web's HtmlSnippet. The agent emits a
-// ```cast-canvas fenced block of static HTML/CSS/SVG; we render it in a WebView
-// whose document sanitizes the content with a vendored DOMPurify BEFORE it
-// touches the DOM (scripts, event handlers, and risky embeds are stripped — the
-// same config as web). JavaScript stays enabled ONLY for our own shell script
-// (sanitize + height/title report); agent script can never execute because
-// sanitized markup is inert and all navigation is blocked.
+// ```cast-canvas fenced block and we render it in a WebView, one of two ways, as
+// web does. Static HTML/CSS/SVG goes through lib/canvasShell, whose document
+// sanitizes it with a vendored DOMPurify BEFORE it touches the DOM. Markup with a
+// script gets the document web runs it in (shared/render/liveCanvas): the WebView
+// holds our outer page, which holds the canvas in a sandboxed frame. Navigation
+// is blocked either way; a tapped link opens through openLink.
 //
 // react-native-webview is a NATIVE module first bundled after some production
 // binaries shipped. Requiring it eagerly on such a binary throws during JS
@@ -84,20 +92,39 @@ function extractExcerpt(code: string): string {
 // summary card, and the real WebView document only mounts inside the
 // fullscreen Modal, outside the transformed hierarchy. That also keeps the
 // virtualized list cheap when a conversation holds many canvases.
-export function CastCanvas({ code }: { code: string }) {
+//
+// `live` lets the code run its scripts: a canvas an agent wrote as one, never a
+// message that merely is HTML.
+export function CastCanvas({ code, live = false }: { code: string; live?: boolean }) {
   const Theme = useTheme();
   const appearance = useAppearanceKey();
   const [fullscreen, setFullscreen] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [asked, setAsked] = useState<{ url: string; at: number } | null>(null);
   const insets = useSafeAreaInsets();
 
-  const title = useMemo(() => extractCanvasTitle(code), [code]);
-  const excerpt = useMemo(() => extractExcerpt(code), [code]);
+  const runs = useMemo(() => live && isLiveCanvas(code, closedPicturesDrawn), [live, code]);
+  // The card cannot run a script, and the text in the code is from before one
+  // ran ("loading", a counter at 0), so a canvas with a script shows its name only.
+  const named = useMemo(() => extractCanvasTitle(code), [code]);
+  const title = named ?? (runs ? 'Interactive' : null);
+  const excerpt = useMemo(() => (runs ? '' : extractExcerpt(code)), [runs, code]);
+  // The canvas document may load nothing but inline and stored images, so a
+  // closed picture goes in as the bytes fetched with the reader's sign-in.
+  // One with a script gets none: its code could read them and carry them out in a link.
+  const closed = useMemo(() => (fullscreen && !runs ? closedPicturesDrawn(code) : []), [fullscreen, runs, code]);
+  const pictures = useClosedPictures(closed);
+  const drawn = fillClosedPictures(code, closed, pictures, { surface: Theme.bgAlt, text: Theme.textMuted });
   // Build the document only when the modal opens; it bakes the palette's
   // --sol-* tokens, so a scheme or look flip rebuilds it.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const shell = useMemo(() => (fullscreen ? buildCanvasShell(code, solTokensCss(), CONVEX_ORIGIN) : null), [fullscreen, code, appearance]);
+  const shell = useMemo(() => {
+    if (!fullscreen) return null;
+    if (!runs) return buildCanvasShell(drawn, solTokensCss(), CONVEX_ORIGIN);
+    const tokens = Object.fromEntries(Object.entries(solTokens(Theme)).map(([k, v]) => [k.replace(/^--/, ''), v])) as PageThemeTokens;
+    return buildLiveCanvas(coverClosedPictures(code, { surface: Theme.bgAlt, text: Theme.textMuted }), { tokens, theme: getActiveScheme(), imageOrigins: [CONVEX_ORIGIN, MEDIA_ORIGIN], inset: '16px 20px' });
+  }, [fullscreen, runs, code, drawn, appearance]);
 
   if (!code.trim() || !WebViewComp) return null;
 
@@ -108,12 +135,25 @@ export function CastCanvas({ code }: { code: string }) {
     setTimeout(() => setCopied(false), 1500);
   };
 
-  // Initial data/blank load is ours; anything else (link taps) opens
-  // externally and never navigates the canvas.
+  const close = () => { setFullscreen(false); setAsked(null); };
+  const open = (url: string) => {
+    setAsked(null);
+    // A screen of the app would open under the fullscreen canvas.
+    if (opensInApp(url)) close();
+    void openLink(url);
+  };
+  const link = asked && canvasLinkShown(asked.url);
+
+  // Our own documents load; anything else is a tapped link, which opens through
+  // openLink (a codecast address on its own screen) and never moves the canvas.
+  // A script can ask for an address after any touch, so its canvas only gets it shown.
   const onShouldStart = (req: any) => {
     const url: string = req?.url ?? '';
-    if (url === 'about:blank' || url.startsWith('data:') || url.startsWith('about:')) return true;
-    if (/^https?:/i.test(url)) void openLink(url);
+    if (/^about:(blank|srcdoc)/i.test(url)) return true;
+    if (/^(https?:|mailto:|tel:)/i.test(url)) {
+      if (!runs) open(url);
+      else if (canvasLinkShown(url)) setAsked((was) => (was?.url === url ? was : { url, at: Date.now() }));
+    }
     return false;
   };
 
@@ -138,10 +178,10 @@ export function CastCanvas({ code }: { code: string }) {
         <FontAwesome name="expand" size={12} color={Theme.textDim} />
       </TouchableOpacity>
 
-      <Modal
+      <CoverModal
         visible={fullscreen}
         animationType="slide"
-        onRequestClose={() => setFullscreen(false)}
+        onRequestClose={close}
         supportedOrientations={['portrait', 'landscape-left', 'landscape-right']}
       >
         <RNView style={[styles.fullscreenWrap, { paddingTop: insets.top }]}>
@@ -160,7 +200,7 @@ export function CastCanvas({ code }: { code: string }) {
                   <FontAwesome name="clipboard" size={14} color={Theme.textDim} />
                 )}
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => setFullscreen(false)} hitSlop={8} activeOpacity={0.6}>
+              <TouchableOpacity onPress={close} hitSlop={8} activeOpacity={0.6}>
                 <FontAwesome name="close" size={16} color={Theme.textMuted} />
               </TouchableOpacity>
             </RNView>
@@ -171,20 +211,47 @@ export function CastCanvas({ code }: { code: string }) {
             </RNView>
           ) : (
             shell != null && (
-              <WebViewComp
-                originWhitelist={['about:blank']}
-                source={{ html: shell }}
-                onShouldStartLoadWithRequest={onShouldStart}
-                javaScriptEnabled={true}
-                domStorageEnabled={false}
-                allowsInlineMediaPlayback={false}
-                setSupportMultipleWindows={false}
-                style={{ backgroundColor: 'transparent' }}
-              />
+              // The document may hold closed pictures. The recording already
+              // paints over every web view while it masks text inputs; the mask
+              // keeps that true without the setting.
+              <RecordingMask style={styles.canvas}>
+                <WebViewComp
+                  // Everything reaches onShouldStart: the library hands an address
+                  // outside this list to the system browser without asking.
+                  originWhitelist={['*']}
+                  source={{ html: shell }}
+                  onShouldStartLoadWithRequest={onShouldStart}
+                  javaScriptEnabled={true}
+                  domStorageEnabled={false}
+                  allowsInlineMediaPlayback={false}
+                  setSupportMultipleWindows={false}
+                  style={{ backgroundColor: 'transparent' }}
+                />
+              </RecordingMask>
             )
           )}
+          {asked && link && (
+            <RNView style={[styles.linkBar, { bottom: insets.bottom + 12 }]}>
+              <TouchableOpacity
+                style={styles.linkOpen}
+                accessibilityRole="link"
+                accessibilityLabel={asked.url}
+                onPress={() => { if (Date.now() - asked.at >= CANVAS_LINK_SETTLE_MS) open(asked.url); }}
+                activeOpacity={0.6}
+              >
+                <FontAwesome name="external-link" size={13} color={Theme.blue} />
+                <RNView style={{ flex: 1, minWidth: 0 }}>
+                  <RNText style={styles.linkSite}>{link.site}</RNText>
+                  {!!link.rest && <RNText style={styles.linkRest} numberOfLines={1}>{link.rest}</RNText>}
+                </RNView>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => setAsked(null)} hitSlop={8} activeOpacity={0.6}>
+                <FontAwesome name="close" size={14} color={Theme.textMuted} />
+              </TouchableOpacity>
+            </RNView>
+          )}
         </RNView>
-      </Modal>
+      </CoverModal>
     </>
   );
 }
@@ -242,6 +309,24 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     lineHeight: 16,
     color: Theme.textSecondary,
   },
+  canvas: { flex: 1 },
+  linkBar: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.border,
+    backgroundColor: Theme.bgAlt,
+  },
+  linkOpen: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  linkSite: { fontSize: 13, fontWeight: '600', color: Theme.text },
+  linkRest: { fontSize: 11, color: Theme.textMuted, marginTop: 1 },
   fullscreenWrap: {
     flex: 1,
     backgroundColor: Theme.bg,

@@ -136,9 +136,11 @@ export function commandExpansionName(
   prev: { content?: string | null; timestamp?: number } | null | undefined,
   msg: { content?: string | null; timestamp?: number },
 ): string | null {
-  const prevContent = prev?.content?.trim();
-  const body = msg.content?.trim();
-  if (!prevContent || !body) return null;
+  if (prev?.timestamp == null || msg.timestamp == null) return null;
+  const gap = Math.abs(msg.timestamp - prev.timestamp);
+  if (gap >= 10_000) return null;
+  const prevContent = prev.content?.trim();
+  if (!prevContent) return null;
   // The invocation leads with its tags (name/message order varies by CC
   // version), or, when it was sent from the app, holds the typed "/cmd args"
   // the pending row adopted onto Claude Code's tagged echo.
@@ -146,9 +148,8 @@ export function commandExpansionName(
     ? parseSlashCommand(prevContent)
     : null;
   if (!command) return null;
-  if (prev?.timestamp == null || msg.timestamp == null) return null;
-  const gap = Math.abs(msg.timestamp - prev.timestamp);
-  if (body.length <= 200 ? gap !== 0 : gap >= 10_000) return null;
+  const body = msg.content?.trim();
+  if (!body || (body.length <= 200 && gap !== 0)) return null;
   return command.name;
 }
 

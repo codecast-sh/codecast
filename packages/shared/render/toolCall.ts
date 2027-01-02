@@ -14,7 +14,7 @@ export interface ToolCallLike {
 }
 
 import { isShellTool, isReadTool, isWriteTool, isEditTool, isGrepTool, isGlobTool, isTodoTool, isAskTool, isAgentTool } from "./toolKinds";
-export { isShellTool, isReadTool, isWriteTool, isEditTool, isGrepTool, isGlobTool, isTodoTool, isAskTool, isPlanModeTool, isAgentTool } from "./toolKinds";
+export { isShellTool, isReadTool, isWriteTool, isEditTool, isGrepTool, isGlobTool, isTodoTool, isAskTool, isPlanModeTool, isExitPlanTool, isAgentTool } from "./toolKinds";
 
 /** Path argument across Claude (`file_path`), Codex (`path`), opencode (`filePath`), and Grok (`target_file` / `target_directory`). */
 export function toolPathFromInput(parsed: Record<string, unknown>): string {

@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-// The random run of the Jira sync (jiraInvariant.test.ts): the generator, the statuses, the seeds and the shape of the small Jira it walks. The promises of the Jira sync (issue-sync.md S14), held over random steps on a small fake Jira that keeps its own time and applies the writes it is sent. The steps: local
+// The random run of the Jira sync (jiraInvariant.test.ts): the generator, the statuses, the seeds and the shape of the small Jira it walks. The promises of the Jira sync (issue-sync.md S15), held over random steps on a small fake Jira that keeps its own time and applies the writes it is sent. The steps: local
 // edits of the title, description, labels (one Jira brought, put back), status and assignee (through the web mutation, so history row and push are as in use), edits in Jira,
 // pushes (refused with 429 or 400, answered 502, 504 or never, Jira edited right after our write lands), a lost answer followed by two levels, retries run by hand, late or doubled reads, deliveries, comments, sessions, a level set and lifted, an edit
 // whose push waits for a level and its lift, a move to another workspace and back, a deletion. The run is fixed by its seed (no job waits on the real clock), so a failure

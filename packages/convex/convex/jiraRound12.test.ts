@@ -1,4 +1,4 @@
-// The rules of round 12 (issue-sync.md S14), each held by a case of its own: what Jira ever said is Jira's, a push carries the level number it was scheduled at, the edits Jira has
+// The rules of round 12 (issue-sync.md S15), each held by a case of its own: what Jira ever said is Jira's, a push carries the level number it was scheduled at, the edits Jira has
 // not accepted are named when a level comes, a refused group keeps its note, our own text read back, and the mark of a comment that will not be tried again.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { api, internal } from "./_generated/api";

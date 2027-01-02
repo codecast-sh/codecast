@@ -1,4 +1,4 @@
-// The cleaning of a restricted task's copies, in steps (issue-sync.md S14): a transaction reads at most SWEEP_ROWS rows, so a task with a
+// The cleaning of a restricted task's copies, in steps (issue-sync.md S15): a transaction reads at most SWEEP_ROWS rows, so a task with a
 // long history is cleaned over several, each safe to run again, and one that finds the level lifted leaves what the lift read in.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { restrictedTitle, sweepRestricted, SWEEP_ROWS } from "./lib/issueRestricted";

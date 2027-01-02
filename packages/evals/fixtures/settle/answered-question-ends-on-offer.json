@@ -1,0 +1,24 @@
+{
+  "asOf": "2026-12-26T12:00:00.000Z",
+  "notes": "a question was answered in full; the last line offers a change nobody asked for",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "No, it is still there. A new project stays at the top of the list for 30 seconds after you create it, then moves to its place in the alphabet.\n\nIf you'd like it to stay longer, raising it to a minute is a one-line change. Do you want me to do that?"
+      }
+    ],
+    "context": {
+      "requests": [
+        "new projects used to show up at the top of the list for a bit, did that go away?"
+      ],
+      "pin": {
+        "status": "done",
+        "text": "Answered: new projects still hold the top for 30 seconds"
+      }
+    }
+  }
+}

@@ -1,5 +1,5 @@
 // The Jira adapter against a faked Jira: what a push writes and in what order, how a status moves, what
-// a pull asks for, how a webhook is judged, and what an echo of our own write does (issue-sync.md S14).
+// a pull asks for, how a webhook is judged, and what an echo of our own write does (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { OutboundUrlError } from "../outboundUrlGuard";
@@ -44,7 +44,7 @@ describe("pushTask", () => {
   test("title, description and labels go in one write, the description as ADF and the labels in Jira's spelling", async () => {
     const jira = play();
     const out = await jiraAdapter.pushTask({}, CONN, info({ title: "Fix\nthe sync", description: "Some **bold** words", labels: ["needs review", "bug"] }), new Set(["title", "description", "labels"]));
-    // A push says what Jira holds of each field it wrote (docs S14), so the read that follows is no edit.
+    // A push says what Jira holds of each field it wrote (docs S15), so the read that follows is no edit.
     expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: labelsSeen(["bug", "needs-review"]) }, replaced: { title: textHash("Fix the sync"), description: textHash("It drops events."), labels: labelsSeen([]) } });
     expect(writes(jira)).toEqual(["PUT /issue/10001"]);
     const body = jira.calls.find((c) => c.method === "PUT")!.body;
@@ -359,7 +359,7 @@ describe("verifyWebhook", () => {
 
   test("the signature is compared in constant time", () => {
     const source = require("node:fs").readFileSync(require("node:path").join(import.meta.dir, "../hmac.ts"), "utf8");
-    expect(source).toContain("timingSafeEqual(signature.trim().toLowerCase()");
+    expect(source).toContain("timingSafeEqual(signature, prefix + (await hmacSha256Hex(secret, message)))");
   });
 });
 

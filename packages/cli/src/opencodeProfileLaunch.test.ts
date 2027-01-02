@@ -159,7 +159,7 @@ describe("a machine with no profile", () => {
     const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf-8");
     const start = functionBlock(source, "launchBlankAgentPane").text;
     expect(start).toContain(": { prefix: \"\" };");
-    expect(source).toContain("opencodeProfile ? opencodeProfile.args(sanitizeBinaryArgs(rawLaunchArgs)) : sanitizeBinaryArgs(rawLaunchArgs);");
+    expect(source).toContain("let binaryArgs = sanitizeBinaryArgs(beforePrompt(rawLaunchArgs, nm.args)); if (opencodeProfile) binaryArgs = opencodeProfile.args(binaryArgs);");
     expect(source).toContain('const keyPrefix = opencodeProfile ? "" : providerKeySourcePrefix(agentType, CONFIG_DIR);');
     expect(source).toContain('{ prefix: opencodeProfile?.prefix ?? "", account: undefined }');
     expect(source).toContain("[resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd];");

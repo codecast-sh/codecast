@@ -1,10 +1,10 @@
-// The guards of the restriction code that each need a case of their own (issue-sync.md S14): what a restriction drops from `external`,
+// The guards of the restriction code that each need a case of their own (issue-sync.md S15): what a restriction drops from `external`,
 // whom it cleans a notification for, and the checks the Jira code makes before it writes.
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { adf, alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
 import { restrictedTitle } from "./lib/issueRestricted";
-import { encryptConnectionSecret } from "./tokenConnectors";
+import { connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { CONN } from "./lib/issueProviders/jira.testkit";
 import { holding, settle } from "./jira.settle.testkit";
@@ -104,7 +104,7 @@ describe("what the Jira adapter checks before it writes", () => {
     const a = await w.mk("alpha");
     await w.t.run(async (ctx: any) => {
       const [install] = await ctx.db.query("app_installations").collect();
-      await ctx.db.patch(install._id, { endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ ...CONN.endpoint!, base_url: "https://other.atlassian.net" }), KEY) });
+      await ctx.db.patch(install._id, { endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONN.endpoint!, base_url: "https://other.atlassian.net" }), KEY) });
     });
     const fake = fakeJira(alive(() => ({ body: open() })), ["acme.atlassian.net", "other.atlassian.net"]);
     globalThis.fetch = fake.fetch;

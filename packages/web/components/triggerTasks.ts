@@ -24,6 +24,10 @@ import type { WallCadence } from "@platform/assistant/cadence";
 
 export const ARMED_STATUSES = new Set(["scheduled", "running", "paused"]);
 
+/** Whether Run now is offered on a trigger: not while it is running, where a press would start a second run beside the first (the
+ *  web's rows hide it). A paused trigger whose run goes on is still a paused one: Run now puts it back to running and starts nothing. */
+export const runNowOffered = (task: { status: string }): boolean => task.status !== "running";
+
 /** A trigger that has finished: it ran out (completed) or gave up (failed). */
 export function isTriggerTerminal(status: string): boolean {
   return status === "completed" || status === "failed";
@@ -56,6 +60,16 @@ export type TaskRow = {
   status: string;
   mode?: string;
   agent_type?: string;
+  /** The launch the runs get beyond the client: model, definition and the pin (convex agentTasksSchema). */
+  model?: string;
+  agent_definition?: string;
+  cc_account?: string;
+  /** One profile at most, of the client the trigger runs (a Claude provider profile or an OpenCode profile). */
+  claude_profile?: string;
+  codex_profile?: string;
+  opencode_profile?: string;
+  /** Set instead of the names above on a trigger someone else owns and has pinned. */
+  pinned?: boolean;
   schedule_type: "once" | "recurring" | "event";
   run_at?: number;
   interval_ms?: number;
@@ -81,6 +95,9 @@ export type TaskRow = {
   created_by_conversation_id?: string;
   created_by_conversation_title?: string;
   target_conversation_id?: string;
+  // `cast trigger add --spawn --wake` on a one-off trigger: wakes the creator
+  // session on a clean report as well as on failure or --needs-attention.
+  wake_creator?: boolean;
   // The routine's home is a hosted assistant conversation (agentTasks
   // hostedHomeStamp): the hosted assistant's routine.
   hosted_home?: boolean;
@@ -250,6 +267,23 @@ export function latestLoadedTriggerMessage(
 // just those (agentTasks.webListForConversations).
 const ARMED_TRIGGER_KINDS = new Set(["standing", "once"]);
 
+// The rail and each newly opened conversation read the same immutable
+// snapshot. Share the session scan, keeping each reader's own roster separate.
+const armedHomes = new WeakMap<Record<string, InboxSession>, string[]>();
+function armedHomeIds(sessions: Record<string, InboxSession>): string[] {
+  const cached = armedHomes.get(sessions);
+  if (cached) return cached;
+  const ids: string[] = [];
+  for (const id in sessions) {
+    const row = sessions[id];
+    if (row && ARMED_TRIGGER_KINDS.has(row.armed_trigger_kind ?? "none")) ids.push(row._id);
+  }
+  // The subscription key must stay stable across changes in store push order.
+  ids.sort();
+  armedHomes.set(sessions, ids);
+  return ids;
+}
+
 export function foreignTriggerConvIds(
   sessions: Record<string, InboxSession>,
   ownTasks: TaskRow[] | undefined,
@@ -261,16 +295,7 @@ export function foreignTriggerConvIds(
       explained.add(t.originating_conversation_id);
     }
   }
-  const ids: string[] = [];
-  for (const id in sessions) {
-    const s = sessions[id];
-    if (!s || !ARMED_TRIGGER_KINDS.has(s.armed_trigger_kind ?? "none")) continue;
-    if (explained.has(s._id)) continue;
-    ids.push(s._id);
-  }
-  // Sorted before the cap: this array IS the subscription key, so an order
-  // that follows store push order would resubscribe on every heartbeat.
-  ids.sort();
+  const ids = armedHomeIds(sessions).filter(id => !explained.has(id));
   return ids.length > limit ? ids.slice(0, limit) : ids;
 }
 
@@ -353,17 +378,12 @@ export interface TriggerInboxPartition {
   // conv id → ALL armed inject schedules. Exactly the set the kill transition
   // cancels server-side; the kill toast and undo-revive read it.
   armedInjectByConv: Map<string, TaskRow[]>;
-  // Collapsed-header briefing numbers.
-  unreadCount: number;
-  nextRunAt?: number;
 }
 
 const EMPTY: TriggerInboxPartition = {
   rows: [],
   absorbedIds: new Set(),
   armedInjectByConv: new Map(),
-  unreadCount: 0,
-  nextRunAt: undefined,
 };
 
 // Roster order, shared by every surface that lists several triggers (the
@@ -380,6 +400,22 @@ export function compareTriggerRoster(a: TaskRow, b: TaskRow): number {
   return b.created_at - a.created_at;
 }
 
+// Focus, read watermarks and visible runs change the rows on every switch,
+// but the order of real schedules depends only on the immutable task roster.
+// Cache indices so the caller still gets fresh rows and the kill list keeps
+// its original input order. Session loops are inserted after this pass.
+const rosterOrder = new WeakMap<TaskRow[], number[]>();
+
+function orderedScheduleRows(tasks: TaskRow[] | undefined, rows: TriggerRow[]): TriggerRow[] {
+  if (!tasks || rows.length < 2) return rows;
+  let order = rosterOrder.get(tasks);
+  if (!order) {
+    order = rows.map((_, i) => i).sort((a, b) => compareTriggerRoster(rows[a].task, rows[b].task));
+    rosterOrder.set(tasks, order);
+  }
+  return order.map(i => rows[i]);
+}
+
 export function partitionTriggerInbox(
   tasks: TaskRow[] | undefined,
   sessions: Record<string, InboxSession>,
@@ -387,6 +423,9 @@ export function partitionTriggerInbox(
     sessionsWithQueuedMessages?: Set<string>;
     // clientState.ui.schedules_seen_at — outcomes newer than this are unread.
     seenAt?: number;
+    // clientState.ui.schedules_repeating_seen_at: the same for what repeats
+    // only, stamped when the one-time triggers were hidden (triggersSeenStamp).
+    repeatingSeenAt?: number;
     // The session open in the conversation pane. Never absorbed — same rule as
     // the focused-session overlay in partitionWorkingSet: the session you're
     // viewing always has a card, so selection highlight and auto-scroll can
@@ -399,6 +438,7 @@ export function partitionTriggerInbox(
   } = {},
 ): TriggerInboxPartition {
   const seenAt = opts.seenAt ?? 0;
+  const repeatingSeenAt = Math.max(seenAt, opts.repeatingSeenAt ?? 0);
   const now = opts.now ?? Date.now();
   const sessList = Object.values(sessions);
   if (!tasks?.length && !sessList.some((s) => s.loop_state)) {
@@ -417,20 +457,14 @@ export function partitionTriggerInbox(
     runs.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
   }
 
-  const rows: TriggerRow[] = [];
+  const schedules: TriggerRow[] = [];
   const absorbedIds = new Set<string>();
   const armedInjectByConv = new Map<string, TaskRow[]>();
-  let unreadCount = 0;
-  let nextRunAt: number | undefined;
 
   for (const task of tasks ?? []) {
     if (!ARMED_STATUSES.has(task.status)) continue;
 
-    const unread = !!task.last_run_at && task.last_run_at > seenAt;
-    if (unread) unreadCount++;
-    if (task.status === "scheduled" && task.run_at !== undefined) {
-      if (nextRunAt === undefined || task.run_at < nextRunAt) nextRunAt = task.run_at;
-    }
+    const unread = !!task.last_run_at && task.last_run_at > (isRepeating(task) ? repeatingSeenAt : seenAt);
 
     if (task.originating_conversation_id) {
       const convId = task.originating_conversation_id;
@@ -468,7 +502,7 @@ export function partitionTriggerInbox(
           absorbedIds.add(convId);
         }
       }
-      rows.push({ task, openId: convId, unread });
+      schedules.push({ task, openId: convId, unread });
       continue;
     }
 
@@ -490,13 +524,15 @@ export function partitionTriggerInbox(
     }
     // A spawn trigger that has never run opens the session that created it —
     // the only conversation that can explain the trigger before a run exists.
-    rows.push({
+    schedules.push({
       task,
       openId: newestAbsorbed?._id ?? task.last_run_conversation_id ?? task.created_by_conversation_id,
       unread,
     });
   }
 
+  const rows = orderedScheduleRows(tasks, schedules);
+  const scheduleCount = rows.length;
   // -- Pseudo rows: loops from the session cache --
   for (const sess of sessList) {
     const loop = sess.loop_state;
@@ -510,9 +546,6 @@ export function partitionTriggerInbox(
     // harness that no longer exists.
     if (sess.inbox_dismissed_at || sess.inbox_killed_at) continue;
     rows.push({ task: loopTaskRow(sess, loop), openId: sess._id, unread: false, kind: "loop" });
-    if (loop.status === "armed" && (nextRunAt === undefined || loop.wakeup_at < nextRunAt)) {
-      nextRunAt = loop.wakeup_at;
-    }
     // Same resting rule as inject-trigger homes: the machine is driving, so the
     // session lives behind its row. "Waking" is the machine's own turn; an
     // armed loop rests only while the agent is actually asleep (is_idle) —
@@ -529,9 +562,9 @@ export function partitionTriggerInbox(
       absorbedIds.add(sess._id);
     }
   }
-  rows.sort((a, b) => compareTriggerRoster(a.task, b.task));
+  if (rows.length > scheduleCount) rows.sort((a, b) => compareTriggerRoster(a.task, b.task));
 
-  return { rows, absorbedIds, armedInjectByConv, unreadCount, nextRunAt };
+  return { rows, absorbedIds, armedInjectByConv };
 }
 
 // "By trigger" lens grouping: each trigger row becomes a first-class group
@@ -623,4 +656,83 @@ export function groupTriggerRowsByHome(rows: TriggerRow[]): TriggerHomeGroup[] {
     g.rows.push(row);
   }
   return groups;
+}
+
+/** Everything but a one-time trigger: a schedule, an event, a loop. */
+const isRepeating = (task: Pick<TaskRow, "schedule_type">): boolean => task.schedule_type !== "once";
+
+/** The read watermark a closing dock writes: only for what it showed, so a
+ *  one-time outcome hidden behind the Recurring filter stays new. */
+export const triggersSeenStamp = (all: boolean, now: number) =>
+  all ? { schedules_seen_at: now } : { schedules_repeating_seen_at: now };
+
+/** What the trigger dock shows: everything that repeats (schedules, events,
+ *  loops), and the one-time triggers too when `all`. The bar's next fire and
+ *  unread count come from the same rows, so it never announces a hidden one. */
+export function triggerDockView(rows: TriggerRow[], all: boolean) {
+  const repeating = rows.filter((r) => isRepeating(r.task));
+  const shown = all ? rows : repeating;
+  let next: TaskRow | undefined;
+  for (const { task } of shown) {
+    if (task.status !== "scheduled" || task.run_at === undefined) continue;
+    if (next?.run_at === undefined || task.run_at < next.run_at) next = task;
+  }
+  return { shown, next, unreadCount: shown.filter((r) => r.unread).length, repeatingCount: repeating.length };
+}
+
+/** True when a trigger spawns fresh child sessions (`--spawn`) rather than
+ *  injecting into an originating home conversation. */
+export const isSpawnTriggerTask = (task: Pick<TaskRow, "originating_conversation_id">): boolean =>
+  !task.originating_conversation_id;
+
+/** True when a `--spawn` trigger wakes its creator on a clean report too
+ *  (`--once --spawn --wake`; see shared triggerLifecycle runOwnerWakeOf). */
+export const spawnWakesCreatorOnFinish = (
+  task: Pick<TaskRow, "originating_conversation_id" | "schedule_type" | "wake_creator">,
+): boolean => isSpawnTriggerTask(task) && task.schedule_type === "once" && !!task.wake_creator;
+
+/** Accessible label for the ↳ child arrow on a trigger row or collapsed card
+ *  strip, accurate to how the trigger(s) relate to `hostSession` (the session
+ *  card they sit under, or null in a project-grouped roster). */
+export function triggerChildArrowLabel(
+  rows: readonly TriggerRow[],
+  hostSession: Pick<InboxSession, "_id" | "agent_task_id"> | null,
+): string {
+  if (rows.length === 1) {
+    const row = rows[0];
+    if (row.kind === "loop") return "Loop: the agent wakes itself in this session";
+    const t = row.task;
+    if (!isSpawnTriggerTask(t)) {
+      return !hostSession || t.originating_conversation_id === hostSession._id
+        ? "Trigger: fires into this session"
+        : "Trigger: fires into another session";
+    }
+    if (!hostSession) return "Trigger: runs in a fresh session";
+    if (t.created_by_conversation_id === hostSession._id) {
+      return spawnWakesCreatorOnFinish(t)
+        ? "Trigger: runs in a fresh session; wakes this session when it finishes"
+        : "Trigger: runs in a fresh session; wakes this session on failure or attention";
+    }
+    if (hostSession.agent_task_id === t._id) return "Trigger: spawned this run";
+    return "Trigger: runs in a fresh session";
+  }
+
+  const firesHere = (r: TriggerRow) =>
+    r.kind === "loop" || (!isSpawnTriggerTask(r.task) && (!hostSession || r.task.originating_conversation_id === hostSession._id));
+  const spawnsFromHere = (r: TriggerRow) =>
+    r.kind !== "loop" && isSpawnTriggerTask(r.task) && !!hostSession && r.task.created_by_conversation_id === hostSession._id;
+  const spawnedThisRun = (r: TriggerRow) =>
+    r.kind !== "loop" && isSpawnTriggerTask(r.task) && !!hostSession && hostSession.agent_task_id === r.task._id && r.task.created_by_conversation_id !== hostSession._id;
+
+  if (rows.every(firesHere)) return `${rows.length} triggers fire into this session`;
+  if (rows.every(spawnsFromHere)) {
+    const allWake = rows.every((r) => spawnWakesCreatorOnFinish(r.task));
+    const anyWake = rows.some((r) => spawnWakesCreatorOnFinish(r.task));
+    if (allWake) return `${rows.length} triggers run in fresh sessions; wake this session when they finish`;
+    if (anyWake) return `${rows.length} triggers run in fresh sessions; wake this session on finish, failure, or attention`;
+    return `${rows.length} triggers run in fresh sessions; wake this session on failure or attention`;
+  }
+  if (rows.every(spawnedThisRun)) return `${rows.length} triggers spawned this run`;
+  if (rows.some(firesHere)) return `${rows.length} triggers (some fire here, some run in fresh sessions)`;
+  return `${rows.length} triggers run in fresh sessions`;
 }

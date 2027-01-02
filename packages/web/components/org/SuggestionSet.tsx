@@ -128,8 +128,8 @@ function SetBody({ rows, name, folded, onFold }: { rows: OrgProposalListRow[]; n
     : entries.cards.filter((c) => c.waiting > 0).map((card): Piece => ({ kind: "card", key: `${proposal._id}|${card.key}`, proposal, card, at: pieceAge(proposal.created_at, [...card.changes, ...card.carried, ...card.riders]), entry: cardEntry(proposal, card) })),
   ).sort((a, b) => a.at - b.at), [sets]);
   const acceptAll = useAcceptRest(pieces.map((p) => p.entry), batch);
-  const loading = items.some((i) => i.changes.length === 0);
-  if (pieces.length === 0) return loading ? <div className="px-4 py-3 text-[12.5px]" style={{ color: "var(--sol-text-dim)" }}>Loading {name}'s suggestions…</div> : null;
+  // Nothing waits, or this device has never held the changes: the feed brings them with the list (useSyncOrgProposals).
+  if (pieces.length === 0) return null;
   const waiting = sets.flatMap((s) => waitingChanges(s.changes));
   const summary = pieces.length > 1 ? proposalTotals(waiting, sets[0]?.entries.names).line?.replace(/^\d+ changes: /, "").replace(/\.$/, "") : null;
   const answerable = !!batch.key;
@@ -227,7 +227,7 @@ export function ThreadSuggestions({ conversationId }: { conversationId: string }
   if (set.length === 0) return null;
   const name = set[0].author?.name ?? set[0].author?.handle ?? "This session";
   return (
-    <div className="shrink-0 border-b" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 22%, transparent)" }}>
+    <div className="shrink-0 border-b has-[>:empty]:border-b-0" style={{ borderColor: "color-mix(in srgb, var(--sol-border) 22%, transparent)" }}>
     <PinnedLead share={folded ? 1 : 0.45} data-thread-suggestions={set.length}>
       {set.map((r) => <Feed key={r._id} refId={r.short_id} />)}
       <SetBody rows={set} name={name} folded={folded} onFold={setFolded} />

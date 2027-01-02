@@ -55,8 +55,30 @@ export function pageThumbUrl(slug: string, version: number): string {
   return `${pageFrameSrc(slug)}?thumb=1&r=v${version}`;
 }
 
+// The page alone, as text the app reads (a decision card draws it itself):
+// from the origin, the one the app's connect-src names, past the page's gates.
+export function pagePreviewUrl(slug: string, version: number, keys = ""): string {
+  return `${pagesOrigin()}/cli/a/${slug}?preview=1&r=v${version}${keys}`;
+}
+
 // The page alone, without the codecast bar, view beacon or comment polling:
 // what a card frames, scaled down, when there is no stored capture.
 export function pagePreviewSrc(slug: string, version: number): string {
   return `${pageFrameSrc(slug)}?preview=1&r=v${version}`;
+}
+
+/** The address the pane frames: the serving page with its own bar, so comments
+ *  go where they go on the page itself. `r` changes with the version, which
+ *  remounts the frame on a republish. It carries no token of any kind (gate
+ *  keys, identity): the pane shows, copies and opens this address, so a gated
+ *  page asks for its gate in the pane as it does anywhere else. */
+export function canvasPageUrl(slug: string, version: number | undefined): string {
+  return `${pageFrameSrc(slug)}${version != null ? `?r=v${version}` : ""}`;
+}
+
+/** The page and version a canvasPageUrl names; null for any other address. */
+export function canvasPageAt(url: string): { slug: string; version: number } | null {
+  const base = pageFrameSrc("");
+  const named = url.startsWith(base) ? /^([A-Za-z0-9]{6,32})\?r=v(\d+)$/.exec(url.slice(base.length)) : null;
+  return named && { slug: named[1]!, version: Number(named[2]) };
 }

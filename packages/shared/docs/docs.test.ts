@@ -69,6 +69,13 @@ describe("title = leading heading", () => {
     expect(leadingHeading(undefined)).toBeNull();
   });
 
+  test("a title keeps 200 characters unless more are asked for", () => {
+    const long = "x".repeat(300);
+    expect(leadingHeading(`# ${long}\n\nbody`)).toBe(long.slice(0, 200));
+    expect(leadingHeading(`# ${long}\n\nbody`, Infinity)).toBe(long);
+    expect(docTitleFromContent(`# ${long}`, "Fallback")).toBe(long.slice(0, 200));
+  });
+
   test("a leading horizontal rule is not frontmatter", () => {
     const md = "---\n\nTimeline notes\n\n# Later\n\n---\nmore";
     expect(leadingHeading(md)).toBeNull();
@@ -111,6 +118,21 @@ describe("title = leading heading", () => {
     expect(stripTitleHeading("plain\n\n# later")).toBe("plain\n\n# later");
     expect(stripTitleHeading("---\nk: v\n---\n# T\n\nbody")).toBe("---\nk: v\n---\nbody");
     expect(stripTitleHeading("")).toBe("");
+  });
+
+  test("a body with CRLF or CR line ends has the title of the same body with LF", () => {
+    const front = "---\ntitle: Front\n---\n";
+    for (const end of ["\r\n", "\r"]) {
+      const as = (md: string) => md.replace(/\n/g, end);
+      for (const md of ["# T\n\nbody\n\n# Section", "# T ##\nbody", `${front}# T\n\nbody`, "\n\n# T\n\n  indented"]) {
+        expect(leadingHeading(as(md))).toBe("T");
+        expect(stripTitleHeading(as(md))).toBe(as(stripTitleHeading(md)));
+        expect(setTitleHeading("New", as(md))).toBe(as(setTitleHeading("New", md)));
+        expect(withTitleHeading("Given", as(md))).toBe(as(md));
+      }
+      expect(leadingHeading(as(`${front}plain`))).toBeNull();
+      expect(leadingHeading(as("---\n\nnotes\n\n---\n# Later"))).toBeNull();
+    }
   });
 
   test("round trip: set then read then strip", () => {

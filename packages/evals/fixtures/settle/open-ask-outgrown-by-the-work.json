@@ -1,0 +1,37 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "the question held the work up once; the agent has since done the work without the answer",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The buttons are grouped and the change is on its way as chg-901. It goes through review and release by itself, and the run wakes me when it is live or if the reviewer finds something. It isn't live yet; once it is, I'll check it and report back."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7bbbb\">\nThe network is back. Pick up where you stopped.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "Someone else has added a \"Tidy all\" bar next to these buttons. I need to know who owns it, and whether it already covers this, before I edit."
+      },
+      {
+        "role": "user",
+        "content": "Group the three shelf buttons into one."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Group the three shelf buttons into one."
+      ],
+      "pin": null,
+      "openAsk": "Tell the agent who owns the \"Tidy all\" bar and whether it already covers the button grouping, so it can proceed.",
+      "people": [
+        "Theo Fixture"
+      ]
+    }
+  }
+}

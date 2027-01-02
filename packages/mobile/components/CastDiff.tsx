@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -129,7 +130,7 @@ export function DiffCard({ header, rows, fullRows, numbers = true, folded = fals
         </TouchableOpacity>
       )}
       {open && (
-        <Modal visible animationType="slide" onRequestClose={() => { setOpen(false); setWhole(false); }}>
+        <CoverModal visible animationType="slide" onRequestClose={() => { setOpen(false); setWhole(false); }}>
           <RNView style={[styles.sheet, { paddingTop: insets.top }]}>
             <RNView style={styles.sheetHeader}>
               <RNView style={{ flex: 1, minWidth: 0 }}>{header}</RNView>
@@ -148,7 +149,7 @@ export function DiffCard({ header, rows, fullRows, numbers = true, folded = fals
               <DiffLines rows={whole && fullRows ? fullRows : rows} numbers={numbers} onGapPress={fullRows ? () => setWhole(true) : undefined} />
             </ScrollView>
           </RNView>
-        </Modal>
+        </CoverModal>
       )}
     </RNView>
   );
@@ -169,11 +170,16 @@ export type FileDiff = {
  * A card per changed file. `folded` draws one row per file instead, each
  * opening its diff, for a change too big to read inline.
  */
-export function FileDiffCards({ files, folded = false }: { files: FileDiff[]; folded?: boolean }) {
+export function FileDiffCards({ files, folded = false, bare }: { files: FileDiff[]; folded?: boolean; /** Files with nothing to open, listed after the rest as rows of the same list. */ bare?: ReadonlyArray<{ path: string; status?: DiffFileSection['status']; additions: number; deletions: number }> }) {
   return (
     <RNView style={folded ? styles.foldedList : { gap: 8 }}>
       {files.map((f, i) => (
         <FileDiffCard key={`${f.path}:${i}`} file={f} folded={folded} />
+      ))}
+      {bare?.map((f) => (
+        <RNView key={f.path} style={styles.foldedRow} testID="file-bare">
+          <RNView style={[styles.headerWrap, styles.foldedHeader]}><RNView style={{ flex: 1, minWidth: 0 }}><DiffFileHeader {...f} /></RNView></RNView>
+        </RNView>
       ))}
     </RNView>
   );

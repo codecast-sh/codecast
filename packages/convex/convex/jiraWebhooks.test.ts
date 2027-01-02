@@ -1,7 +1,7 @@
 // A Jira delivery is a nudge: the handler reads the issue again through the source's own connection and
 // applies what Jira holds now. Nothing is written without a read, an issue another source holds is never
 // touched, each source has its own signing secret, an unsigned delivery is refused, and no secret reaches
-// a stored error, a log line or the answer (issue-sync.md S14).
+// a stored error, a log line or the answer (issue-sync.md S15).
 import { LAZY_ROUTE_GROUPS } from "./lib/httpLazyGroups";
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -9,7 +9,7 @@ import { createHmac } from "node:crypto";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { decryptConnectionSecret, encryptConnectionSecret } from "./tokenConnectors";
+import { connectionDec, connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { jiraWebhook } from "./lib/jiraHttp";
 import { jiraAdapter } from "./lib/issueProviders/jira";
@@ -48,8 +48,8 @@ async function world(sourceOver: Record<string, any> = {}) {
       provider: "jira",
       team_id: team,
       connected_by: user,
-      access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-      endpoint_enc: await encryptConnectionSecret(serializeEndpoint(CONN.endpoint!), KEY),
+      access_token_enc: await connectionEnc(TOKEN, KEY),
+      endpoint_enc: await connectionEnc(serializeEndpoint(CONN.endpoint!), KEY),
       endpoint_has: { base_url: true, headers: true },
       config: { email: EMAIL },
       granted_scopes: [],
@@ -59,7 +59,7 @@ async function world(sourceOver: Record<string, any> = {}) {
     const source = await ctx.db.insert("issue_sync_sources", {
       provider: "jira", kind: "jira_project", external_id: sid("10000"), external_key: "ENG", name: "ENG",
       project_id: project, user_id: user, team_id: team, workspace: `team:${team}`, status: "active",
-      webhook_secret_enc: await encryptConnectionSecret(SECRET, KEY),
+      webhook_secret_enc: await connectionEnc(SECRET, KEY),
       auto_spawn: false, push_new_tasks: false, created_at: NOW, updated_at: NOW,
       ...sourceOver,
     } as any);
@@ -492,7 +492,7 @@ describe("setting up a Jira source's webhook", () => {
     expect(out.secret).toMatch(/^[0-9a-f]{64}$/);
     const row: any = await w.sourceRow();
     expect(JSON.stringify(row)).not.toContain(out.secret);
-    expect(await decryptConnectionSecret(row.webhook_secret_enc, KEY)).toBe(out.secret);
+    expect(await connectionDec(row.webhook_secret_enc, KEY)).toBe(out.secret);
     const listed: any[] = await asOwner(w).query(api.issueSync.listSources, {});
     expect(listed[0].webhook_set).toBe(true);
     expect(listed[0]).not.toHaveProperty("webhook_secret_enc");

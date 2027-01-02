@@ -19,7 +19,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileAsync, spawn, type ChildProcess } from "../proc.js";
+import { execFileAsync, type ChildProcess } from "../proc.js";
 import { SESSION_TRAILER_KEY, sessionTrailerValue } from "@codecast/shared/blame";
 import { notifySwept } from "./guardNotify.js";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "../secretPatterns.js";
@@ -33,6 +33,9 @@ import { buildCommits, freezeWorktree, frozenChanges, type Frozen } from "./comm
 import { levelCheckout, treeDiff, type LevelResult } from "./level.js";
 import { isAncestor, linearCommits, replayOnto } from "./replay.js";
 import { readBlobs, type RosterRow } from "./scan.js";
+import { runShell } from "./stepGroups.js";
+export { runShell } from "./stepGroups.js";
+import { checkoutLeaseSteps, type TakeCheckoutLease } from "./checkoutLeaseSteps.js";
 import { GIT_PUSH } from "../gitPush.js";
 import { findStaleCopies, type StaleFile } from "./staleCopy.js";
 
@@ -360,10 +363,11 @@ export interface RunOptions {
   noDeploy?: boolean;
   log?: Log;
   /** Overridable for tests. */
-  exec?: (command: string, cwd: string, log: Log, env?: Record<string, string>) => Promise<{ code: number; output: string }>;
+  exec?: typeof runShell;
   /** The repository's lease (land/repoLease.ts), held from the first before-push deploy through the push, so a Merge
-   *  station's deploy and merge, on any machine, never land between them; returns its release. */
-  lease?: (log: Log) => Promise<() => Promise<void>>;
+   *  station's deploy and merge, on any machine, never land between them. */
+  lease?: TakeCheckoutLease;
+  stepStopMs?: number; // Shortened only by process-stop tests.
   /** The CLI's authenticated call: with it, the roles [[ship.notify]] names hear about each landed commit on their paths. */
   post?: (route: string, body: Record<string, unknown>) => Promise<any>;
 }
@@ -423,24 +427,6 @@ export interface ShipOutcome {
   base?: string;
   import_gaps?: string[];
   pr?: string;
-}
-
-/** Run a shell command, streaming nothing, capturing the tail of its output. stderr joins stdout inside the shell, so
- *  the capture keeps the order the command wrote in (two pipes read separately race). Given `onChild`, the command runs
- *  in a process group of its own, handed over so a caller can stop the whole group (the Merge station on SIGTERM). */
-export function runShell(command: string, cwd: string, log: Log, env: Record<string, string> = {}, onChild?: (child: ChildProcess) => void): Promise<{ code: number; output: string }> {
-  return new Promise((resolve) => {
-    const child = spawn("/bin/bash", ["-c", `exec 2>&1\n${command}`], { cwd, env: { ...process.env, CAST_SHIP: "1", ...env }, ...(onChild ? { detached: true } : {}) });
-    onChild?.(child);
-    let output = "";
-    const take = (b: Buffer) => { output = (output + b.toString()).slice(-200_000); };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
-    const started = Date.now();
-    const tick = setInterval(() => log(`  ... ${command.split(" ")[0]} still running (${Math.round((Date.now() - started) / 1000)}s)`), 60_000);
-    child.on("close", (code) => { clearInterval(tick); resolve({ code: code ?? 1, output }); });
-    child.on("error", (err) => { clearInterval(tick); resolve({ code: 127, output: String(err) }); });
-  });
 }
 
 /** The Codecast-Session trailer for a group's commit, when its session is team visible; else nothing. */
@@ -569,7 +555,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
   const problems = await validatePlan(root, plan);
   if (problems.length) return fail("plan", problems.join("\n"));
   const release = lock(gitDir);
-  let leased: (() => Promise<void>) | null = null;
+  let leased: Awaited<ReturnType<typeof checkoutLeaseSteps>> | null = null;
   try {
     const shipping = plan.groups.filter((g) => g.ship && g.paths.length);
     out.held = plan.groups.filter((g) => !g.ship && g.paths.length).map((g) => ({ group: g.id, paths: g.paths, ...(g.note ? { note: g.note } : {}) }));
@@ -596,7 +582,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     out.base = upstreamSha;
     if (tip === upstreamSha) {
       log("nothing to ship: upstream already holds everything");
-      if (spec.mode === "direct") out.level = await levelCheckout(root, tip, { rewritten: true });
+      if (spec.mode === "direct") out.level = await levelCheckout(root, tip, { rewritten: true, from: head });
       return { ...out, ok: true, stage: "done" };
     }
     log(`replayed ${(await linearCommits(root, upstreamSha, tip)).length} commit(s) onto ${upstream} (${upstreamSha.slice(0, 9)})`);
@@ -636,7 +622,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 4. Level the checkout onto the tip: the check below reads these files.
     out.stage = "level";
     const worktreeBase = new Map(changes.map((c) => [c.path, c.blob] as const));
-    const lv = await levelCheckout(root, tip, { rewritten: true, worktreeBase });
+    const lv = await levelCheckout(root, tip, { rewritten: true, from: head, worktreeBase });
     out.level = lv;
     if (!lv.ok) return fail("level", `${lv.reason}${lv.conflicts.length ? `: ${lv.conflicts.join(", ")}` : ""}`);
     log(`levelled the checkout to ${tip.slice(0, 9)} (${lv.written.length} written, ${lv.merged.length} merged, ${lv.absorbed.length + lv.kept.length} already here${lv.kept.length ? `, ${lv.kept.length} with newer edits kept` : ""})`);
@@ -670,14 +656,28 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
 
     // 6. Deploys that must precede the push (a backend the pushed client calls).
     const steps = opts.noDeploy ? [] : deploysFor(spec.deploy, shippedPaths);
-    if (opts.lease && steps.some((s) => s.stage === "before_push")) leased = await opts.lease(log);
-    for (const step of steps.filter((s) => s.stage === "before_push")) {
+    const beforePush = steps.filter((s) => s.stage === "before_push");
+    if (opts.lease && beforePush.length) leased = await checkoutLeaseSteps(gitDir, opts.lease, log, opts.stepStopMs);
+    for (const step of beforePush) {
       out.stage = "deploy";
       log(`deploying ${step.name}: ${step.run}`);
       const dirty = step.target ? await dirtyUnder(root, step.when) : 0;
-      const r = await runDeployStep((env) => exec(step.run, root, log, { ...shipEnv, CAST_SHIP_TIP: tip, ...env }));
-      out.deploys.push({ name: step.name, stage: step.stage, ok: r.code === 0, ...(step.target ? { target: step.target } : {}), ...(dirty ? { dirty } : {}), ...(r.code === 0 ? r.changes : {}), ...(r.code ? { output: r.output.slice(-6000) } : {}) });
-      if (r.code !== 0) return fail("deploy", `${step.name} failed before the push; nothing was pushed`);
+      if (leased && !await leased.held()) return fail("deploy", leased.lost());
+      const r = await runDeployStep(async (env) => {
+        const run = (progress: Record<string, string>, onChild?: (child: ChildProcess) => void) =>
+          exec(step.run, root, log, { ...shipEnv, ...env, ...progress }, onChild);
+        return leased ? leased.run(step.name, run, release) : run({});
+      });
+      // A shell can trap TERM and exit successfully even when its deploy was stopped.
+      const lost = leased?.lost() ?? "";
+      const failure = lost || (r.code !== 0 ? `${step.name} failed before the push; nothing was pushed` : "");
+      out.deploys.push({
+        name: step.name, stage: step.stage, ok: !failure,
+        ...(step.target ? { target: step.target } : {}),
+        ...(dirty ? { dirty } : {}),
+        ...(failure ? { output: (lost || r.output).slice(-6000) } : r.changes),
+      });
+      if (failure) return fail("deploy", failure);
     }
 
     // 7. Push; when upstream moved, replay onto it and level again.
@@ -685,6 +685,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     const [remote, branch] = [upstream.split("/")[0], upstream.split("/").slice(1).join("/")];
     let landedFrom = upstreamSha;  // what this push lands is landedFrom..tip; a push moves the tracking ref, so not read after
     for (let attempt = 0; ; attempt++) {
+      if (leased && !await leased.held()) return fail("push", leased.lost());
       const pushed = await gitPush(root, remote, `${tip}:refs/heads/${branch}`);
       if (pushed.ok) break;
       if (attempt >= 4) return fail("push", `push to ${upstream} kept failing (${pushed.error}); the commits are on the local branch and ship next time`);
@@ -694,9 +695,10 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
       if (now === before) return fail("push", `push to ${upstream} failed and upstream did not move: ${pushed.error}`);
       const again = await replayOnto(root, before, tip, upstream);
       if (!again.ok) return fail("push", `upstream moved and conflicts: ${again.reason}`);
+      const levelled = tip;
       tip = again.tip;
       landedFrom = now;
-      const lv2 = await levelCheckout(root, tip, { rewritten: true });  // the checkout already sits on the shipped content
+      const lv2 = await levelCheckout(root, tip, { rewritten: true, from: levelled });  // the checkout already sits on the shipped content
       if (!lv2.ok) return fail("level", `upstream moved; ${lv2.reason}`);
       log(`upstream moved; replayed onto ${now.slice(0, 9)}`);
     }
@@ -705,7 +707,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     await relabelCommits(root, upstreamSha, tip, out);
     await gitTry(root, ["update-ref", `refs/remotes/${upstream}`, tip]);
     log(`pushed ${tip.slice(0, 9)} to ${upstream}`);
-    await leased?.();
+    await leased?.release();
     leased = null;
     await notifySwept({ root, plan, out, from: landedFrom, tip, upstream, post: opts.post, log });
 
@@ -719,7 +721,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     }
     return { ...out, ok: true, stage: "done" };
   } finally {
-    await leased?.();
+    await leased?.release();
     release();
   }
 }

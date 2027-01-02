@@ -79,7 +79,7 @@ import { idleDigestOn } from "./lib/sessionNotify";
 import { performNeedsInputCheck } from "./notifications";
 import { watchersOf } from "./lib/sessionWatchers";
 import { vendorRefusalFor } from "./lib/vendorGuard";
-import { placedNeedsInput, refutedDone, routeSettledAsk, settleCheckRefusal, undoCorrection, type SilentSettle } from "./idleSummary";
+import { placedNeedsInput, refutedDone, routeSettledAsk, SETTLE_MAX_TOKENS, settleCheckRefusal, undoCorrection, type SilentSettle } from "./idleSummary";
 import { distinctShortRef } from "./conversationSessionLookup";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -97,7 +97,7 @@ export const TITLES_CAP_USD = 5;
 export const TITLE_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 400);
 export const CHECKS_CAP_USD = 2;
 /** The most one settle check can cost, reckoned the same way over settleRequest. */
-export const CHECK_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, 200);
+export const CHECK_WORST_USD = worstCaseCost(CHEAP_MODEL, 40_000, SETTLE_MAX_TOKENS);
 /** This many groups in a row with no answer mean the provider is refusing again. */
 const REFUSED_GROUPS = 3;
 

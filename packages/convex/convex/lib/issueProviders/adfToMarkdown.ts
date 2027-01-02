@@ -1,4 +1,4 @@
-// Atlassian Document Format to Markdown (docs/architecture/issue-sync.md S14).
+// Atlassian Document Format to Markdown (docs/architecture/issue-sync.md S15).
 //
 // Jira Cloud holds a description and a comment as an ADF document, a tree of
 // nodes. A task holds Markdown. This is the way in: every piece of text in the

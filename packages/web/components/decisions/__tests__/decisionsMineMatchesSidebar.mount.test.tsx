@@ -35,10 +35,17 @@ mock.module("next/navigation", () => ({
   useRouter: () => ({ push: (u: string) => { pushed.push(u); }, replace: (u: string) => { search = new URLSearchParams(u.split("?")[1] ?? ""); } }),
   useSearchParams: () => search, usePathname: () => "/decisions", useShellPathname: () => "/decisions", useParams: () => ({}),
 }));
+const { getFunctionName } = await import("convex/server");
+// A workspace nobody has answered a decision in: the live team feed and the older pages both answer with nothing.
+const NO_ANSWERS = { rows: [], capped: false };
+const client = {
+  query: async (fn: any) => (getFunctionName(fn) === "decisionTeamList:listAnsweredPage" ? { page: [], isDone: true, continueCursor: "" } : null),
+  mutation: async () => null,
+};
 const convexReact = await import("convex/react");
-mock.module("convex/react", () => ({ ...convexReact, useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => ({ query: async () => null, mutation: async () => null }) }));
+mock.module("convex/react", () => ({ ...convexReact, useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }), useQuery: () => undefined, useQueries: () => ({}), useMutation: () => async () => undefined, useConvex: () => client }));
 const noThrow = await import("../../../hooks/useQueryNoThrow");
-mock.module("../../../hooks/useQueryNoThrow", () => ({ ...noThrow, useQueryNoThrow: () => ({ data: undefined }) }));
+mock.module("../../../hooks/useQueryNoThrow", () => ({ ...noThrow, useQueryNoThrow: (fn: any, args: any) => ({ data: args !== "skip" && getFunctionName(fn) === "decisionTeamList:listForTeam" ? NO_ANSWERS : undefined }) }));
 
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../../store/inboxStore");

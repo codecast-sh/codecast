@@ -27,6 +27,7 @@ import { diffAgainstTask, dropUnmoved, type NormalizedComment, type NormalizedIs
 import * as api from "./kaneoApi";
 import { reloaded, remembered, rememberedUnless } from "./kaneoCache";
 import { sweepMissing } from "./kaneoSweep";
+import { KANEO_FIELDS } from "@codecast/shared/contracts/trackerFields";
 import {
   kaneoColumnFor,
   kaneoPriorityFor,
@@ -128,6 +129,8 @@ export async function readKaneoTask(
 export const kaneoAdapter: IssueProviderAdapter = {
   id: "kaneo",
   customEndpoint: true,
+  fields: KANEO_FIELDS,
+  fieldClock: "read",
 
   async connect(ctx, scope) {
     const found = await ctx.runQuery(internal.tokenConnectors.tokenConnectionFor, {
@@ -277,13 +280,13 @@ export const kaneoAdapter: IssueProviderAdapter = {
     return { ok: true, payload };
   },
 
-  async pull(conn, source, { resume, maxPages }, apply) {
+  async pull(conn, source, { resume, maxPages, withoutComments }, apply) {
     const projectId = source.external_id;
     const now = Date.now();
     const round = source.comment_round ?? 0;
     const firstPage = Math.max(1, resume.page ?? 1);
     let emails: Map<string, string> | undefined;
-    let commentReads = COMMENT_READS_PER_PULL;
+    let commentReads = withoutComments ? 0 : COMMENT_READS_PER_PULL;
     let boardSize = 0;
     let next: number | undefined;
     // Every id the board listed, kept while the one run can list all of it.

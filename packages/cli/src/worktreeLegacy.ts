@@ -1,11 +1,16 @@
 // The plain-git worktree path (daemon.ts createWorktree's fallback when a repo has
 // no workspace.toml): add the worktree under .codecast/worktrees, retrying git's
 // lock contention, and copy the setup files a checkout needs.
+import { MANIFEST_REL_PATH, ManifestError, readManifestFile } from "./workspace/manifest.js";
+import { copySetupEntry } from "./workspace/copy.js";
+import { leftOutNames } from "./workspace/leftOut.js";
+import { hasStarters } from "./workspace/starter.js";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
 import { worktreeDiskRefusal } from "./diskFull.js";
+import { makeWorktreesDir } from "./workspace/worktreesDir.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
@@ -101,7 +106,74 @@ export function halfMadeWorktree(worktreePath: string, name: string): string {
   return `${worktreePath} exists but git does not see it as a checkout of its own (a half-made worktree, with no .git link); remove it (cast ws destroy ${name}) and start again`;
 }
 
+/**
+ * Throw when the folder at `worktreePath` is there and is no checkout of its own. Asked before anything resets, cleans or
+ * commits in a worktree found by its path: git would do it to the checkout around the folder. One that is gone passes.
+ */
+export function requireOwnCheckout(worktreePath: string, name = path.basename(worktreePath)): void {
+  if (fs.existsSync(worktreePath) && !ownCheckout(worktreePath)) throw new Error(halfMadeWorktree(worktreePath, name));
+}
+
+/**
+ * Why this repository may not take the legacy route, or null: one that names [setup.starter] files (here or in its main
+ * checkout), or may in a manifest that cannot be read, makes trees only through acquire, which writes them; the legacy
+ * copy would bring the private files instead.
+ */
+export function legacyRouteRefusal(repoRoot: string): string | null {
+  try {
+    return hasStarters(repoRoot) ? "this repository names [setup.starter] files, which only cast ws acquire writes" : null;
+  } catch (err) {
+    if (!(err instanceof ManifestError)) throw err;
+    return `the workspace manifest cannot be read and speaks of starter files, so no worktree is made: ${err.message}`;
+  }
+}
+
+/**
+ * The daemon's worktree create. Two routes:
+ *   1. With .codecast/workspace.toml: the workspace module (manifest-driven copy, starters, install, hooks, contract),
+ *      projected to the WorktreeResult shape.
+ *   2. LEGACY: a plain git worktree and a .wt-setup-files copy, for repositories that never opted in, and as a fallback
+ *      when the first route fails, except where legacyRouteRefusal says that copy would be wrong.
+ */
+export async function createWorktreeEitherRoute(
+  repoRoot: string,
+  name: string,
+  opts: { log: (message: string) => void; onManifest?: () => void },
+): Promise<WorktreeResult | { error: string }> {
+  const { log } = opts;
+  let newPathError: string | undefined;
+  if (fs.existsSync(path.join(repoRoot, ".codecast/workspace.toml"))) {
+    try {
+      opts.onManifest?.();
+      const ws = await import("./workspace/index.js");
+      const result = await ws.acquireWorkspace(repoRoot, name);
+      log(`[WORKTREE] new-path: ${name} state=${result.workspace.state} detected=${result.workspace.manifest.detected ?? "none"}`);
+      if (result.workspace.state === "ready") return ws.toWorktreeResult(result.workspace);
+      // Broken contract: log details and fall through to legacy as safety net.
+      const failures = result.workspace.contract?.checks
+        .filter((c) => !c.ok)
+        .map((c) => `${c.name}${c.reason ? `: ${c.reason}` : ""}`)
+        .join("; ");
+      newPathError = `workspace ${name} is broken: ${failures}`;
+      log(`[WORKTREE] new-path ${name} broken, falling back. failures: ${failures}`);
+    } catch (err) {
+      newPathError = (err as Error).message;
+      log(`[WORKTREE] new-path ${name} threw, falling back: ${newPathError}`);
+    }
+  }
+  const refusal = legacyRouteRefusal(repoRoot);
+  if (refusal) {
+    log(`[WORKTREE] ${name}: no legacy route: ${refusal}`);
+    return { error: newPathError ?? refusal };
+  }
+  const legacy = createWorktreeLegacy(repoRoot, name, log);
+  // The workspace's own error says why far better than the legacy retry's.
+  return "error" in legacy && newPathError ? { error: newPathError } : legacy;
+}
+
 export function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): WorktreeResult | { error: string } {
+  const refusal = legacyRouteRefusal(repoRoot);
+  if (refusal) return { error: refusal };
   const worktreeDir = path.join(repoRoot, CODECAST_WORKTREE_DIR);
   const worktreePath = path.join(worktreeDir, name);
   const branchName = `codecast/${name}`;
@@ -127,7 +199,7 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
   const full = worktreeDiskRefusal(repoRoot);
   if (full) return { error: full };
 
-  fs.mkdirSync(worktreeDir, { recursive: true });
+  makeWorktreesDir(repoRoot);
 
   // Retry loop to handle concurrent git lock contention
   let created = false;
@@ -158,7 +230,7 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
     return { error: (e?.stderr?.toString().trim() || e?.message || String(lastErr)).split("\n").find((l) => /^(fatal|error):/.test(l.trim())) ?? (e?.message || String(lastErr)).split("\n")[0] };
   }
 
-  copySetupFiles(repoRoot, worktreePath);
+  copySetupFiles(repoRoot, worktreePath, log);
 
   return {
     worktreePath,
@@ -177,12 +249,22 @@ function assignPortIndex(repoRoot: string): number {
   return Math.min(existing.length - 1, 9);
 }
 
-function copySetupFiles(mainRoot: string, worktreePath: string): void {
+function copySetupFiles(mainRoot: string, worktreePath: string, log: (msg: string) => void): void {
+  // A written copy list wins whatever its length, `copy = []` included; a manifest that is there but cannot be read
+  // copies nothing. Only no file, or no copy key, keeps .wt-setup-files or the .env defaults.
+  const manifestFile = path.join(mainRoot, MANIFEST_REL_PATH);
+  const manifest = readManifestFile(manifestFile);
+  if (manifest.kind === "unreadable") {
+    log(`[WORKTREE] ${manifestFile} cannot be read, so no setup files were copied`);
+    return;
+  }
+  const written = manifest.kind === "read" && manifest.manifest.setup.copyWritten ? manifest.manifest.setup.copy : null;
   const configFile = path.join(mainRoot, ".wt-setup-files");
-  const patterns = fs.existsSync(configFile)
+  const patterns = written ?? (fs.existsSync(configFile)
     ? fs.readFileSync(configFile, "utf-8").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#"))
-    : [".env", ".env.local"];
+    : [".env", ".env.local"]);
 
+  const names = leftOutNames(mainRoot);
   for (const pattern of patterns) {
     const src = path.join(mainRoot, pattern);
     const dest = path.join(worktreePath, pattern);
@@ -190,8 +272,10 @@ function copySetupFiles(mainRoot: string, worktreePath: string): void {
     try {
       const destDir = path.dirname(dest);
       fs.mkdirSync(destDir, { recursive: true });
-      if (fs.statSync(src).isDirectory()) {
-        execSync(`cp -r ${JSON.stringify(src)} ${JSON.stringify(dest)}`, { stdio: "ignore" });
+      if (names.length) {
+        copySetupEntry(src, dest, pattern, names, 0, (held) => log(`[WORKTREE] ${held.message}`));
+      } else if (fs.statSync(src).isDirectory()) {
+        fs.cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
       } else {
         fs.copyFileSync(src, dest);
       }

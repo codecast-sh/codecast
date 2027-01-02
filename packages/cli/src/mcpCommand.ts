@@ -22,16 +22,16 @@ import { fmt } from "./colors.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { JSON_OPTION, ago, emit, fail } from "./externalDataCli.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
-import { lineDefaults } from "./lineScope.js";
 import { webBaseUrl } from "./config/readLocalConfig.js";
 import { registerMcpGatewayCommands, type McpDeps } from "./mcpGatewayCommand.js";
 import { loadWorkspaceRoster, resolveWorkspaceForWrite, workspaceLabel } from "./resolveWorkspace.js";
+import { workspaceForWrite } from "./writeWorkspace.js";
 import { MCP_DEFAULT_AUTH_SCHEME, authHeaderProblem, authSchemeProblem, keyValueProblem, serverNameProblem, clipWellFormed, stripUnsafeText, type McpServerRow, type McpToolRow } from "@codecast/shared/contracts/mcpServers";
 
 /** Where a person turns a tool on: Settings, Shared MCP servers. */
 export const MCP_SETTINGS_PATH = "/settings/mcp-servers";
 
-const TEAM_OPTION = ["--team <name|id|personal>", "The workspace: for a name more than one of yours holds, or where an add goes (default: the repo profile's team, else your active team, else personal)"] as const;
+const TEAM_OPTION = ["--team <name|id|personal>", "The workspace: for a name more than one of yours holds, or where an add goes (default: this session's own; in your own shell the repo profile's team, else your active team, else personal)"] as const;
 const PERSONAL_OPTION = ["--personal", "The same as --team personal"] as const;
 type Pick = { team?: string; personal?: boolean };
 type Where = { team_id?: string; personal?: true };
@@ -51,9 +51,8 @@ async function readWhere(deps: PublishDeps, o: Pick): Promise<Where> {
 
 /** Where an add lands, resolved the way every CLI write resolves, then said out loud by the caller. */
 async function writeWhere(deps: PublishDeps, o: Pick): Promise<{ where: Where; label: string }> {
-  const roster = await loadWorkspaceRoster(async () => await apiPost(deps, "/cli/teams", {}, { read: true }));
   try {
-    const ws = resolveWorkspaceForWrite(roster, (o.personal ? "personal" : o.team) || lineDefaults().team);
+    const { ws } = await workspaceForWrite(deps, o.personal ? "personal" : o.team, { profile: true });
     return { where: ws.kind === "team" ? { team_id: ws.teamId } : { personal: true }, label: workspaceLabel(ws) };
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));

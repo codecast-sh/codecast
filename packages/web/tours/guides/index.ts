@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazy } from "../../lib/lazyNamed";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 
 export { GuideLayer } from "./GuideLayer";

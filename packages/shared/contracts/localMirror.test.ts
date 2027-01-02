@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mirrorLaptops, repoNameOf } from "./localMirror";
+import { groupSyncSkipped, mirrorLaptops, repoNameOf, syncFetchable } from "./localMirror";
 
 const now = 1_000_000;
 const devices = [
@@ -22,4 +22,13 @@ test("laptops holding the repo, online first, the seeding laptop first among the
     { device_id: "mac", root: "/Users/a/src/codecast", online: true },
     { device_id: "old-mac", root: "/Users/a/src/codecast", online: false },
   ]);
+});
+
+test("a credential file is named however many larger files stayed, and is never offered for fetching", () => {
+  const key = { path: "packages/convex/.env.local", reason: "credential" as const };
+  const films = Array.from({ length: 9 }, (_, i) => ({ path: `${i}.mp4`, reason: "media" as const, bytes: 1048576 * (i + 1) }));
+  const g = groupSyncSkipped([...films, key]);
+  expect(g.named.map((s) => s.path)).toEqual([key.path, "8.mp4", "7.mp4", "6.mp4", "5.mp4", "4.mp4", "3.mp4", "2.mp4"]);
+  expect(g.more).toBe(2);
+  expect([syncFetchable(films), syncFetchable([...films, key]), syncFetchable([key])]).toEqual(["all", "some", "none"]);
 });

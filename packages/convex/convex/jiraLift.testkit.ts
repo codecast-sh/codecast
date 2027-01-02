@@ -58,7 +58,7 @@ export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeSt
   return st;
 }
 
-/** Every table of the database, as one string: for "this text is nowhere". The records Convex keeps of a scheduled job's arguments are the system's own and not in it (issue-sync.md S14, "Not reached"). */
+/** Every table of the database, as one string: for "this text is nowhere". The records Convex keeps of a scheduled job's arguments are the system's own and not in it (issue-sync.md S15, "Not reached"). */
 export async function everywhere(w: Awaited<ReturnType<typeof world>>, _taskId?: any, skip: string[] = []): Promise<string> {
   // The sync log's outbox writes its rows a moment after a save, on a timer: what a save left there is looked at once it has been delivered, not when the machine is fast enough.
   await settle();

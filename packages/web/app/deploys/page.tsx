@@ -5,7 +5,7 @@ import { AuthGuard } from "../../components/AuthGuard";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { DeploysPage } from "../../components/deploys/DeploysPage";
-import { FOCUS_PARAMS, LINK_PARAMS, focusOf, mineOf, viewOf } from "../../lib/deploys/focus";
+import { FOCUS_PARAMS, LINK_PARAMS, everyViewOf, focusOf, mineOf, viewOf } from "../../lib/deploys/focus";
 import { useRememberedFilters } from "../../lib/rememberedFilters";
 
 export default function DeploysRoute() {
@@ -19,7 +19,7 @@ export default function DeploysRoute() {
     <AuthGuard>
       <DashboardLayout>
         <ErrorBoundary name="Deploys">
-          <DeploysPage key={linkKey} initialTarget={params.get("target")} initialTeam={params.get("team")} initialDeploy={params.get("deploy")} initialFocus={focus} initialShow={viewOf(opened, focus)} initialMine={mineOf(opened)} initialRepo={params.get("repo")} initialProjects={params.get("projects")} />
+          <DeploysPage key={linkKey} initialTarget={params.get("target")} initialTeam={params.get("team")} initialDeploy={params.get("deploy")} initialFocus={focus} initialShow={viewOf(opened, focus)} initialMine={mineOf(opened)} initialView={everyViewOf(opened)} initialRepo={params.get("repo")} initialProjects={params.get("projects")} />
         </ErrorBoundary>
       </DashboardLayout>
     </AuthGuard>

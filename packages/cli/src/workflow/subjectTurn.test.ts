@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ENDED_QUIET_MS, PUSHED_QUIET_MS, SubjectTurn } from "./subjectTurn";
+import { ENDED_QUIET_MS, PUSHED_QUIET_MS, PUSHED_REPLY_QUIET_MS, SubjectTurn } from "./subjectTurn";
 
 const MIN = 60_000;
 
@@ -211,6 +211,36 @@ describe("when the run's subject has answered its brief", () => {
     to("12:07:10");
     expect(await t.atWork(row, false, 10, utc("12:00:30"))).toBe(false);
     expect(t.state(row)).toBe("dormant");
+  });
+
+  // chg-40, Fix CI: jx788yr pushed at 08:05:37 and said so at 08:05:45, its background checks still going. A notice about
+  // another of its changes at 08:15:20 started the wait over, and the run went on at 08:37.
+  test("chg-40: a push and a final reply answer after PUSHED_REPLY_QUIET_MS, before the next notice starts a turn", async () => {
+    const { t, s, to } = day(["45ed3a1", "fa60874"], "08:03:52");
+    await t.begin();
+    s.count = 30;
+    const row = { work_state: "working", agent_status: "waiting", message_count: 30, ts: utc("08:05:45") };
+    // Its last word calls a tool: the turn goes on, and only the long window counts.
+    s.tail = [{ role: "assistant", timestamp: iso("08:05:39"), tool_calls: [{}] }];
+    to("08:05:50");
+    expect(await t.atWork(row, false, 10, utc("08:03:52"))).toBe(true);
+    to("08:10:00");
+    expect(await t.atWork(row, false, 10, utc("08:03:52"))).toBe(true);
+    s.tail = [{ role: "assistant", timestamp: iso("08:10:05") }];
+    to("08:11:00");
+    expect(await t.atWork(row, false, 10, utc("08:03:52"))).toBe(true);
+    to(new Date(utc("08:10:05") + PUSHED_REPLY_QUIET_MS).toISOString().slice(11, 19));
+    expect(await t.atWork(row, false, 10, utc("08:03:52"))).toBe(false);
+    expect(t.state(row)).toBe("dormant");
+  });
+
+  test("a final reply with no push still leaves the run waiting for the background work", async () => {
+    const { t, s, to } = day(["a"], "12:00:00");
+    await t.begin();
+    s.count = 30;
+    s.tail = [{ role: "assistant", timestamp: iso("12:02:00") }];
+    to("12:40:00");
+    expect(await t.atWork({ work_state: "working", agent_status: "waiting", message_count: 30, ts: utc("12:39:00") }, false, 10, utc("12:00:30"))).toBe(true);
   });
 
   test("after a push, the quiet window counts the subject's own messages, never what others send it", async () => {

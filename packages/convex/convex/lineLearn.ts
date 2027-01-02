@@ -94,7 +94,7 @@ export async function learnFromCardGate(ctx: any, row: Doc<"session_decisions">,
     ...(task.project_id ? { project: String(task.project_id) } : {}),
     ...LESSON_SIGNAL,
     fingerprint: lessonFingerprint(task.short_id, note),
-    title: `Prevent what ${chosen} on ${task.short_id} caught: ${firstLine(note, 160)}`,
+    title: `Prevent what ${chosen} caught: ${firstLine(note, 160)}`,
     detail_md: `${note}\n\nFrom the card on ${task.short_id} (${task.title}), answered ${chosen}.`,
     subject: task.short_id,
   });

@@ -1,4 +1,4 @@
-// A push that fails half way: what landed is stamped and only the rest is retried (issue-sync.md S14).
+// A push that fails half way: what landed is stamped and only the rest is retried (issue-sync.md S15).
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { adf, fakeJira } from "./lib/issueProviders/jira.testkit";

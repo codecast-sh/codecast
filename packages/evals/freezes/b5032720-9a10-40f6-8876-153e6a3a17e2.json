@@ -1,0 +1,26 @@
+{
+  "name": "guidance state-colleague-with-no-wake",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:state-colleague-with-no-wake"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:state-colleague-with-no-wake",
+    "title": "guidance state-colleague-with-no-wake"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/state-colleague-with-no-wake.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b5032720-9a10-40f6-8876-153e6a3a17e2",
+  "createdAt": "2027-01-01T17:45:59.995Z"
+}

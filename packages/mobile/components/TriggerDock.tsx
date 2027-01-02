@@ -3,11 +3,13 @@ import * as Haptics from 'expo-haptics';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { Text as RNText } from '@/components/Themed';
 import { useRouter } from 'expo-router';
-import { Spacing, themedStyles } from '@/constants/Theme';
+import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { taskDisplayTitle, isTriggerFailing, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
+import { usePausedRunGoing } from '@codecast/web/hooks/usePausedRunGoing';
+import { taskDisplayTitle, runNowOffered, triggerEndWords, type TriggerRow, type TaskRow } from '@codecast/web/components/triggerTasks';
 import { describeTaskCadence, fmtClock, taskStateLabel } from '@codecast/web/components/triggerCadence';
+import { dockDot } from '@/lib/cardBars';
 
 // The phone's armed schedules — the twin of GlobalSessionPanel's TriggerDock.
 // The sessions those schedules quietly drive are absorbed behind them (see
@@ -35,6 +37,7 @@ export function stampTriggersSeen(): void {
 }
 
 export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
+  useTheme();
   const router = useRouter();
   const ending = triggerEndWords('cancel', 'Trigger');
   const now = useCoarseNow(30_000);
@@ -47,7 +50,7 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
     const paused = task.status === 'paused';
     showActionSheet(taskDisplayTitle(task), [
       ...(openId ? [{ label: 'Open session', onPress: () => router.push(`/session/${openId}`) }] : []),
-      { label: 'Run now', onPress: () => act(task._id, 'runNow') },
+      ...(runNowOffered(task) ? [{ label: 'Run now', onPress: () => act(task._id, 'runNow') }] : []),
       { label: paused ? 'Resume' : 'Pause', onPress: () => act(task._id, paused ? 'resume' : 'pause') },
       {
         label: ending.label,
@@ -78,7 +81,7 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
             delayLongPress={350}
           >
             <RNView style={styles.rowMain}>
-              {isTriggerFailing(task) && <RNView style={styles.failDot} />}
+              <StateDot task={task} />
               <RNText style={styles.rowTitle} numberOfLines={1}>
                 {taskDisplayTitle(task)}
               </RNText>
@@ -101,6 +104,12 @@ export function TriggerRows({ rows }: { rows: TriggerRow[] }) {
   );
 }
 
+/** The dot before a trigger's name (lib/cardBars dockDot): green while a run goes, red after a failed one. */
+function StateDot({ task }: { task: TaskRow }) {
+  const dot = dockDot(task, usePausedRunGoing(task));
+  return dot ? <RNView style={dot === 'running' ? styles.liveDot : styles.failDot} /> : null;
+}
+
 const styles = themedStyles((Theme) => StyleSheet.create({
   rows: {
     backgroundColor: Theme.bgAlt,
@@ -121,6 +130,12 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     height: 6,
     borderRadius: 3,
     backgroundColor: Theme.red,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Theme.green,
   },
   rowTitle: {
     flex: 1,

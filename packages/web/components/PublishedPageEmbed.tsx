@@ -1,12 +1,16 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useMutation } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { Link as LinkIcon, Link2, ArrowUpRight, AppWindow, Check, ChevronDown, ChevronUp, ChevronsDownUp, ChevronsUpDown, Columns2, MessageSquarePlus } from "lucide-react";
 import { toast } from "sonner";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { usePageInfo } from "../hooks/usePageInfo";
 import { hasStoredAuthToken } from "../lib/localAuth";
-import { adoptFrame, claimFrame, frameKey, frameLoaded, hasParkedFrame, makePageFrame, placeFrame, preloadFrame, releaseFrame, type PageHeight } from "../lib/pageFramePool";
+import { frameKey, hasParkedFrame, preloadFrame, type PageHeight } from "../lib/pageFramePool";
+import { PooledFrame } from "./PooledFrame";
+import { usePageBody } from "../hooks/usePageBody";
+import { keptDocument, PAGE_DRAWN_MESSAGE } from "../lib/pageBodies";
+import { keepableVersion } from "../lib/pageConfirmed";
 import { useTheme } from "./ThemeProvider";
 import { linkPreviewStale } from "@codecast/convex/convex/lib/linkPreviewMeta";
 import { PAGE_GATE_MESSAGE, PAGE_HEIGHT_MESSAGE } from "../../shared/render/pageTheme";
@@ -23,7 +27,7 @@ import { copyToClipboard } from "../lib/utils";
 import { CopyLinkButton } from "./CopyLinkButton";
 import { isDesktop } from "../lib/desktop";
 import { openBrowserPane } from "../lib/stage";
-import { pageEmbedSrc, pageFrameSrc, pageOpenUrl, pageShareUrl } from "../lib/publishedPageUrls";
+import { pageEmbedSrc, canvasPageUrl, pageOpenUrl, pageShareUrl } from "../lib/publishedPageUrls";
 import { claudeArtifactUrl, entityRoute } from "../lib/entityLinks";
 import { FeatureUpsell } from "./agentFeatures/FeatureUpsell";
 import { ClaudeIcon } from "./BrandIcons";
@@ -252,7 +256,8 @@ function Tool({ label, onClick, pressed, className = "", children }: {
 /** A page's verbs: comment on it (where the viewer can reply in this thread),
  *  copy its share link, open it beside your work, open it in a tab, install
  *  it as a desktop app. */
-export function PublishedPageActions({ slug, title, notes }: {
+export function PublishedPageActions({ slug, title, notes, version }: {
+  version?: number;
   slug: string;
   /** The page's title, for the install fallback when the app info has not come. */
   title?: string;
@@ -287,7 +292,7 @@ export function PublishedPageActions({ slug, title, notes }: {
       </Tool>
       {/* The pane frames the SERVING origin, so the page arrives under its own
           sandbox CSP and the share page's chrome does not wrap it twice. */}
-      <Tool label="Open beside your work" onClick={() => openBrowserPane({ kind: "url", url: pageFrameSrc(slug) })}>
+      <Tool label="Open beside your work" onClick={() => openBrowserPane({ kind: "url", url: canvasPageUrl(slug, version) })}>
         <Columns2 className="h-3.5 w-3.5" />
       </Tool>
       <Tool label="Open in a new tab" onClick={() => window.open(pageOpenUrl(slug), "_blank", "noopener,noreferrer")}>
@@ -440,74 +445,6 @@ function useReportedHeight(frameRef: RefObject<HTMLIFrameElement | null>) {
   return { ...height, replay };
 }
 
-/** The page's iframe. A frame for the same page parked a moment ago (lib/pageFramePool) is moved in still loaded;
- *  otherwise the embed renders its own, which the pool adopts, and either way the frame is parked on unmount for the
- *  next embed of that page. Keyed by `src` by its parent: a new address is a new frame. */
-function PooledFrame({ src, poolKey, title, frameRef, onLoad, onHeight }: {
-  src: string;
-  /** The page version this address shows (frameKey), null while unconfirmed: what the pool keeps the frame under. */
-  poolKey: string | null;
-  title: string;
-  frameRef: RefObject<HTMLIFrameElement | null>;
-  onLoad: () => void;
-  onHeight: (h: PageHeight) => void;
-}) {
-  const slotRef = useRef<HTMLSpanElement>(null);
-  const ownRef = useRef<HTMLIFrameElement>(null);
-  const keyRef = useRef(poolKey);
-  keyRef.current = poolKey;
-  const loadRef = useRef(onLoad);
-  loadRef.current = onLoad;
-  // Decided once, at mount: render a frame of our own unless one waits parked.
-  const [parkedAtMount] = useState(() => hasParkedFrame(poolKey));
-  useLayoutEffect(() => {
-    const slot = slotRef.current;
-    if (!slot) return;
-    const claimed = claimFrame(keyRef.current);
-    // A frame was parked at render but another embed of the same page took it first: this one builds its own.
-    const built = !claimed && !ownRef.current ? makePageFrame(src) : null;
-    const frame = claimed?.frame ?? ownRef.current ?? built;
-    if (!frame) return;
-    if (built) {
-      slot.appendChild(built);
-      adoptFrame(built, false);
-    } else if (claimed) {
-      // Parked within this same commit (the embed remounted): the parked frame is further along than the one this
-      // render started, so that one stops and leaves. React only removes the slot around it, never the frame itself.
-      const own = ownRef.current;
-      if (own && own !== frame) {
-        own.src = "about:blank";
-        own.remove();
-      }
-      placeFrame(frame, slot);
-    } else adoptFrame(frame);
-    frame.title = title;
-    (frameRef as { current: HTMLIFrameElement | null }).current = frame;
-    const onFrameLoad = () => { frameLoaded(frame); loadRef.current(); };
-    frame.addEventListener("load", onFrameLoad);
-    if (claimed?.height) onHeight(claimed.height);
-    if (claimed?.loaded) loadRef.current();
-    return () => {
-      frame.removeEventListener("load", onFrameLoad);
-      if (frameRef.current === frame) (frameRef as { current: HTMLIFrameElement | null }).current = null;
-      releaseFrame(frame, keyRef.current);
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return (
-    <span ref={slotRef} className="block h-full w-full">
-      {!parkedAtMount && (
-        <iframe
-          ref={ownRef}
-          src={src}
-          className="page-embed__frame block h-full w-full"
-          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
-          title={title}
-        />
-      )}
-    </span>
-  );
-}
-
 /**
  * Block-level inline embed of a published page, frameless in the thread.
  * Rendered for a publish URL standing alone on its own line in message
@@ -575,14 +512,16 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   const frameHeight = whole && reported && dragged == null ? reported : Math.min(content, dragged ?? (expanded ? short * EMBED_EXPAND_FACTOR : short));
   const { theme, onLoad: onThemeLoad } = useFrameTheme(frameRef, { blend: true });
   const notes = usePageNotes(frameRef, slug, meta?.title || "Published page");
-  // The page is shown the moment it is there: the frame's own load event, or
-  // the page reporting its painted height, whichever comes first. Neither waits
+  // The page is shown the moment it is there: the frame's own load event, the
+  // page reporting its painted height, or a kept page saying it is drawn, whichever comes first. None waits
   // on a timer, which a background tab holds back for a minute; the theme rides
   // the address, so the first paint already matches. What loaded is the address
   // it loaded, so a frame started before the page's info was known shows only
   // once that info says it was the right address.
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const srcRef = useRef("");
+  const loadedRef = useRef<string | null>(null);
+  loadedRef.current = loadedSrc;
   const onLoad = useCallback(() => {
     onThemeLoad();
     notes?.onLoad();
@@ -606,11 +545,20 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   if (!baseVersion && version) setBaseVersion(version);
   const src = pageEmbedSrc(slug, mountTheme, keys, mountVersion || version > baseVersion ? version : undefined);
   srcRef.current = src;
+  const poolKey = confirmed ? frameKey(src, meta?.version) : null;
+  // A page kept on this machine draws from its body. One already started at the bare address, or parked, goes on.
+  // Decided once per address: claiming the parked frame empties its place in the pool.
+  const parked = useMemo(() => hasParkedFrame(poolKey), [src]); // eslint-disable-line react-hooks/exhaustive-deps
+  const kept = usePageBody(slug, src.endsWith(`&r=v${version}`) && !parked ? keepableVersion(meta) : undefined, () => loadedRef.current === src);
+  const frameContent = useMemo(() => (kept ? { src, srcDoc: keptDocument(kept, src) } : { src }), [src, kept]);
   // A frame started before the page's info arrived shows the moment it loads, unless what loaded was a gate (it says
   // so: PAGE_GATE_MESSAGE): then it waits for the info, which brings the tokens past it or says the reader has none.
   const [gateSrc, setGateSrc] = useState<string | null>(null);
   useEventListener("message", useCallback((e: MessageEvent) => {
-    if (frameRef.current && e.source === frameRef.current.contentWindow && (e.data as { type?: unknown } | null)?.type === PAGE_GATE_MESSAGE) setGateSrc(srcRef.current);
+    if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
+    const type = (e.data as { type?: unknown } | null)?.type;
+    if (type === PAGE_GATE_MESSAGE) setGateSrc(srcRef.current);
+    if (type === PAGE_DRAWN_MESSAGE) setLoadedSrc(srcRef.current);
   }, []));
   const loaded = loadedSrc === src && (confirmed || gateSrc !== src);
   const agent = usePageAgent(slug, !collapsed && !!meta && !meta.gated);
@@ -625,17 +573,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
   if (info?.missing || locked) {
     return (
       <ReadyNow onReady={onReady}>
-      <span className="not-prose my-3 flex max-w-md flex-col gap-1 rounded-md border border-dashed border-sol-border bg-sol-bg-alt px-3 py-2 text-xs" data-page-embed-note={locked ? "locked" : "missing"}>
-        <span className="text-sol-text-dim">{locked ? "Protected page: open it to enter its password" : "Published page unavailable"}</span>
-        <a
-          href={pageOpenUrl(slug)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="break-all modern:font-mono text-sol-text-dim hover:text-sol-blue"
-        >
-          {pageShareUrl(slug)}
-        </a>
-      </span>
+        <PageNote slug={slug} state={locked ? "locked" : "missing"} />
       </ReadyNow>
     );
   }
@@ -659,7 +597,7 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
         setLoadedSrc(null);
         setCollapsed((v) => !v);
       }}
-      actions={<PublishedPageActions slug={slug} title={meta?.title} notes={notes} />}
+      actions={<PublishedPageActions slug={slug} version={meta?.version} title={meta?.title} notes={notes} />}
       expand={canToggle && !(whole && reported) && !fill ? { expanded: tall, onToggle: toggleExpand } : undefined}
       grip={
         <span className="page-embed__grip" onDoubleClick={() => { setDragged(null); setExpanded(false); }} title="Drag to resize, double-click to fit">
@@ -667,8 +605,31 @@ function PublishedPageFrame({ slug, caption, height, decision, whole = false, fi
         </span>
       }
     >
-      <PooledFrame key={src} src={src} poolKey={confirmed ? frameKey(src, meta?.version) : null} title={title} frameRef={frameRef} onLoad={onLoad} onHeight={replayHeight} />
+      {kept !== undefined && <PooledFrame key={src} content={frameContent} poolKey={poolKey} title={title} frameRef={frameRef} onLoad={onLoad} onHeight={replayHeight} />}
     </FramelessPage>
+  );
+}
+
+const PAGE_NOTE = {
+  locked: "Protected page: open it to enter its password",
+  missing: "Published page unavailable",
+  failed: "The page did not load here",
+};
+
+/** Where a page that cannot be shown would be: what is wrong with it, and its link. */
+export function PageNote({ slug, state }: { slug: string; state: keyof typeof PAGE_NOTE }) {
+  return (
+    <span className="not-prose my-3 flex max-w-md flex-col gap-1 rounded-md border border-dashed border-sol-border bg-sol-bg-alt px-3 py-2 text-xs" data-page-embed-note={state}>
+      <span className="text-sol-text-dim">{PAGE_NOTE[state]}</span>
+      <a
+        href={pageOpenUrl(slug)}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="break-all modern:font-mono text-sol-text-dim hover:text-sol-blue"
+      >
+        {pageShareUrl(slug)}
+      </a>
+    </span>
   );
 }
 
@@ -721,7 +682,7 @@ export function PublishedPagePill({ slug, href, label }: { slug: string; href: s
       title={meta?.title || href}
       href={pageOpenUrl(slug, href)}
       hoverClass="hover:border-sol-violet/50"
-      pane={{ url: pageFrameSrc(slug) }}
+      pane={{ url: canvasPageUrl(slug, meta?.version) }}
     />
   );
 }
@@ -843,10 +804,10 @@ type LinkPreviewRow = {
  *  none or it has gone stale. Enrichment only: the card renders the bare
  *  address until the row arrives. */
 function useLinkPreview(url: string): LinkPreviewRow | null | undefined {
-  const { data } = useQueryNoThrow(api.linkPreviews.get, { url });
+  const { data, live } = useStoredQuery(api.linkPreviews.get, { url });
   const request = useMutation(api.linkPreviews.request);
   const row = data as LinkPreviewRow | null | undefined;
-  const stale = row !== undefined && linkPreviewStale(row, Date.now());
+  const stale = live && row !== undefined && linkPreviewStale(row, Date.now());
   useWatchEffect(() => {
     if (stale) void request({ url }).catch(() => {});
   }, [stale, url, request]);

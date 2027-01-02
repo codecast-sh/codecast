@@ -4,7 +4,8 @@
 // protection, then deduped by event_id so a Slack retry can't double-wake.
 import { httpAction } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { hmacSha256Hex, timingSafeEqualHex } from "./hmac";
+import { signedUnder } from "./hmac";
+import { previousSecret } from "./previousSecret";
 
 export const slackWebhook = httpAction(async (ctx, request) => {
   const signature = request.headers.get("X-Slack-Signature");
@@ -24,7 +25,7 @@ export const slackWebhook = httpAction(async (ctx, request) => {
   if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) {
     return new Response(JSON.stringify({ error: "Stale timestamp" }), { status: 401 });
   }
-  if (!timingSafeEqualHex(signature, "v0=" + (await hmacSha256Hex(secret, `v0:${timestamp}:${body}`)))) {
+  if (!(await signedUnder(`v0:${timestamp}:${body}`, signature, secret, previousSecret("SLACK_SIGNING_SECRET"), "v0="))) {
     return new Response(JSON.stringify({ error: "Invalid signature" }), { status: 401 });
   }
 

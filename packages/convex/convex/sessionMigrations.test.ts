@@ -1,3 +1,4 @@
+import { landedStage, RESUME_STILL_QUEUED } from "@codecast/shared/contracts/moveRehearsal";
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import {
@@ -11,12 +12,13 @@ import {
   performCheckoutHolder,
   performReapStale,
   performRunHere,
-  performRetryFailed,
 } from "./sessionMigrations";
+import { performRetryFailed } from "./lib/heldMoves";
 import { settleLateResume, reissueWaitingMigrations } from "./lib/migrationReissue";
 import { isStaleMigration, planMigration, STALE_MIGRATION_MS, summarizeBatch } from "./lib/sessionMigrationPlan";
 import { canDaemonSeePendingMessage } from "./pendingMessages";
 import { templateMoveRefusal } from "./lib/templateHost";
+import { MOVE_INTERRUPT_MESSAGE } from "@codecast/shared/contracts";
 import { performReassignToDevice } from "./devices";
 import { performResumeWithoutSource } from "./sessionMigrationResume";
 
@@ -357,6 +359,18 @@ describe("beginSession — the fence", () => {
     expect(rowsOf(db)[0]).toMatchObject({ status: "failed", error: "the session was closed" });
   });
 
+  test("so does one closed in the middle of a turn, and a fire-and-forget session's birth hide is no close", async () => {
+    const hide = { inbox_closed_at: 7, inbox_stashed_at: 7, inbox_stash_hidden: true };
+    for (const [more, ok] of [[{ started_at: 5 }, false], [{ started_at: 5, fire_and_forget: true }, false], [{ started_at: 7, fire_and_forget: true }, true]] as const) {
+      const db = fixtures();
+      const { rows } = await startedBatch(db, ["c1"]);
+      Object.assign(conv(db, "c1"), hide, more);
+      const r = await performBeginSession({ db }, ME as any, { migration_id: rows[0].migration_id as any, device_id: LAPTOP }, NOW + 1);
+      expect(r.ok).toBe(ok);
+      if (!r.ok) expect(r.reason).toBe("the session was closed");
+    }
+  });
+
   test("only the executor may begin a row, and only once", async () => {
     const db = fixtures();
     const { rows } = await startedBatch(db);
@@ -437,6 +451,22 @@ describe("finishSession — the flip", () => {
     const msg = { from_user_id: ME as any, status: "pending" };
     expect(canDaemonSeePendingMessage(msg as any, c, ME as any, BOX)).toBe(true);
     expect(canDaemonSeePendingMessage(msg as any, c, ME as any, LAPTOP)).toBe(false);
+  });
+
+  test("the continue follows what the mover saw; an older CLI that says nothing leaves it to the status row", async () => {
+    const continues = async (agent_status: string, interrupted?: boolean) => {
+      const db = fixtures({ managed: [{ _id: "m1", session_id: "s1", conversation_id: "c1", user_id: ME, agent_status }] });
+      const { rows } = await startedBatch(db, ["c1"]);
+      const id = rows[0].migration_id as any;
+      await performBeginSession({ db }, ME as any, { migration_id: id, device_id: LAPTOP }, NOW);
+      const fin = await performFinishSession({ db }, ME as any, { migration_id: id, project_path: "/home/ubuntu/work/a", ...(interrupted === undefined ? {} : { interrupted }) }, NOW + 5);
+      expect(fin.ok).toBe(true);
+      return db._tables.pending_messages.filter((m: any) => m.content === MOVE_INTERRUPT_MESSAGE).length;
+    };
+    expect(await continues("working", false)).toBe(0);
+    expect(await continues("idle", true)).toBe(1);
+    expect(await continues("working")).toBe(1);
+    expect(await continues("idle")).toBe(0);
   });
 
   test("siblings from one laptop folder share the host checkout; a shared cloud session holding it refuses the handoff without throwing", async () => {
@@ -635,6 +665,15 @@ describe("runHere", () => {
   });
 });
 
+test("retry leaves a session that was already handed over where it is, and runs the rest again", async () => {
+  const db = fixtures();
+  const { batchId } = await startedBatch(db);
+  for (const row of rowsOf(db)) row.status = "failed";
+  Object.assign(rowsOf(db)[0], { handed_off: true, error: "No local checkout" });
+  expect((await performRetryFailed({ db }, ME as any, batchId, NOW)).requeued).toBe(1);
+  expect(rowsOf(db).map((r) => [r.status, r.error])).toEqual([["failed", "No local checkout"], ["queued", undefined]]);
+});
+
 describe("settleLateResume", () => {
   test("a resume that reports after the runner gave up turns the move done", async () => {
     const db = fixtures();
@@ -645,11 +684,22 @@ describe("settleLateResume", () => {
     await performFailSession({ db }, ME as any, { migration_id: id, error: "Moved, but its daemon has not confirmed the resume." });
     expect(rowsOf(db)[0].status).toBe("failed");
     const resume = commands(db).find((c) => c._id === (fin as any).resume_command_id);
+    expect(rowsOf(db)[0].handed_off).toBe(true);
     // Another session's resume leaves the row alone.
     await settleLateResume({ db }, { ...resume, _id: "other-command" }, NOW + 10);
     expect(rowsOf(db)[0].status).toBe("failed");
     await settleLateResume({ db }, resume, NOW + 10);
     expect(rowsOf(db)[0]).toMatchObject({ status: "done", error: undefined, finished_at: NOW + 10 });
+    // Counted as moved while the resume was still queued: its start clears that note.
+    rowsOf(db)[0].stage = `moved to box; ${RESUME_STILL_QUEUED}`;
+    await settleLateResume({ db }, resume, NOW + 20);
+    expect(rowsOf(db)[0]).toMatchObject({ status: "done", stage: "running on the destination" });
+    // Still starting when the runner left, then refused there; a row already running is not touched by it.
+    await settleLateResume({ db }, resume, NOW + 25, "No local checkout");
+    expect(rowsOf(db)[0].status).toBe("done");
+    rowsOf(db)[0].stage = landedStage("box", true);
+    await settleLateResume({ db }, resume, NOW + 30, "No local checkout");
+    expect(rowsOf(db)[0]).toMatchObject({ status: "failed", error: "moved, but the resume there failed: No local checkout" });
   });
 });
 

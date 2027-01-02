@@ -17,7 +17,7 @@ import { useUpgradesOpen } from '@codecast/web/components/simple/billing';
 import { useThinkingAvailable } from '@codecast/web/components/simple/assistantPromise';
 import { PENDING_HOSTED_GRACE_MS } from '@codecast/web/components/conversation/pendingSend';
 import type { NoticeKind } from '@codecast/shared/contracts/assistant';
-import { EMAIL_PROOF_DIGITS, useEmailProof } from '@codecast/web/components/simple/useEmailProof';
+import { EMAIL_PROOF_DIGITS, EMAIL_PROOF_NOTICE, useEmailProof } from '@codecast/web/components/simple/useEmailProof';
 import { showsPlanSales } from '@/lib/planSales';
 import { useHostedTheme, HOSTED_RADIUS_SM } from './hostedTheme';
 
@@ -106,6 +106,7 @@ function EmailProofForm({ conversationId }: { conversationId: string }) {
   }
   return (
     <View style={styles.proof} testID="hosted-email-proof">
+      <Text style={{ color: c.ink2, fontSize: 13, lineHeight: 19 }}>{EMAIL_PROOF_NOTICE}</Text>
       <View style={styles.proofRow}>
         <TextInput
           value={proof.code}

@@ -1,4 +1,4 @@
-// Markdown to Atlassian Document Format (docs/architecture/issue-sync.md S14).
+// Markdown to Atlassian Document Format (docs/architecture/issue-sync.md S15).
 //
 // The way out, for a task's description and a comment we post. It reads the
 // Markdown adfToMarkdown.ts writes, and what people type: paragraphs, headings,

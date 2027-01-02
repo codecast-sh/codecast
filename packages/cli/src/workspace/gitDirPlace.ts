@@ -7,6 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "../proc.js";
+import { realSpelling } from "./treePolicy.js";
 
 export function moveDir(from: string, to: string): void {
   try {
@@ -33,6 +34,31 @@ export function branchTaken(common: string, branch: string): boolean {
       .some((b) => b.includes(`branch refs/heads/${branch}`) && fs.existsSync(b[0].slice("worktree ".length)));
   } catch {
     return true;
+  }
+}
+
+/** The git directory (`<common>/worktrees/<id>`) a linked worktree's `.git` file names, there or not; null when `tree` has no such file. */
+export function linkedGitDir(tree: string): string | null {
+  try {
+    const dir = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(tree, ".git"), "utf-8"))?.[1].trim();
+    const full = dir && path.resolve(tree, dir);
+    return full && path.basename(path.dirname(full)) === "worktrees" ? full : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `linkedGitDir`, when that directory is this tree's own: it names the tree back. Its name alone proves nothing, since
+ * once it is pruned any worktree added later may take the name.
+ */
+export function ownGitDir(tree: string): string | null {
+  const gitDir = linkedGitDir(tree);
+  try {
+    const link = gitDir && path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf-8").trim());
+    return link && realSpelling(path.dirname(link)) === realSpelling(tree) ? gitDir : null;
+  } catch {
+    return null;
   }
 }
 

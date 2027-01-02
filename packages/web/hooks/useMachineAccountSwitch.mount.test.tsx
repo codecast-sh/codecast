@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { closeDomWindow } from "../test-helpers/domGlobals";
 
@@ -7,6 +7,19 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
   Object.defineProperty(globalThis, key, { value: (dom.window as any)[key], configurable: true, writable: true });
 }
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+// A pending switch holds the machines' accounts live (useLiveSettings); what it asks for is the transport's business.
+const asked = new Set<object>();
+const convexReact = await import("convex/react");
+mock.module("convex/react", () => ({
+  ...convexReact,
+  useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }),
+  useQueries: (queries: object) => {
+    const me = React.useRef({}).current;
+    if (Object.keys(queries).length) asked.add(me); else asked.delete(me);
+    React.useEffect(() => () => { asked.delete(me); }, [me]);
+    return {};
+  },
+}));
 const React = await import("react");
 const { act } = React;
 const { createRoot } = await import("react-dom/client");
@@ -29,6 +42,7 @@ afterEach(async () => {
 });
 afterAll(() => {
   successes.mockRestore(); errors.mockRestore(); messages.mockRestore();
+  mock.module("convex/react", () => convexReact);
   closeDomWindow(dom);
 });
 
@@ -47,7 +61,7 @@ const settle = () => { flushSyncPublishes(); return new Promise((resolve) => set
 // echo is the daemon's report, activeEmail is the heartbeat.
 async function harness() {
   let deviceId = `account-switch-${++deviceSequence}`;
-  useInboxStore.setState({ sessionCommands: {}, pending: {} } as any);
+  useInboxStore.setState({ sessionCommands: {}, pending: {}, currentUser: { _id: "me" } } as any);
   let activeEmail = "old@example.com";
   let showFirst = true;
   const calls: { requestId: string; args: Record<string, unknown> }[] = [];
@@ -100,12 +114,15 @@ test("two surfaces share one switch, and command completion waits for inventory"
   expect(h.calls).toHaveLength(1);
   expect(h.calls[0].args).toEqual({ profile: "jordan", device_id: h.deviceId(), continue_blocked: false });
   expect(h.views.map(v => v.switching)).toEqual(["jordan", "jordan"]);
+  // The machines' accounts are live while it waits, and let go once it settles.
+  expect(asked.size).toBe(2);
   await h.command({ executed_at: Date.now() });
   expect(h.views.map(v => v.phase)).toEqual(["confirming", "confirming"]);
   expect(successes).not.toHaveBeenCalled();
   expect(h.views.every(v => v.outcome === null)).toBe(true);
   await h.account("jordan@example.com");
   expect(h.views.every(v => v.phase === "succeeded" && v.switching === null)).toBe(true);
+  expect(asked.size).toBe(0);
   expect(successes).toHaveBeenCalledTimes(1);
   await h.account("third@example.com");
   expect(h.views.every(v => v.outcome === null)).toBe(true);

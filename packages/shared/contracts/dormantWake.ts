@@ -10,16 +10,19 @@
 // row shape. The words for a wake stay with each surface (web
 // components/inbox/dormantWake.ts dormantWakeLabel).
 import { DORMANT_CLAIM_TTL_MS } from "./agentStatus";
-import { rowParkedWakeLive } from "./inboxPlacement";
+import { parkKindOf, rowKeptForRecords, rowParkedWakeLive, rowRecoveryWaits } from "./inboxPlacement";
 import { MACHINE_WAIT_SHOWN_MS, queueWaitSince } from "./machineWait";
 import { threadStateHeadline, threadStateRows } from "./threadState";
 
 /** What a trigger row must carry for the wake to read it. */
 export interface DormantTriggerRow {
   task: {
+    _id?: string | null;
     status: string;
     run_at?: number | null;
     schedule_type?: string;
+    originating_conversation_id?: string | null;
+    created_by_conversation_id?: string | null;
     event_filter?: { event_type: string; pr_number?: number | null; repository?: string | null } | null;
   };
 }
@@ -44,12 +47,16 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
    *  "worker"). Its end or report wakes the session. */
   | { kind: "worker" }
   /** A priority's own session that its priority holds asleep (parked_wake_kind
-   *  "priority"): set aside, snoozed, or evaluating with its next check ahead.
+   *  "priority" or "priority_rest"): set aside, quiet, snoozed, or evaluating with its next check ahead.
    *  A restore, the snooze's end or the check wakes it. */
   | { kind: "priority" }
   /** An armed `--spawn` trigger it created (parked_wake_kind "spawn"): each run
    *  is its worker and reports to it. */
   | { kind: "spawn" }
+  /** Stopped by a usage limit or a sign-in, and codecast continues it by
+   *  itself (recovery_until), or its machine is `kept` for its records and only
+   *  a message wakes it before that ends. `reason` is the stop's kind. */
+  | { kind: "recovery"; reason: "limit" | "auth"; kept: boolean }
   /** Only waits stand (parked_wake_kind "wait"): on the held task, or set on
    *  another. The row does not say which wait, nor who set it. */
   | { kind: "wait" }
@@ -74,6 +81,7 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
 
 export interface DormantWakeSession {
   agent_status?: string | null;
+  agent_task_id?: string | null;
   start_queue_key?: number | null;
   has_pending?: boolean | null;
   /** The queue's clock and what holds it (queueWaitSince). */
@@ -89,6 +97,11 @@ export interface DormantWakeSession {
   producing_until?: number | null;
   armed_trigger_kind?: string | null;
   parked_wake_kind?: string | null;
+  pending_api_error?: boolean | null;
+  pending_api_error_kind?: string | null;
+  recovery_until?: number | null;
+  session_error?: string | null;
+  last_turn_origin?: string | null;
   /** The pane's heartbeat, which vouches for the daemon's open-task report (sessionActivity). */
   last_heartbeat?: number | null;
   workflow_run_id?: string | null;
@@ -110,6 +123,19 @@ export type DormantWatch = { kind?: string; description?: string; command?: stri
 const ARMED = new Set(["scheduled", "running"]);
 
 export const isArmedTrigger = (row: DormantTriggerRow): boolean => ARMED.has(row.task.status);
+
+/** True when a trigger spawns fresh child sessions (`--spawn`) rather than
+ *  firing into this session: no originating home, attached only through
+ *  created_by_conversation_id or the run's own agent_task_id. Clean recurring
+ *  runs stay silent and only failures, unreported exits, or `--needs-attention`
+ *  wake the creator, so its `run_at` countdown is never this session's
+ *  scheduled wake. */
+export const isSpawnOnlyTrigger = (
+  row: DormantTriggerRow,
+  session?: Pick<DormantWakeSession, "agent_task_id">,
+): boolean =>
+  !row.task.originating_conversation_id &&
+  (!!row.task.created_by_conversation_id || (!!session?.agent_task_id && row.task._id === session.agent_task_id));
 
 // The soonest wake first: a running trigger, then the earliest run_at. An event
 // trigger has no time and sorts after every timed one.
@@ -164,17 +190,21 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
 }
 
 type ParkWake = Extract<DormantWake<never>, { kind: "run" | "blocker" | "worker" | "priority" | "spawn" | "wait" | "unconfirmed" }>;
-export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "arriving" | "undelivered" | "queued" }> | ParkWake;
+export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "recovery" | "arriving" | "undelivered" | "queued" }> | ParkWake;
 
 /** The wake of a row with no work of its own running: its start in the work
  *  queue (`queuePlace` from the queue's places), a trigger, a server-seen park,
  *  or the agent's unverified claim. */
 export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWakeSession, triggers: T[], now: number, queuePlace: number | null = null): SleepingWake<T> {
   if (session.start_queue_key != null) return { kind: "queued", place: queuePlace };
-  const armed = triggers.filter(isArmedTrigger);
+  if (rowRecoveryWaits(session, now)) return { kind: "recovery", reason: session.pending_api_error_kind === "auth" ? "auth" : "limit", kept: rowKeptForRecords(session) };
+  const armed = triggers.filter((r) => isArmedTrigger(r) && !isSpawnOnlyTrigger(r, session));
   const next = soonest(armed);
   if (next) return { kind: "trigger", row: next, others: armed.length - 1 };
   if ((session.armed_trigger_kind ?? "none") !== "none") return { kind: "trigger_unloaded" };
+  // A creator with an armed --spawn trigger is already stamped parked_wake_kind
+  // "spawn" by the server (hasArmedSpawnTrigger); a dormant RUN of that trigger
+  // has "none" and must not borrow a spawn wake it does not own.
   const park = serverParkOf(session, now);
   if (park) return park;
   if (session.has_pending) {
@@ -190,9 +220,9 @@ export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWake
  *  classifier's own rule (rowParkedWakeLive): a live one is named as a wake,
  *  one it dropped (quiet past its trust) is named unconfirmed rather than hidden. */
 export function serverParkOf(session: Pick<DormantWakeSession, "parked_wake_kind" | "updated_at">, now: number): ParkWake | null {
-  const kind = session.parked_wake_kind;
+  const kind = parkKindOf(session.parked_wake_kind);
   if (kind !== "run" && kind !== "blocker" && kind !== "worker" && kind !== "priority" && kind !== "spawn" && kind !== "wait") return null;
-  const row = { parked_wake_kind: kind, updated_at: session.updated_at ?? now };
+  const row = { parked_wake_kind: session.parked_wake_kind, updated_at: session.updated_at ?? now };
   if (rowParkedWakeLive(row, now)) return { kind };
   return { kind: "unconfirmed", wake: kind === "run" ? "run" : "wait", since: row.updated_at };
 }

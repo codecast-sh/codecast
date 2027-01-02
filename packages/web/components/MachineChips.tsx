@@ -8,19 +8,21 @@
  * plain render.
  */
 
-import { ChevronDown, Users } from "lucide-react";
-import { deviceDisplayName } from "@codecast/shared/contracts";
+import { useT } from "../hooks/useI18n";
+import { ChevronDown, Layers, Users } from "lucide-react";
+import { deviceDisplayName, isRemoteHost, poolChoices } from "@codecast/shared/contracts";
 import { DeviceDot, DeviceIcon, deviceAccentClasses } from "./DeviceBadge";
 import { machineChipNote, machineChipTitle, type SessionMachine } from "../lib/sessionMachines";
-import { listedMachines } from "../lib/machinePicker";
+import { everydayMachines } from "../lib/machinePicker";
 import { formatHostLoad, type HostLoad } from "../lib/hostLoad";
 
 export type MachineChipsProps = {
   machines: SessionMachine[];
   selectedDeviceId: string | null;
+  selectedPool?: string;
   open: boolean;
   onOpen: () => void;
-  onPick: (d: SessionMachine) => void;
+  onPick: (d: SessionMachine, pool?: boolean) => void;
   /** Opens the place where your own machines are shared (Settings → Devices). */
   onShare?: () => void;
   /** Each cloud host's current load, by device id: free memory beside its name, yellow when tight. */
@@ -44,7 +46,7 @@ function chipLabel(d: SessionMachine, roster: SessionMachine[], load?: HostLoad,
   return (
     <>
       {deviceDisplayName(d)}
-      {missing && <span className="text-sol-orange" data-machine-lacks={missing}>{` · no ${missing}`}</span>}
+      {missing && <span className="text-sol-orange" data-machine-lacks={missing}>{` · no ${missing} folder`}</span>}
       {d.bot_name !== undefined && ` · ${d.runner_name || d.bot_name || "agent box"}`}
       {note && <span className={note === "gone" ? "text-sol-red/80" : "opacity-70"}>{` · ${note}`}</span>}
       {load && <span className={load.tight || load.busy ? "text-sol-yellow" : "opacity-70"} title={formatHostLoad(load)}>{load.busy ? ` · CPU ${load.cpuPct}%` : ` · ${load.freeGb < 10 ? load.freeGb.toFixed(1) : Math.round(load.freeGb)} GB free`}</span>}
@@ -52,17 +54,18 @@ function chipLabel(d: SessionMachine, roster: SessionMachine[], load?: HostLoad,
   );
 }
 
-export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen, onPick, onShare, loads, joinable = [], onJoin, cloudRefusal, lacksProject, projectName }: MachineChipsProps) {
+export function MachineChips({ machines: roster, selectedPool, selectedDeviceId, open, onOpen, onPick, onShare, loads, joinable = [], onJoin, cloudRefusal, lacksProject, projectName }: MachineChipsProps) {
   // Notes and titles judge each chip against the whole roster (a host is
   // "gone" relative to its siblings); only the row leaves dead machines out.
-  const machines = listedMachines(roster, selectedDeviceId);
+  const t = useT();
+  const machines = everydayMachines(roster, selectedDeviceId);
   const routedMachine = machines.find((d) => d.device_id === selectedDeviceId) ?? machines[0];
   const joins = onJoin ? joinable : [];
-  if ((machines.length <= 1 && joins.length === 0) || !routedMachine) return null;
+  if ((machines.length <= 1 && !machines[0]?.routing_pool && joins.length === 0) || !routedMachine) return null;
   const missing = (d: SessionMachine) => (projectName && lacksProject?.(d) ? projectName : undefined);
   if (open) {
     const chip = (d: SessionMachine) => {
-      const selected = d.device_id === selectedDeviceId;
+      const selected = !selectedPool && d.device_id === selectedDeviceId;
       const locked = !selected && d.is_remote && !!cloudRefusal;
       return (
         <button
@@ -83,6 +86,9 @@ export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen,
       );
     };
     const own = machines.filter((d) => !isTeamMachine(d));
+    const local = own.filter((d) => !isRemoteHost(d));
+    const cloud = own.filter(isRemoteHost);
+    const pools = poolChoices(own.filter((d) => !cloudRefusal || !d.is_remote), loads);
     const team = machines.filter(isTeamMachine);
     const joinChips = joins.map((j) => (
       <button
@@ -107,7 +113,23 @@ export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen,
     );
     return (
       <div className="flex flex-wrap items-center justify-end gap-1.5 max-w-[26rem]">
-        {own.map(chip)}
+        {pools.map((pool) => (
+          <button type="button" key={pool.key} aria-pressed={selectedPool === pool.name} onClick={() => onPick(pool.pick(), true)} data-pool-chip={pool.name}
+            title={pool.members.map(deviceDisplayName).join(", ")}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-meta transition-all ${selectedPool === pool.name ? "border-current font-medium text-sol-cyan" : "border-sol-border/40 text-sol-text-dim hover:border-sol-border/70 hover:text-sol-text"}`}>
+            <Layers className="h-3 w-3 shrink-0" />
+            {pool.name} <span className="tabular-nums opacity-70">{pool.members.length}</span>
+          </button>
+        ))}
+        {local.map(chip)}
+        {cloud.length > 0 && (
+          <details className="basis-full text-right" open={!selectedPool && cloud.some((d) => d.device_id === selectedDeviceId)}>
+            <summary className="cursor-pointer text-meta text-sol-text-muted">
+              {t("Cloud machines")} <span className="text-sol-text-dim">{cloud.length}</span>
+            </summary>
+            <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">{cloud.map(chip)}</div>
+          </details>
+        )}
         {(team.length > 0 || joinChips.length > 0) && (
           <div className="flex basis-full flex-wrap items-center justify-end gap-1.5">
             <span className="inline-flex items-center gap-1 text-meta text-sol-cyan/80" title="Machines your team runs sessions on">
@@ -127,11 +149,11 @@ export function MachineChips({ machines: roster, selectedDeviceId, open, onOpen,
   return (
     <button
       onClick={onOpen}
-      title={`Runs on ${deviceDisplayName(routedMachine)}. Click to choose a machine${teamCount ? ` (your team shared ${teamCount} more)` : ""}`}
+      title={`Runs on ${selectedPool ?? deviceDisplayName(routedMachine)}. Click to choose a machine${teamCount ? ` (your team shared ${teamCount} more)` : ""}`}
       className="group/machine inline-flex items-center gap-1.5 px-2 py-0.5 text-meta rounded-md border border-sol-border/40 text-sol-text-dim hover:text-sol-text hover:border-sol-border/70 hover:bg-sol-bg-alt/50 transition-all"
     >
       <DeviceIcon d={routedMachine} className="w-3 h-3 shrink-0" />
-      <span className="truncate max-w-[14rem]">{chipLabel(routedMachine, roster, undefined, missing(routedMachine))}</span>
+      <span className="truncate max-w-[14rem]">{selectedPool ?? chipLabel(routedMachine, roster, undefined, missing(routedMachine))}</span>
       <DeviceDot online={routedMachine.online} />
       {teamCount > 0 && !isTeamMachine(routedMachine) && (
         <span className="inline-flex items-center gap-0.5 text-sol-cyan/80" title={`${teamCount} team machine${teamCount === 1 ? "" : "s"} you can run on`}>

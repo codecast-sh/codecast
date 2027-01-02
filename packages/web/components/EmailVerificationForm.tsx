@@ -1,3 +1,5 @@
+import { needsPasswordSignIn } from "@codecast/shared/contracts/signIn";
+import { PasswordSignInRecovery } from "./PasswordSignInRecovery";
 import { useEmailCode } from "../hooks/useEmailAuth";
 import { Logo } from "./Logo";
 import { Button } from "./ui/button";
@@ -13,14 +15,18 @@ import { Button } from "./ui/button";
  */
 export function EmailVerificationForm({
   email,
+  returnTo,
   onVerified,
   onBack,
 }: {
   email: string;
+  returnTo: string;
   onVerified: () => void;
   onBack: () => void;
 }) {
   const { code, setCode, error, loading, ready, submit: handleSubmit } = useEmailCode(email, onVerified);
+
+  if (needsPasswordSignIn(error)) return <PasswordSignInRecovery message={error} email={email} returnTo={returnTo} />;
 
   return (
     <main className="min-h-screen bg-gradient-to-br from-sol-bg via-sol-bg-alt to-sol-bg flex items-center justify-center px-4">

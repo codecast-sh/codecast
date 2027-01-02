@@ -1,4 +1,4 @@
-// What a security level (issue-sync.md S14) must not do to a person's own words, and what it must not let through to Jira: our own text is never taken for Jira's, a push,
+// What a security level (issue-sync.md S15) must not do to a person's own words, and what it must not let through to Jira: our own text is never taken for Jira's, a push,
 // a retry, a late stamp or a comment that began before a level takes the task out sends and records nothing, and what waited leaves a trace in the history.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { api, internal } from "./_generated/api";

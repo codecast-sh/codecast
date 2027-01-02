@@ -41,6 +41,9 @@ type Words = { user_id: Id<"users">; text: string; at: number; message_id: Id<"m
 /** A person's words, null when there are none, or "capped" when the read stopped before it could say. */
 type Found = Words | null | "capped";
 
+/** The reads of one session's last words so far: what stood last by each moment asked about. */
+type WordReads = { by: number; found: Words | null }[];
+
 /** Words that ask for something, not a "go" or a "yes" that only keeps what was asked moving. */
 const asks = (f: Found): f is Words => !!f && f !== "capped" && !isBareNudge(f.text);
 
@@ -92,9 +95,16 @@ async function atTerminal(ctx: Ctx, conv: Conv, order: "asc" | "desc", after: nu
  * what stood last at one moment stood last at every moment since it was typed. `shared`: other cards came through this
  * session too, so read its newest words first, which serve most of them.
  */
-async function lastWords(ctx: Ctx, conv: Conv, terminal: boolean, before: number, shared: boolean, memo: OriginMemo): Promise<Found> {
+function lastWords(ctx: Ctx, conv: Conv, terminal: boolean, before: number, shared: boolean, memo: OriginMemo): Promise<Found> {
   const key = `${conv._id}|${terminal}`;
-  const reads = memo.words.get(key) ?? memo.words.set(key, []).get(key)!;
+  const held = memo.words.get(key) ?? memo.words.set(key, { reads: [], last: Promise.resolve() }).get(key)!;
+  // One card at a time per session: a batch resolves its cards together, and each looks at what the one before it read.
+  const found = held.last.then(() => wordsBy(ctx, conv, terminal, before, shared, held.reads));
+  held.last = found.catch(() => {});
+  return found;
+}
+
+async function wordsBy(ctx: Ctx, conv: Conv, terminal: boolean, before: number, shared: boolean, reads: WordReads): Promise<Found> {
   const held = () => reads.find((r) => before <= r.by && (!r.found || r.found.at <= before));
   const read = async (by: number): Promise<Found> => {
     const found = later(
@@ -171,7 +181,7 @@ export type OriginMemo = {
   walks: Map<string, Promise<Walk | null>>;
   briefs: Map<string, Promise<DecisionOriginBrief | undefined>>;
   readable: Map<string, Promise<boolean>>;
-  words: Map<string, { by: number; found: Words | null }[]>;
+  words: Map<string, { reads: WordReads; last: Promise<unknown> }>;
   turns: Map<string, Promise<number>>;
 };
 export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), rows: new Map(), walks: new Map(), briefs: new Map(), readable: new Map(), words: new Map(), turns: new Map() });
@@ -285,10 +295,13 @@ async function briefOf(ctx: Ctx, walk: Walk, i: number, until: number, memo: Ori
   return given && walk.many[i] && (await turnedSince(ctx, conv, given, until, memo)) ? undefined : given;
 }
 
-async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, memo: OriginMemo): Promise<DecisionOriginHop> {
+async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, viewerId: Id<"users">, memo: OriginMemo): Promise<DecisionOriginHop> {
   const conv = walk.hops[i].conversation;
   const brief = readable ? await briefOf(ctx, walk, i, until, memo) : undefined;
-  return { kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched: walk.launched[i], readable, ...(brief ? { brief } : {}) };
+  // Named here, not read from the hop above: the search stops at the first session a person typed in.
+  const above = brief && walk.hops[i + 1]?.conversation;
+  const by_title = above && (await mayOpen(ctx, viewerId, above, memo)) ? above.title : undefined;
+  return { kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched: walk.launched[i], readable, ...(brief ? { brief: { ...brief, ...(by_title ? { by_title } : {}) } } : {}) };
 }
 
 const TRACKERS: Record<string, string> = { linear: "Linear", github: "GitHub", kaneo: "Kaneo" };
@@ -316,7 +329,7 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
     const readable = await mayOpen(ctx, viewerId, conv, memo);
     // The asking session may have been started on a task filed earlier: there, what the person typed up to the card counts.
     const until = conv._id === row.conversation_id ? row.created_at : before;
-    hops.unshift(await sessionHop(ctx, walk!, i, readable, until, memo));
+    hops.unshift(await sessionHop(ctx, walk!, i, readable, until, viewerId, memo));
     if (!readable) return { raw: null, hops, whole: false, exhausted: false, setAside };
     let own = await personWords(ctx, conv, walk!.launched[i], before, until, i > 0, memo);
     // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: what
@@ -400,7 +413,7 @@ async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMe
       hops.push(...asker.hops.filter((h) => !has(h)));
     } else {
       const walk = await walkOf(ctx, row.conversation_id, memo);
-      const hop = walk && (await sessionHop(ctx, walk, 0, await mayOpen(ctx, viewerId, walk.hops[0].conversation, memo), row.created_at, memo));
+      const hop = walk && (await sessionHop(ctx, walk, 0, await mayOpen(ctx, viewerId, walk.hops[0].conversation, memo), row.created_at, viewerId, memo));
       if (hop && !has(hop)) hops.push(hop);
     }
   }

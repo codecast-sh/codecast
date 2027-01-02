@@ -26,6 +26,9 @@ export const WHISK_PROVIDER = "whisk";
  *  its side for a local or staging codecast). */
 export const WHISK_RETURN_PATH = "/connect/whisk";
 
+/** The setting that holds the app secret: it signs the login state and Whisk's events, and stored tokens are encrypted under it. */
+export const WHISK_SECRET_ENV = "WHISK_APP_SECRET_CODECAST";
+
 export type WhiskEnv = {
   /** The app secret the code exchange presents (WHISK_APP_SECRET_CODECAST). */
   secret: string;
@@ -46,7 +49,7 @@ export function whiskWebUrl(): string {
 /** The deployment's Whisk settings, or null when it cannot connect Whisk:
  *  both the app secret and Whisk's Convex URL must be set. */
 export function whiskEnv(): WhiskEnv | null {
-  const secret = process.env.WHISK_APP_SECRET_CODECAST;
+  const secret = process.env[WHISK_SECRET_ENV];
   const convexUrl = process.env.WHISK_CONVEX_URL;
   if (!secret || !convexUrl) return null;
   const base = trimSlash(convexUrl);

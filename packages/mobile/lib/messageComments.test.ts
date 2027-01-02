@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { PendingComment } from '@codecast/web/lib/quoteFormat';
-import { commentLabel, excerpt, messageUnits, placeComments, quotedSpans, quotesWholeUnit } from './messageComments';
+import { commentLabel, excerpt, hasStagedComments, messageUnits, placeComments, quotedSpans, quotesWholeUnit } from './messageComments';
 import { parseMarkdown } from './markdown';
 
 const c = (id: string, quote: string, blockIndex = 0, over: Partial<PendingComment> = {}): PendingComment => ({
@@ -112,5 +112,14 @@ describe('words', () => {
   it('cuts a long quote to one line', () => {
     expect(excerpt('one\ntwo three', 9)).toBe('one two…');
     expect(excerpt('short')).toBe('short');
+  });
+});
+
+describe('hasStagedComments', () => {
+  it('counts what the next message carries and not a plan\'s notes', () => {
+    expect(hasStagedComments(undefined)).toBe(false);
+    expect(hasStagedComments([])).toBe(false);
+    expect(hasStagedComments([c('1', 'q', 0, { messageId: 'm1#plan' })])).toBe(false);
+    expect(hasStagedComments([c('1', 'q', 0, { messageId: 'm1#plan' }), c('2', 'q')])).toBe(true);
   });
 });

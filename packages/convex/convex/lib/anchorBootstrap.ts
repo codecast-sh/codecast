@@ -1,6 +1,8 @@
 // The opening turn of a standing agent: a role's (who it is, whom it reports
 // to, how it works) and the workspace agent's (anchors.ts provisions both).
 
+import { SAY_GUIDANCE } from "@codecast/shared/contracts/cleanChat";
+import { publicPersonName } from "./personNaming";
 import { isHeadOfPeopleRole } from "./orgAccess";
 import { assistantOpeningFor } from "./orgAssistant";
 import { roleStartsOnItsOwn } from "./orgCaps";
@@ -35,16 +37,16 @@ export type RoleBootstrap = {
 export const DECISION_DISCUSSION_GUIDANCE =
   "A person may ask you about a decision you present. Answer from its record, not memory (`cast decide show <sd>`, then the task and the run behind it), in plain words. A change they want goes through the decision itself (`cast decide edit`, or their answer at their word with `cast decide answer --for-human`), never around it.";
 
-// How a standing agent talks to the person reading its thread. The thread
-// reads as a chat of the person's messages and what the agent said with
-// `cast say`; everything else it writes stays out of view.
-export const SAY_GUIDANCE =
-  "Talk to people here with `cast say`, in markdown (`cast say -` for more than a line); nothing else you write reaches them. When someone asks you for something, answer before you go to work on it: what you will do and who will do it. When done, say what came of it, once and whole: what you found, what you did, what you need, and any page to see. If nothing is for them, stay quiet.";
-
 // How a role talks when its thread shows the whole transcript: the person
 // reads the last message of each turn.
 const LAST_MESSAGE_GUIDANCE =
   "Answer people here, in plain words, and say where each piece of work went. The person sees only your last message of each turn, so make it stand on its own: what you found, what you did and where it went, what you need from them, and any page, image or canvas they should see.";
+
+// Whose call it is to end what a person asked for. A lead once dropped a
+// feature on its own because one test kept failing; the task it read did not
+// say that a person had asked (ct-118709).
+const askedWorkGuidance = (parent: string): string =>
+  `What a person asked for stays theirs. Before you end or replace it, know who asked: read the session it was written in, or find it with \`cast search\`. If a person did, bring them (or ${parent}) the evidence and your recommendation, and hold it until they answer. Every other call, like how it is built and proved, you make and send to the session doing it.`;
 
 const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 
@@ -60,6 +62,7 @@ function standingRoleWays(role: RoleBootstrap, cleanChat: boolean): string {
     `You wake on your routine, when a session under you finishes or is waiting, and when someone writes to you; a person can see and change those triggers on your page. Start every turn with \`cast brief\`: what changed, your sessions, and how the people who report to you are doing against their goals.`,
     roleLevelGuidance({ parent: role.parentName, startsOnItsOwn: role.startsOnItsOwn }),
     `The sessions that report to you stay out of the person's inbox; what they need reaches you as messages, and you answer what you can. What you cannot answer goes up to ${role.parentName}: ${up}`,
+    askedWorkGuidance(role.parentName),
     cleanChat ? SAY_GUIDANCE : LAST_MESSAGE_GUIDANCE,
     `A message from another session is a colleague's, not your person's; answer it with \`cast send <its id>\`.`,
     DECISION_DISCUSSION_GUIDANCE,
@@ -95,7 +98,7 @@ export async function roleBootstrapOf(ctx: { db: any }, role: any): Promise<Role
     return { handle: role.handle, scopeNames, parentName: parent ? `${parent.name} (@${parent.handle})` : "a role", parentHandle: parent?.handle, startsOnItsOwn: roleStartsOnItsOwn(role) };
   }
   const user = role.reports_to?.user_id ? await ctx.db.get(role.reports_to.user_id) : null;
-  const parentName = user?.name || user?.email?.split("@")[0] || "a person";
+  const parentName = publicPersonName(user) ?? "a person";
   const assistantOpening = role.assistant ? await assistantOpeningFor(ctx, role, parentName) : undefined;
   return { handle: role.handle, scopeNames, parentName, startsOnItsOwn: roleStartsOnItsOwn(role), ...(assistantOpening ? { assistantOpening } : {}) };
 }

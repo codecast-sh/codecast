@@ -1,0 +1,26 @@
+{
+  "name": "guidance clean-chat-quiet",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:clean-chat-quiet"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:clean-chat-quiet",
+    "title": "guidance clean-chat-quiet"
+  },
+  "asOf": "2026-12-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/clean-chat-quiet.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "60b3f3ca-0b48-47b8-91a6-d14983fa0b72",
+  "createdAt": "2026-12-29T17:31:12.831Z"
+}

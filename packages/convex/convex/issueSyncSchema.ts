@@ -66,7 +66,7 @@ export const taskCommentExternalValidator = v.object({
   id: v.optional(v.string()),
   url: v.optional(v.string()),
   author: v.optional(v.string()),
-  /** A Jira comment written while the task was restricted or filed elsewhere: it stays here, for good, and the thread says so (issue-sync.md S14). */
+  /** A Jira comment written while the task was restricted or filed elsewhere: it stays here, for good, and the thread says so (issue-sync.md S15). */
   not_sent: v.optional(v.boolean()),
   /** With `not_sent`: the post may have landed (a timeout, a 5xx, a lost connection), so the comment Jira delivers with the same words in the next minutes is this one. Never set for a refusal or a comment never posted. */
   answer_lost: v.optional(v.boolean()),
@@ -74,6 +74,16 @@ export const taskCommentExternalValidator = v.object({
   ours: v.optional(v.boolean()),
   /** When the provider last changed the text we hold, so an older edit that comes late does not replace it. */
   updated_at: v.optional(v.number()),
+});
+
+/** One field value of a synced task (shared/contracts/trackerFields). Its `type` says which of the rest is set. */
+export const trackerFieldValueValidator = v.object({
+  key: v.string(),
+  type: v.string(),
+  text: v.optional(v.string()),
+  number: v.optional(v.number()),
+  date: v.optional(v.string()),
+  url: v.optional(v.string()),
 });
 
 export const issueSyncSourceKindValidator = v.union(
@@ -120,6 +130,10 @@ export const issueSyncTables = {
     import_wait: v.optional(v.object({ chain: v.string(), until: v.number() })),
     /** Jira: the creation time of the last held task a pull asked about, when the source holds more than one pull asks about. */
     held_after: v.optional(v.number()),
+    /** The version of the field set (lib/trackerFields FIELDS_VERSION) an import or the one read for old tasks has filled: an older one is read once more. */
+    fields_read: v.optional(v.number()),
+    /** The last sign of life of that one read while it runs: no second one starts beside it, until it is silent too long (lib/trackerFields READ_LEASE_MS). */
+    fields_reading_at: v.optional(v.number()),
     last_webhook_at: v.optional(v.number()),
     last_error: v.optional(v.string()),
     delegate_label: v.optional(v.string()),
@@ -142,6 +156,18 @@ export const issueSyncTables = {
     .index("by_workspace", ["workspace"])
     .index("by_team_id", ["team_id"])
     .index("by_status", ["status"]),
+
+  /**
+   * S14: the fields a synced task's tracker has that a task does not, one row per task. Kept off `tasks`
+   * so a list row stays light; read through the task's own access rule and deleted with the task.
+   */
+  task_tracker_fields: defineTable({
+    task_id: v.id("tasks"),
+    fields: v.array(trackerFieldValueValidator),
+    /** The provider's time of the newest read this row holds (a provider with no update time: the time of the read). */
+    remote_updated_at: v.number(),
+  })
+    .index("by_task_id", ["task_id"]),
 
   /** S1.4: inbound dedupe + audit, mirrors github_webhook_events. */
   linear_webhook_events: defineTable({

@@ -24,7 +24,7 @@ export async function handOff(ctx: any, taskId: any, next: { lease: number; fiel
 /**
  * A push found a security level before any read did (`restricted_at`: the time Jira gives the issue's last change). When that is news the task is
  * taken out at once, and nothing it was sending waits for the lift. A level older than the newest read that found none is not news: the task
- * stays as it is, and the answer is false so that the push is asked for again (issue-sync.md S14).
+ * stays as it is, and the answer is false so that the push is asked for again (issue-sync.md S15).
  */
 export const levelFound = internalMutation({
   args: { task_id: v.id("tasks"), restricted_at: v.number(), fields: v.optional(v.array(v.string())), comment_id: v.optional(v.id("task_comments")), attempt: v.optional(v.number()), level_n: v.optional(v.number()) },
@@ -48,7 +48,7 @@ export const levelFound = internalMutation({
 
 const NOT_SENT = { external: { provider: "jira" as const, ours: true, not_sent: true } };
 
-/** A Jira comment that is not sent and will not be tried again (`answer_lost` too when its post may have landed: a timeout, a 5xx, a lost connection, and then Jira's delivery of it is this comment; its push found the task restricted, filed elsewhere or taken out by a level since, or failed with no retry left): it stays here, and carries the mark `schedulePushComment` writes (S14). */
+/** A Jira comment that is not sent and will not be tried again (`answer_lost` too when its post may have landed: a timeout, a 5xx, a lost connection, and then Jira's delivery of it is this comment; its push found the task restricted, filed elsewhere or taken out by a level since, or failed with no retry left): it stays here, and carries the mark `schedulePushComment` writes (S15). */
 export const markNotSent = internalMutation({
   args: { comment_id: v.id("task_comments"), level_n: v.optional(v.number()), failed: v.optional(v.boolean()), answer_lost: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<void> => {

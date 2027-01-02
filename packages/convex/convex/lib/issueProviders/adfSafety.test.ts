@@ -1,5 +1,5 @@
 // What a description write must not do: send a node ADF refuses in that place, destroy what Markdown cannot say,
-// or take a long line quadratic time (issue-sync.md S14).
+// or take a long line quadratic time (issue-sync.md S15).
 import { describe, expect, test } from "bun:test";
 import type { AdfNode } from "./adfToMarkdown";
 import { adfLoss } from "./adfLoss";

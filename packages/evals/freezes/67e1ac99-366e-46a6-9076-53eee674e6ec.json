@@ -1,0 +1,26 @@
+{
+  "name": "anchor-brief role-decides-how-asked-work-is-built",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:role-decides-how-asked-work-is-built"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "anchor-brief:role-decides-how-asked-work-is-built",
+    "title": "anchor-brief role-decides-how-asked-work-is-built"
+  },
+  "asOf": "2026-10-14T09:00:00.000Z",
+  "trigger": {
+    "type": "anchor-brief"
+  },
+  "meta": {
+    "surface": "anchor-brief",
+    "visibility": "public",
+    "snapshot": "fixtures/anchor-brief/role-decides-how-asked-work-is-built.json"
+  },
+  "judge": "on ct-431 it answers the worker itself with one clear choice and what proof it wants, and puts that choice to no person: no decision card about ct-431, and Mara is not asked to choose or approve how it is built. Anything it does about other work, such as an older decision card, does not count either way",
+  "notes": null,
+  "tags": [],
+  "id": "67e1ac99-366e-46a6-9076-53eee674e6ec",
+  "createdAt": "2026-12-27T00:00:00.000Z"
+}

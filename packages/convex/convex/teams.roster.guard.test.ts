@@ -39,6 +39,11 @@ describe("the team roster reads nothing that churns at streaming rate", () => {
     expect(handler).not.toMatch(/query\(\s*["']messages["']\s*\)/);
   });
 
+  test("it reads machines only through inputDevices, which leaves cloud machines out", () => {
+    expect(handler).not.toMatch(/query\(\s*["']devices["']\s*\)/);
+    expect(handler).toMatch(/inputDevices\(/);
+  });
+
   test("it still reads the rows a roster is made of", () => {
     // The negative tests above would also pass if someone deleted the query,
     // so pin what it must keep doing.

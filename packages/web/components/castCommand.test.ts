@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { stripCdPrefix, stripEnvPrefix, stripTimeoutPrefix, splitShellSegments, unwrapShellCommand, parseCastCommandString, extractSendBody, extractCommentBody, extractMessageFlag, extractFlagValue, extractCastBodyParts, normalizeCastCategory, extractBrowserPageUrl, buildBrowserRowMap, browserTabOf, extractBrowserDoSteps, splitBrowserDoOutput, extractChatSendArgs, extractStateArgs, extractDecideArgs, isDecideCastCommand, extractVaultArgs, vaultShortIdIn, isVaultRequestCastCommand, isFlowObjectCastCommand, sayTextOf } from "./castCommand";
+import { stripCdPrefix, stripEnvPrefix, stripTimeoutPrefix, splitShellSegments, unwrapShellCommand, parseCastCommandString, extractSendBody, extractCommentBody, extractMessageFlag, extractFlagValue, extractCastBodyParts, normalizeCastCategory, extractBrowserPageUrl, buildBrowserRowMap, browserTabOf, extractBrowserDoSteps, splitBrowserDoOutput, extractChatSendArgs, extractStateArgs, extractDecideArgs, isDecideCastCommand, extractVaultArgs, vaultShortIdIn, isVaultRequestCastCommand, isFlowObjectCastCommand, sayTextOf, castCommandCount } from "./castCommand";
 
 describe("stripEnvPrefix", () => {
   test("strips a leading assignment", () => {
@@ -1020,4 +1020,11 @@ describe("isFlowObjectCastCommand", () => {
     expect(is("cast flow show change")).toBe(false);
     expect(is("cast flow ls")).toBe(false);
   });
+});
+
+test("castCommandCount counts the cast commands a call runs, not the ones a message quotes", () => {
+  expect(castCommandCount("cast flow run change --dry-run 2>&1 | tail -5")).toBe(1);
+  expect(castCommandCount("echo '== 1'; cast flow run change --dry-run; echo '== 2'; cd /repo && FOO=1 cast flow show change")).toBe(2);
+  expect(castCommandCount("cast send jx7a6xc - <<'EOF'\ncast flow ls\nEOF")).toBe(1);
+  expect(castCommandCount("ls")).toBe(0);
 });

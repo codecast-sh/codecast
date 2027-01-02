@@ -58,6 +58,10 @@ export const stageNote = (s: Pick<JourneyStage, "note">, j: Journey): string | n
 /** The few words for who acts at a stage. */
 export const WHO_WORDS: Record<StageWho, string> = { session: "This session", agent: "Agent", you: "You", person: "Person", auto: "Automatic" };
 
+/** Who acts at a stage, in words, or nothing for a fan-out that several kinds share: CI beside a reviewer is no agent's. */
+export const whoActs = (s: Pick<JourneyStage, "who" | "branches">): string =>
+  s.branches && new Set(s.branches.map((b) => b.who)).size > 1 && (s.who === "agent" || s.who === "auto") ? "" : WHO_WORDS[s.who];
+
 /** A wait in a few words: "CI · 9 of 14 jobs · 7m · due in 13m". `age` formats a span of milliseconds. */
 export function waitWords(w: JourneyWait, now: number, age: (ms: number) => string): string {
   const parts = [w.on, w.line, w.since ? age(Math.max(0, now - w.since)) : null];

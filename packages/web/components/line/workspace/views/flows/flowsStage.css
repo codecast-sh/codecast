@@ -97,6 +97,14 @@ a.fs-hot-s:hover { border-color: var(--lw-rule); color: var(--lw-ink); }
   padding: 7px 8px; border-radius: 8px; color: inherit; text-decoration: none;
 }
 .fs-act:hover { background: color-mix(in srgb, var(--lw-ink) 5%, transparent); }
+/* The row's link covers it; the change it names is a link of its own over that. */
+.fs-act { position: relative; }
+.fs-act-open { text-decoration: none; }
+.fs-act-open::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+.fs-act-open:focus-visible { outline: none; }
+.fs-act-open:focus-visible::after { outline: 2px solid var(--sol-blue); outline-offset: -2px; }
+a.fs-act-ref { position: relative; z-index: 1; text-decoration: none; }
+a.fs-act-ref:hover, a.fs-act-ref:focus-visible { color: var(--lw-ink); text-decoration: underline; }
 .fs-act-dot { width: 7px; height: 7px; border-radius: 50%; align-self: center; background: var(--lw-ink-3); opacity: .45; }
 .fs-act-dot[data-state="live"] { background: var(--lw-live); opacity: 1; }
 .fs-act-dot[data-state="you"] { background: var(--lw-person); opacity: 1; }

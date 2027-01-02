@@ -1,6 +1,6 @@
 // What the Jira adapter will not do: write a description Jira would lose content from, write to an issue that
 // moved to another project, lose the id of an issue it created, or start a pull with a token Jira does not know
-// (issue-sync.md S14).
+// (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { jiraAdapter } from "./jira";
 import { myself } from "./jiraApi";

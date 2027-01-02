@@ -1,13 +1,15 @@
 // Creating a trigger (insertTask) and arming a role's event trigger, with the
 // checks a new trigger passes. A leaf, so the role route up (lib/roleRouteUp)
 // and the other writers arm triggers without loading agentTasks.ts.
-import { type TaskCtx, refreshArmedTriggerKind, projectQuiet, patchTask, scheduleProjectFire } from "./agentTaskRows";
+import { type TaskCtx, followArmedTrigger, projectQuiet, patchTask, scheduleProjectFire } from "./agentTaskRows";
+import { armedTriggerKindFor } from "../dormancy";
 import { type HostedRoutine, hostedRoutineRefusal, hostedOwnerRefusal, hostedHomeStamp, hostedWallCadence } from "../assistant/routines";
 import type { Doc, Id } from "../_generated/dataModel";
-import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal } from "@codecast/shared/contracts";
+import { isHostedAgentType, isChatTriggerEvent, isPageTriggerEvent, projectChannelRefusal, normalizeRepository, DEPLOY_LIVE_EVENT, DEPLOY_FAILED_EVENT } from "@codecast/shared/contracts";
+import { sourceFilterAdmits } from "@codecast/shared/contracts/ingest";
 import type { EventFilter } from "./eventFilterValidator";
 import { canAccessProject } from "./access";
-import { makePermanent } from "./accessKeys";
+import { makePermanent, parseWorkspaceKey, workspaceGrantsAccess } from "./accessKeys";
 import { mainSessionRefusal, mainSessionFor } from "./projectMainSession";
 import { nextShortId } from "../counters";
 import { internal } from "../_generated/api";
@@ -15,6 +17,7 @@ import { type RoleEventSpec, findRoleEventTrigger } from "./orgRoutine";
 import { createDataContext } from "../data";
 import { triggerSourceName } from "./ingestScope";
 import { canAccessChannel } from "../chatAccess";
+import { type PinArgs, pinsOf, refusePinInSession, refuseTaskAgentFor, withProfileField } from "./agentTaskPins";
 
 export const DEFAULT_MAX_RETRIES = 3;
 
@@ -47,7 +50,7 @@ export async function hostedThreadRefusal(ctx: TaskCtx, routine: HostedThreads &
   return hostedOwnerRefusal(ctx, routine.user_id, [routine.created_by_conversation_id]);
 }
 
-export interface NewTaskArgs {
+export interface NewTaskArgs extends PinArgs {
   title: string;
   prompt: string;
   context_summary?: string;
@@ -59,6 +62,7 @@ export interface NewTaskArgs {
   agent_type?: string;
   model?: string;
   agent_definition?: string;
+  /** The saved Claude account or the profile (of the client the run is) a spawned run launches on (agentTaskPins). */
   created_device_id?: string;
   schedule_type: "once" | "recurring" | "event";
   run_at?: number;
@@ -96,7 +100,11 @@ export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type
   if (task.project_id && !task.project_spawn) throw new Error("A project watch needs --spawn to run its precheck.");
 }
 
-export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs) {
+export async function insertTask(ctx: TaskCtx, userId: Id<"users">, given: NewTaskArgs, opts: { plain?: boolean } = {}) {
+  const args: NewTaskArgs = await withProfileField(ctx, userId, given); // `--profile`: the profile of the client the run is
+  // Every row any writer inserts passes the one check a client's limits are held to: the one stored Codex run that keeps
+  // going unfenced (agent_type exactly "codex", mode propose) is never one made from here on.
+  await refuseTaskAgentFor(ctx, userId, args, opts.plain);
   const hosted = !!(await hostedHomeStamp(ctx, args.originating_conversation_id));
   assertWatchFits(args, hosted);
   assertPrecheckModeFits(args.schedule_type, args.precheck?.trim() ? args.precheck_mode : undefined);
@@ -141,6 +149,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     const refusal = mainSessionRefusal(await mainSessionFor(ctx, project), userId);
     if (refusal) throw new Error(`${refusal}. Its runner can add this source, or --spawn runs fresh sessions instead`);
   }
+  refusePinInSession({ ...pinsOf(args), originating_conversation_id: projectInline ? undefined : args.originating_conversation_id, role_id: args.role_id, project_id: project?._id, project_spawn: args.project_spawn });
   const short_id = await nextShortId(ctx.db, "tr");
 
   const taskId = await ctx.db.insert("agent_tasks", {
@@ -161,9 +170,11 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
       : undefined,
     created_by_session_uuid: args.created_by_session_uuid,
     project_path: args.project_path,
-    agent_type: args.agent_type || "claude",
+    // A definition (`--as`) may name the client, which a stored "claude" would override at every run.
+    agent_type: args.agent_type || (args.agent_definition ? undefined : "claude"),
     model: args.model || undefined,
     agent_definition: args.agent_definition || undefined,
+    ...pinsOf(args),
     created_device_id: args.created_device_id,
     schedule_type: args.schedule_type,
     run_at,
@@ -186,6 +197,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     max_retries: args.max_retries ?? DEFAULT_MAX_RETRIES,
     run_count: 0,
     created_at: now,
+    touched_at: now,
     ...(args.display_summary ? { display_summary: args.display_summary, summary_for_person: true } : {}),
   });
   // A schedule that names a session (it injects into it, or it made the schedule) is something outside the session.
@@ -193,7 +205,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     if (named) await makePermanent(ctx, named, "schedule");
   }
   if (args.originating_conversation_id && !projectInline) {
-    await refreshArmedTriggerKind(ctx, args.originating_conversation_id as Id<"conversations">);
+    await followArmedTrigger(ctx, args.originating_conversation_id as Id<"conversations">, "none", armedTriggerKindFor([await ctx.db.get(taskId)]));
   }
   if (project && !paused) {
     // Born into a quiet project, it waits with the project's others.
@@ -247,6 +259,44 @@ export async function triggerWorkspaceKey(ctx: { db: any }, task: Pick<Doc<"agen
   } catch {
     return null;
   }
+}
+
+/** The events a deploy target sends, which carry its workspace. main_red and main_green do not: mainRed.ts picks theirs. */
+const TARGET_EVENTS = new Set<string>([DEPLOY_LIVE_EVENT, DEPLOY_FAILED_EVENT]);
+
+/**
+ * Which published targets of the repository a trigger names it will not hear,
+ * and why: their events carry the targets' workspace, and matchTaskTriggers
+ * skips a trigger whose runs land in another one (ct-121093). Null when it
+ * hears them all. It never refuses: a deploy can also be recorded in a
+ * workspace that published no target, so the trigger may still have its use.
+ * Read when asked, since a target published or a folder shared later changes
+ * the answer. Only a workspace the viewer can read is named.
+ */
+export async function unheardDeploysNote(ctx: { db: any }, viewerId: Id<"users">, task: Pick<Doc<"agent_tasks">, "user_id" | "project_path" | "event_filter">): Promise<string | null> {
+  const filter = task.event_filter;
+  if (!filter?.repository || !TARGET_EVENTS.has(filter.event_type)) return null;
+  const repository = normalizeRepository(filter.repository);
+  const own = await triggerWorkspaceKey(ctx, task);
+  const targets: Doc<"deploy_targets">[] = await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).filter((q: any) => q.eq(q.field("retired_at"), undefined)).collect();
+  const missed = new Map<string, string[]>();
+  for (const t of targets) {
+    if (t.workspace === own || !sourceFilterAdmits(filter.source, t.name)) continue;
+    missed.set(t.workspace, [...(missed.get(t.workspace) ?? []), t.name]);
+  }
+  const notes: string[] = [];
+  for (const [workspace, names] of missed) {
+    if (!(await workspaceGrantsAccess(ctx, viewerId, workspace))) continue;
+    const key = parseWorkspaceKey(workspace);
+    const team = key?.type === "team" ? (await ctx.db.get(key.teamId))?.name || "the team" : null;
+    const what = `${filter.event_type} for ${repository} (${names.sort().join(", ")})`;
+    const where = task.project_path ? `${task.project_path} is` : "a trigger with no folder is";
+    const fix = team
+      ? `To hear it, use a folder shared with ${team} (cast teams mappings lists them). Sharing this folder also works, but shows its sessions to the team`
+      : "To hear it, use a folder shared with no team";
+    notes.push(`${what} goes to ${team ?? "your personal workspace"} and will not wake this trigger: ${where} not in it. ${fix}.`);
+  }
+  return notes.join(" ") || null;
 }
 
 /**

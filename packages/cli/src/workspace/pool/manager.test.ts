@@ -34,6 +34,17 @@ afterEach(() => {
   home.restore();
 });
 
+test("idle maintenance leaves absent and drained pools untouched", async () => {
+  const empty = await maintainPool(repoRoot, 0);
+  expect(empty.slots).toEqual([]);
+  expect(readPoolState(repoRoot)).toBeNull();
+  writePoolState(repoRoot, empty);
+  for (let i = 0; i < 100; i++) {
+    expect(await maintainPool(repoRoot, 0)).toEqual(empty);
+  }
+  expect(readPoolState(repoRoot)).toEqual(empty);
+}, 120000);
+
 describe("currentRepoFingerprint", () => {
   test("returns head sha + empty lock for repo without lockfile", async () => {
     const fp = await currentRepoFingerprint(repoRoot);

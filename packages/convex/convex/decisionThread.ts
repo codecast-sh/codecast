@@ -22,6 +22,7 @@
 // who may read the decision, never the author. A person whose thread is
 // already unread is not notified again: one notice per batch of news.
 
+import { emailHidden, namerFor, publicPersonName } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -39,6 +40,9 @@ import { touchThread } from "./threadReads";
 import { UNREAD_CAP } from "./chatText";
 import { resolveActor } from "./lib/actor";
 import { lineFenceHint } from "@codecast/shared/contracts/lineChat";
+import { answerPlanReview } from "./lib/planReviewFlow";
+import { parsePlanNotes, removePlanNotes, savePlanNotes } from "./lib/planNotes";
+import { planNotesFullWords, planNotesTooLongWords } from "@codecast/shared/contracts/planReview";
 import { formatDecisionDiscussion, isToolResultCarrier, parseDecisionDiscussion } from "@codecast/shared/contracts";
 
 type Ctx = { db: any; scheduler?: any };
@@ -166,10 +170,11 @@ async function lineWidgetsNote(ctx: Ctx, row: DecisionRow): Promise<string | nul
   return project ? lineFenceHint(project.short_id ?? String(project._id)) : null;
 }
 
-async function personName(ctx: Ctx, cache: Map<string, string>, id: string): Promise<string> {
+/** `viewer`: who reads the name, or null for text no one reader owns (an agent's prompt), which never carries an address. */
+async function personName(ctx: Ctx, cache: Map<string, string>, id: string, viewer: Id<"users"> | null): Promise<string> {
   if (!cache.has(id)) {
     const u = ctx.db.normalizeId("users", id) ? await ctx.db.get(id) : null;
-    cache.set(id, u?.name || u?.email?.split("@")[0] || "Someone");
+    cache.set(id, viewer ? (emailHidden(u) ? await namerFor(ctx, viewer).name(u) : u?.name || u?.email?.split("@")[0] || "Someone") : publicPersonName(u) ?? "Someone");
   }
   return cache.get(id)!;
 }
@@ -191,7 +196,7 @@ async function askSession(ctx: Ctx, row: DecisionRow, userId: Id<"users">, sessi
   const names = new Map<string, string>();
   const lines: string[] = [];
   for (const c of thread.filter((c) => c.author_kind !== "agent" && !c.decision_event && c.created_at > lastAnswer).slice(-ASK_CONTEXT_ROWS)) {
-    lines.push(`${await personName(ctx, names, String(c.author_user_id ?? ""))}: ${c.content}`);
+    lines.push(`${await personName(ctx, names, String(c.author_user_id ?? ""), null)}: ${c.content}`);
   }
   const from = (await resolveActor(ctx as any, userId, null)).name ?? "A person";
   await makePermanent(ctx, session._id, "decision");
@@ -467,7 +472,7 @@ export type DecisionComment = Pick<CommentRow, "_id" | "content" | "client_id" |
   event_to_names?: string[];
 };
 
-export async function decisionCommentViews(ctx: Ctx, rows: CommentRow[]): Promise<DecisionComment[]> {
+export async function decisionCommentViews(ctx: Ctx, viewer: Id<"users">, rows: CommentRow[]): Promise<DecisionComment[]> {
   const names = new Map<string, string>();
   const sessions = new Map<string, string>();
   const out: DecisionComment[] = [];
@@ -481,13 +486,13 @@ export async function decisionCommentViews(ctx: Ctx, rows: CommentRow[]): Promis
       }
       author_name = sessions.get(key)!;
     } else {
-      author_name = c.author_user_id ? await personName(ctx, names, String(c.author_user_id)) : "Someone";
+      author_name = c.author_user_id ? await personName(ctx, names, String(c.author_user_id), viewer) : "Someone";
     }
     let event_to_names: string[] | undefined;
     if (c.decision_event_to) {
       event_to_names = [];
       for (const id of c.decision_event_to.ids) {
-        if (c.decision_event_to.kind === "user") event_to_names.push(await personName(ctx, names, id));
+        if (c.decision_event_to.kind === "user") event_to_names.push(await personName(ctx, names, id, viewer));
         else {
           const role = ctx.db.normalizeId("org_roles", id) ? await ctx.db.get(id) : null;
           event_to_names.push(role?.name ?? "a role");
@@ -571,7 +576,7 @@ export const thread = query({
       owner: owner
         ? { conversation_id: owner.conversation._id, short_id: owner.conversation.short_id, name: await ownerName(ctx, owner.conversation), via: owner.via }
         : null,
-      comments: await decisionCommentViews(ctx, rows),
+      comments: await decisionCommentViews(ctx, userId, rows),
       read: read ? decisionInboxEntry(read, unreadIn(rows, userId, read.last_read_at), row, rows) : null,
     };
   },
@@ -681,11 +686,11 @@ export const decisionThreadKind = {
     return comments.reduce((n, c) => Math.max(n, c.created_at), 0);
   },
   async load() {},
-  async preview(ctx: Ctx, _userId: Id<"users">, read: ThreadReadRow, cache: object) {
+  async preview(ctx: Ctx, userId: Id<"users">, read: ThreadReadRow, cache: object) {
     const { comments } = await threadOf(ctx, read, cache);
     const newest = comments[comments.length - 1];
     if (!newest) return null;
-    const [view] = await decisionCommentViews(ctx, [newest]);
+    const [view] = await decisionCommentViews(ctx, userId, [newest]);
     return {
       _id: String(newest._id),
       user_id: newest.author_user_id ? String(newest.author_user_id) : undefined,
@@ -706,13 +711,27 @@ export const decisionThreadKind = {
 
 // The thread's outbox sends (dispatch.ts spreads these): comment, ask its session, edit or delete your own, resolve.
 // A refusal is returned, not thrown: the outbox would redrive a throw forever.
-export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<"users">, args: any) => Promise<unknown>> = {
+export const DECISION_THREAD_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: Id<"users">, args: any, result?: { agent?: boolean }) => Promise<unknown>> = {
   askDecisionSession: async (ctx, userId, [decisionId, clientId]: [string, string]) => askCore(ctx, userId, { decision: decisionId, client_id: clientId }),
   editDecisionComment: async (ctx, userId, [commentId, text]: [string, string]) => editCore(ctx, userId, { comment_id: commentId, text }),
   deleteDecisionComment: async (ctx, userId, [commentId]: [string]) => deleteCore(ctx, userId, { comment_id: commentId }),
   resolveDecisionThread: async (ctx, userId, [decisionId, resolved]: [string, boolean]) => resolveCore(ctx, userId, { decision: decisionId, resolved }),
   commentOnDecision: async (ctx, userId, [decisionId, text, clientId, parentId]: [string, string, string, string | undefined]) =>
     commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId, ...(parentId ? { parent_id: parentId } : {}) }),
+  // A plan review's notes, saved as they are written (lib/planReviewFlow.ts); a refusal is returned like the rest.
+  savePlanNotes: async (ctx, userId, [planId, raw]: [string, unknown]) => {
+    const id = ctx.db.normalizeId("plans", planId);
+    const { drafts, skipped, tooLong } = parsePlanNotes(raw);
+    const long = tooLong ? planNotesTooLongWords(tooLong) : undefined;
+    if (!id || !drafts.length) return skipped ? { skipped, tooLong, error: long ?? `${skipped} notes were not valid and were not saved` } : undefined;
+    // Said back, not dropped: what found no room, what was too long and what the plan could not hold (the page reads its own notes to tell the person).
+    return savePlanNotes(ctx, userId, id, drafts).then((w) => ({ ...w, skipped, tooLong, ...(w.over ? { error: planNotesFullWords(w.over) } : long ? { error: long } : {}) }), (e: Error) => ({ error: e.message }));
+  },
+  // Approve or Request changes on a plan's card (the web's answerPlanReview): a refusal comes back as the result, never thrown.
+  // The press carries the route it was made on as its result (lib/answerRoute.ts), also from the outbox a while later.
+  answerPlanReview: async (ctx, userId, [decisionId, action, hash, notes]: [string, "approve" | "changes", string | undefined, unknown], result) =>
+    answerPlanReview(ctx, userId, { decision_id: decisionId, action, ...(hash ? { hash } : {}), ...(notes ? { notes } : {}), ...(result?.agent ? { agent_tab: true } : {}) }),
+  removePlanNotes: async (ctx, userId, [clientIds]: [unknown]) => removePlanNotes(ctx, userId, Array.isArray(clientIds) ? clientIds.filter((c): c is string => typeof c === "string") : []),
   // The name bundles from before the thread send under.
   discussDecision: async (ctx, userId, [decisionId, text, clientId]: [string, string, string]) =>
     commentCore(ctx, userId, { decision: decisionId, text, client_id: clientId }),

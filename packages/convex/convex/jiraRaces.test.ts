@@ -1,4 +1,4 @@
-// A read and a push that cross, and a first read of a task made here (issue-sync.md S3, S14).
+// A read and a push that cross, and a first read of a task made here (issue-sync.md S3, S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { adf } from "./lib/issueProviders/jira.testkit";
 import { KEY, jt } from "./jira.world.testkit";

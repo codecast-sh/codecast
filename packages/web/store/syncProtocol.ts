@@ -43,6 +43,9 @@ export const OPTIONAL_INBOX_TIMESTAMPS: ReadonlySet<string> = new Set([
   // A Close's marker: written by the close, cleared by its undo, unset by the server.
   "inbox_closed_at",
   "inbox_adopted_at",
+  // A Keep's clear of the hiding of an expired temporary session: a revival and a Keep both unset it on the server, so the null lock
+  // would otherwise outlive its echo and hold back the next expiry on this client.
+  "temporary_expired_at",
   "inbox_stash_ride",
   "thread_state",
   "thread_state_at",
@@ -55,13 +58,13 @@ export const OPTIONAL_INBOX_TIMESTAMPS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * A whole conversation doc from the server, with each inbox stamp it left out
+ * A whole conversation doc from the server, with each inbox stamp and role it left out
  * spelled as a clear. syncRecord merges field by field, so a stamp cleared on
  * the server (a restore on another device) would otherwise keep its old value
  * in the meta while the inbox row shows it clear.
  */
 export function withClearedInboxStamps<T extends Record<string, unknown>>(doc: T): T {
-  const missing = [...OPTIONAL_INBOX_TIMESTAMPS].filter((f) => !(f in doc));
+  const missing = [...OPTIONAL_INBOX_TIMESTAMPS, "org_role_id", "standing_role_id"].filter((f) => !(f in doc));
   return missing.length ? { ...doc, ...Object.fromEntries(missing.map((f) => [f, null])) } : doc;
 }
 
@@ -194,6 +197,10 @@ export function applyShapeLocks(
   local: any,
   keys?: { rowKey?: string; altKey?: string },
 ): { value: any; pending: Record<string, PendingEntry> } {
+  // A singleton's acked lock (currentUser::model_preferences) retires on the first server value for its field.
+  if (kind === "singleton" && incoming && typeof incoming === "object" && !Array.isArray(incoming) && hasAcked(pending, `${tableName}:`)) {
+    pending = releaseAckedFields(pending, tableName, "", Object.keys(incoming));
+  }
   return engineApplyShapeLocks(tableName, kind, incoming, pending, local, { ...keys, optionalClearFields: OPTIONAL_INBOX_TIMESTAMPS });
 }
 

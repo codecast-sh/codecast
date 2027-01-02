@@ -7,7 +7,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isConversationOwner } from "./privacy";
 import { listSessionPartyIds } from "./sessionOwners";
-import { teammateLabel } from "./lib/personLabel";
+import { personNamer } from "./lib/personNaming";
 import { messageLinkOpens, recordMessageLink } from "./lib/shareToken";
 
 const PREVIEW = 80;
@@ -38,13 +38,14 @@ export const forConversation = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     const conversation = userId && (await ctx.db.get(args.conversation_id));
     if (!userId || !conversation || !(await isConversationOwner(ctx, userId, conversation))) return [];
+    const namer = personNamer(ctx, userId);
     return await Promise.all((await openLinks(ctx, conversation)).map(async ({ share, message }) => ({
       _id: share._id,
       conversation_id: conversation._id,
       message_id: share.message_id,
       messages: share.message_ids?.length || 1 + (share.context_before ?? 0) + (share.context_after ?? 0),
       preview: (message.content ?? "").replace(/\s+/g, " ").trim().slice(0, PREVIEW),
-      ...(share.user_id === userId ? {} : { by: teammateLabel(await ctx.db.get(share.user_id)) }),
+      ...(share.user_id === userId ? {} : { by: await namer.name(await ctx.db.get(share.user_id)) }),
       created_at: share.created_at,
     })));
   },

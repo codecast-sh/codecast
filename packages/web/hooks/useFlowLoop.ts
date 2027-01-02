@@ -12,7 +12,7 @@ import type { LineWorkspace } from "./useLineWorkspace";
 import { useFlowLibrary } from "./useFlowLibrary";
 import { useFlowMapRow } from "./useFlowMap";
 import { useOwnedFlows } from "./useOwnedFlows";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useStoredQuery } from "./useStoredQuery";
 import { useSyncDeployTargets } from "./useSyncDeployTargets";
 import { teamWorkspaceKey } from "../lib/workspaceScope";
 import { useWorkspaceCollection } from "./useWorkspaceCollection";
@@ -44,7 +44,7 @@ export function useFlowLoop(space: string | null | undefined, workspace: LineWor
   const owned = useOwnedFlows(workspace);
   const deploys = useTeamDeploys(space);
   // The rates enrich two places (autonomy, each check); a backend without them answers nothing and the places stay empty.
-  const { data } = useQueryNoThrow(RATES, team ? { team_id: team } : "skip");
+  const { data } = useStoredQuery(RATES, team ? { team_id: team } : "skip");
   const now = workspace.now;
   const queued = live?.queue.length ?? 0;
   const loop = useMemo(() => flowLoop({ map, runs: [...runsOf.values()].flat(), library: flows, owned, deploys, queued, now }), [map, runsOf, flows, owned, deploys, queued, now]);

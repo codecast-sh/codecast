@@ -12,6 +12,7 @@ import { graphExtends, parseWorkflowSource, stationFileRefs, validateWorkflow, t
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
 import { decideStart, safeStartFacts } from "./startFacts.js";
 import { DEFAULT_LINE_SLUG, DEFAULT_STEPS_LABEL } from "@codecast/shared/contracts/lineSlug";
+import { optInRefusal } from "./namesTask.js";
 import type { WorkflowGraph } from "./types.js";
 import { defaultFlowsCache, writeTeamFlowIndex } from "./teamFlowIndex.js";
 
@@ -194,7 +195,7 @@ export function describeFlow(slug: string, src: string, where: PoolWhere, file: 
     file,
     extends: extendsSlug(graphExtendsOf(src)),
     ...foldFlow([...graph.nodes.values()], graph.edges),
-    errors: validateWorkflow(graph),
+    errors: [...validateWorkflow(graph), ...[optInRefusal(graph, src, facts)].filter((e) => e !== null)],
   };
 }
 

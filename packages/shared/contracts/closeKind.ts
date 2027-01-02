@@ -7,7 +7,7 @@
 // (a trigger, a park, another session's message) run it out of sight until it
 // pins blocked, or done when it is an ordinary session (closedSession).
 import { closeReturnsOnDone, type InFlightReason } from "./closedSession";
-import { rowParkedWakeLive } from "./inboxPlacement";
+import { parkKindOf, rowParkedWakeLive } from "./inboxPlacement";
 
 /** A member of its nested group in flight: "nested_awaiting" when one waits
  *  on the person (a question or permission prompt), "nested" otherwise. */
@@ -66,7 +66,7 @@ export function closeFactsFrom(row: CloseFactsRow, g: GatheredCloseFacts, now: n
     returnsOnDone: closeReturnsOnDone(row),
     // The row says a trigger is armed before the roster or the scan has seen it.
     triggers: Math.max(g.armedTriggers, (row.armed_trigger_kind ?? "none") !== "none" ? 1 : 0),
-    parkedWake: parked ? (row.parked_wake_kind as CloseFacts["parkedWake"]) : null,
+    parkedWake: parked ? (parkKindOf(row.parked_wake_kind) as CloseFacts["parkedWake"]) : null,
     waitingOnRun: g.runLive && !g.inProcessRun,
     takesDown: g.takesDown,
   };
@@ -142,7 +142,6 @@ export function closeEffect(f: CloseFacts): string {
   }
 }
 
-export const closeTooltip = (f: CloseFacts): string => `Close: ${closeEffect(f)}`;
 
 /** The Close facts as a Kill leaves them (convex cleanup.ts): a Kill cuts off
  *  what is in flight and retires the session, canceling its triggers and

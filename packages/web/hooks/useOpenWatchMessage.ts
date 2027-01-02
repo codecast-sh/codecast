@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useConvex } from "convex/react";
 import { usePathname, useRouter } from "next/navigation";
 import { captureException } from "@sentry/react";
 import { toast } from "sonner";
@@ -8,17 +7,18 @@ import { isOnThreadRoute, openSessionAtMessage } from "../lib/openSessionAtMessa
 import { resolveWatchMessage, resolveWorkflowMessage } from "../lib/resolveWatchMessage";
 import { useInboxStore } from "../store/inboxStore";
 import { fetchMessagesAround } from "./inboxWarm";
+import { useOneShotReader } from "./useOneShotReader";
 
 // Jump from a card's child row (a monitor, a background command, a workflow
 // run) to the spot in the conversation where it started. `openingKey` names
 // the row whose lookup is in flight.
 export function useOpenWatchMessage(conversationId: string) {
-  const convex = useConvex();
+  const reader = useOneShotReader();
   const router = useRouter();
   const pathname = usePathname();
   const [openingKey, setOpeningKey] = useState<string | null>(null);
 
-  const loadAround = (timestamp: number) => fetchMessagesAround(convex, conversationId, timestamp, 50, 50);
+  const loadAround = (timestamp: number) => fetchMessagesAround(reader, conversationId, timestamp, 50, 50);
 
   const openAt = async (
     key: string,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawnSync } from "../proc.js";
 import { T, setup } from "./mergeStation.testkit";
 import { defaultExec, type Exec } from "../lineMerge";
-import { withRunTrailer } from "./landBatch";
+import { BATCH_MAX, carryCommits, withRunTrailer } from "./landBatch";
 import { MATE_HOLDER, RUN, fast, holderClone, line, mate, mateLands, onOrigin, subjects, type Setup } from "./mergeStation.batch.testkit";
 
 // The waiting half of Land as a merge queue (landBatch.ts): a `cast ship land` that waits in line leaves its head on
@@ -73,7 +73,7 @@ describe("cast ship land waiting in line", () => {
       // The first ask is before the line said wait; every ask after it carries the note naming the pushed head.
       expect(seen[0]).toEqual({ note: undefined, branch: "" });
       for (const ask of seen.slice(1)) {
-        expect(JSON.parse(ask.note!)).toEqual({ v: 1, run: RUN, branch: `land/${RUN}`, sha: head });
+        expect(JSON.parse(ask.note!)).toMatchObject({ v: 1, run: RUN, branch: `land/${RUN}`, sha: head });
         expect(ask.branch).toBe(head);
       }
       expect(seen.length).toBe(4);
@@ -163,6 +163,7 @@ describe("cast ship land waiting in line", () => {
       const brief = "CI (acme-ci) failed on a batch of 3 at 0123456789; this change was the first red.\n\ntest-cli\n  src/sum.test.ts:3  adds";
       let takes = 0;
       s.answers["/cli/repo-lease"] = (body) => {
+        if (body.op === "park") return { parked: true, until: Date.now() + 600_000 };
         if (body.op !== "take") return body.op === "release" ? { released: true } : held();
         if (++takes === 3) redMarker(s, holderStacks(s), brief);
         return inLine;
@@ -172,7 +173,28 @@ describe("cast ship land waiting in line", () => {
       expect(s.originMain()).toBe(main);
       expect(onOrigin(s, `refs/heads/land-red/${RUN}`)).toBe("");
       expect(onOrigin(s, `refs/heads/land/${RUN}`)).toBe("");
-      expect(s.posts.filter((p) => p.path === "/cli/repo-lease").at(-1)!.body.op).toBe("release");
+      // Its place is parked, and the fixed change asks again as the same waiter.
+      const asks = () => s.posts.filter((p) => p.path === "/cli/repo-lease").map((p) => p.body);
+      expect(asks().map((b) => b.op)).toEqual(["take", "take", "take", "park"]);
+      s.answers["/cli/repo-lease"] = (body) => (body.op === "release" ? { released: true } : held());
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(new Set(asks().map((b) => b.token)).size).toBe(1);
+    } finally { s.done(); }
+  }, T);
+
+  test("found red between two visits: the place the first one kept is parked, not given up", async () => {
+    const s = setup();
+    try {
+      s.answers["/cli/repo-lease"] = (body) => (body.op === "park" ? { parked: true, until: Date.now() + 600_000 } : inLine);
+      const asks = () => s.posts.filter((p) => p.path === "/cli/repo-lease").map((p) => p.body);
+      const brief = "CI is red on it: fix it";
+      const next = s.branch("later.txt", "new\n");
+      expect((await s.land(next, { ...fast, leaseLineMs: 0 })).code).toBe(4);
+      const token = asks().at(-1)!.token;
+      redMarker(s, next, brief);
+      expect((await s.land(next, fast)).code).toBe(7);
+      expect(asks().at(-1)).toMatchObject({ op: "park", token });
+      expect(readFileSync(join(s.runDir, "merge-lease-token"), "utf-8")).toBe(token);
     } finally { s.done(); }
   }, T);
 
@@ -357,6 +379,64 @@ describe("cast ship land holding the lease: a batch", () => {
     } finally { s.done(); }
   }, T);
 
+  test("the longest stack CI passed while its landings waited goes at once, with no CI run; the one after it keeps its place", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]), three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      const p = line(s, [two.place, three.place]);
+      const before = s.originMain();
+      s.answers["/cli/ci/show"] = (b) => {
+        const subject = spawnSync("git", ["log", "-1", "--format=%s", b.sha], { cwd: s.work, encoding: "utf-8" }).stdout.trim();
+        return subject === "run_2: two.txt" ? { requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] } : {};
+      };
+      expect((await s.land(head, fast)).code).toBe(0);
+      expect(p.asks).toEqual([]);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(subjects(s, `${before}..origin/main`).at(-1)).toBe("run_2: two.txt");
+      expect(subjects(s, `${before}..origin/main`)).not.toContain("run_3: three.txt");
+    } finally { s.done(); }
+  }, T);
+
+  test("the holder names the commit it lands from before CI until its turn ends, with a CI run or on a pass it had", async () => {
+    for (const passedBefore of [false, true]) {
+      const s = setup();
+      try {
+        const head = s.branch("feature.txt", "new\n"), two = mate(s, "run_2", [["two.txt", "two\n"]]);
+        const named: string[] = [];
+        const top = () => onOrigin(s, `refs/heads/land-top/${RUN}`);
+        const p = line(s, [two.place], "success", () => named.push(top()));
+        if (passedBefore) s.answers["/cli/ci/show"] = () => ({ requests: [{ run_kind: "landing", status: "completed", conclusion: "success" }] });
+        const exec: Exec = (cmd, a, cwd, env) => { if (cmd === "git" && a.includes("push") && a.some((x) => x.endsWith(":main") || x.endsWith(":refs/heads/main"))) named.push(top()); return defaultExec(cmd, a, cwd, env); };
+        expect((await s.land(head, { ...fast, exec })).code).toBe(0);
+        expect(p.asks.length).toBe(passedBefore ? 0 : 1);
+        expect(named.length).toBeGreaterThan(passedBefore ? 0 : 1);
+        expect(new Set(named)).toEqual(new Set([s.originMain()]));
+        expect(top()).toBe("");
+      } finally { s.done(); }
+    }
+  }, T);
+
+  test("a landing on main already that has not looked yet is not stacked again", async () => {
+    const s = setup();
+    try {
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]), three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      const dir = holderClone(s);
+      s.write(dir, "other.txt", "other\n"); s.git(dir, "add", "other.txt"); s.git(dir, "commit", "-q", "-m", "other");
+      s.git(dir, "fetch", "-q", "origin", two.sha);
+      const on = carryCommits(defaultExec, dir, s.git(dir, "rev-parse", "HEAD"), [two.sha], "run_2");
+      if (!("tip" in on)) throw new Error("run_2 could not be carried");
+      const head = s.branch("feature.txt", "new\n");
+      s.git(dir, "push", "-q", "origin", `${on.tip}:main`);
+      line(s, [two.place, three.place]);
+      expect((await s.land(head, fast)).code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      const landed = subjects(s, `${on.tip}..origin/main`);
+      expect(landed.length).toBe(2);
+      expect(landed[1]).toBe("run_3: three.txt");
+    } finally { s.done(); }
+  }, T);
+
   test("a mate that conflicts with the batch ahead of it stays out and keeps its place; the one behind it still goes", async () => {
     const s = setup();
     try {
@@ -371,6 +451,20 @@ describe("cast ship land holding the lease: a batch", () => {
       expect(p.asks).toEqual([top]);
       expect(onOrigin(s, `refs/heads/land/run_2`)).toBe(two.sha);
       expect(s.logged.some((l) => l.startsWith("run run_2 stays out of the batch and keeps its place in line: it conflicts with the batch ahead of it in shared.txt"))).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  test("a mate CI still runs on by itself stays out and keeps its place; the one behind it still goes", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]), three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      line(s, [{ ...two.place, note: JSON.stringify({ ...JSON.parse(two.place.note), ci: "running" }) }, three.place]);
+      const before = s.originMain();
+      expect((await s.land(head, fast)).code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin");
+      expect(subjects(s, `${before}..origin/main`)).toContain("run_3: three.txt");
+      expect(subjects(s, `${before}..origin/main`)).not.toContain("run_2: two.txt");
     } finally { s.done(); }
   }, T);
 
@@ -457,16 +551,17 @@ describe("cast ship land holding the lease: a batch", () => {
     } finally { s.done(); }
   }, T);
 
-  test("a batch takes at most 3 mates, and an invalid note stops it there", async () => {
+  test("a batch takes at most 23 mates, and an invalid note stops it there", async () => {
     const s = setup();
     try {
       const head = s.branch("feature.txt", "new\n");
-      const m = ["run_2", "run_3", "run_4", "run_5"].map((run) => mate(s, run, [[`${run}.txt`, `${run}\n`]]));
+      const behind = Array.from({ length: BATCH_MAX }, (_, i) => i + 2);
+      const m = behind.map((i) => `run_${i}`).map((run) => mate(s, run, [[`${run}.txt`, `${run}\n`]]));
       line(s, m.map((x) => x.place));
       const r = await s.land(head, fast);
       expect(r.code).toBe(0);
-      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(["run_2: run_2.txt", "run_3: run_3.txt", "run_4: run_4.txt"]);
-      expect(onOrigin(s, `refs/heads/land/run_5`)).toBe(m[3].sha);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(behind.slice(0, -1).map((i) => `run_${i}: run_${i}.txt`));
+      expect(onOrigin(s, `refs/heads/land/run_${behind.at(-1)}`)).toBe(m.at(-1)!.sha);
     } finally { s.done(); }
 
     const t = setup();
@@ -534,6 +629,54 @@ describe("cast ship land holding the lease: a batch", () => {
       expect(p.asks.length).toBe(2);
       expect(p.asks[1]).toBe(r.line);
       expect(s.logged.some((l) => l.startsWith("run run_2 stopped waiting after it was stacked"))).toBe(true);
+    } finally { s.done(); }
+  }, T);
+
+  for (const same of [true, false]) {
+    test(`a stacked mate whose run waits on another commit by then ${same ? "lands when it is the same change rebased, with no second CI run" : "goes out of the batch when it dropped part of the change"}`, async () => {
+      const s = setup();
+      try {
+        s.advanceMain("two.txt", "a\nb\nc\nd\ne\nf\ng\nh\n");
+        const old = s.originMain();
+        const head = s.branch("feature.txt", "new\n");
+        const two = mate(s, "run_2", [["two.txt", "A\nb\nc\nd\ne\nf\ng\nH\n"]]);
+        const waiting = [two.place];
+        s.advanceMain("other.txt", "main moved\n");
+        const p = line(s, waiting, "success", (n) => {
+          if (n > 1) return;
+          const dir = holderClone(s);
+          if (!same) s.git(dir, "checkout", "-q", "--detach", old);
+          s.write(dir, "two.txt", same ? "A\nb\nc\nd\ne\nf\ng\nH\n" : "A\nb\nc\nd\ne\nf\ng\nh\n");
+          s.git(dir, "commit", "-qam", "run_2: two.txt");
+          s.git(dir, "push", "-q", "--force", "origin", "HEAD:refs/heads/land/run_2");
+          if (!same) waiting.length = 0;
+        });
+        const r = await s.land(head, fast);
+        expect(r.code).toBe(0);
+        expect(subjects(s, `${old}..${s.originMain()}`).includes("run_2: two.txt")).toBe(same);
+        expect(p.asks.length).toBe(same ? 1 : 2);
+      } finally { s.done(); }
+    }, T);
+  }
+  test("each mate is asked before the push: one whose change may not land goes out of the batch, and the rest land", async () => {
+    const s = setup();
+    try {
+      const head = s.branch("feature.txt", "new\n");
+      const two = mate(s, "run_2", [["two.txt", "two\n"]]);
+      const three = mate(s, "run_3", [["three.txt", "three\n"]]);
+      line(s, [two.place, three.place]);
+      s.answers["/cli/workflow-runs/ask-landing"] = (b) => (b.going && b.run_id === "run_2" ? { refused: "its change may not land now" } : { refused: null, mark: b.run_id === RUN ? 11 : 13 });
+      const r = await s.land(head, fast);
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${r.line}..${s.originMain()}`)).toEqual(["run_3: three.txt"]);
+      expect(onOrigin(s, "refs/heads/land/run_2")).toBe(two.sha);
+      expect(s.logged).toContain("run run_2 stays out of the batch: its change may not land now");
+      // The first round's marks are taken back before the batch is made again.
+      expect(s.posts.filter((p) => p.path === "/cli/workflow-runs/ask-landing").map((p) => [p.body.run_id, p.body.head_sha, p.body.going])).toEqual([
+        [RUN, head, true], ["run_2", two.sha, true], ["run_3", three.sha, true], [RUN, head, false], ["run_3", three.sha, false],
+        [RUN, head, true], ["run_3", three.sha, true],
+      ]);
+      expect(s.posts.filter((p) => p.path === "/cli/workflow-runs/ask-landing" && !p.body.going).map((p) => p.body.mark)).toEqual([11, 13]);
     } finally { s.done(); }
   }, T);
 

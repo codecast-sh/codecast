@@ -1,4 +1,5 @@
-import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
+import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText, neutralizeFrameTags } from "@codecast/shared/contracts";
+import { recordPlanModeRound, shownRound } from "./lib/planReview";
 import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
 import { makeFunctionReference } from "convex/server";
@@ -7,6 +8,7 @@ import { FOREIGN_PLAN_CAPS, foreignProse, referenceGuidance, foreignTaskSource }
 import type { RegisteredQuery } from "convex/server";
 import { resolveActor } from "./lib/actor";
 import { afterRoleDocWrite } from "./orgRoles";
+import { isLimitedToOwner } from "./lib/docLimit";
 import { v, type ObjectType } from "convex/values";
 import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } from "./functions";
 import { Id, type Doc } from "./_generated/dataModel";
@@ -42,71 +44,21 @@ import {
   makePermanent,
   nameOutside,
 } from "./lib/access";
+import { generatePlanShortId, planReadersReadDoc } from "./lib/planDoc";
+import { publicPersonName } from "./lib/personNaming";
 import { notFound } from "./lib/auth";
 import { claimShareToken } from "./lib/shareToken";
-import { cliDocWriter, docLiveState, docRevision, markdownToDoc, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
+import { cliDocWriter, keyHadPlan, deletePlanVersionsOf, docLiveState, docRevision, heldPlanVersion, insertPlanVersion, isLatePlanVersion, keepEditedText, markdownToDoc, planVersionCall, readPlanVersions, refuseUnsavedEdits, rewriteCollab, writeDocBody, type DocWriter } from "./lib/docBody";
 export { markdownToDoc, writeDocBody, docRevision } from "./lib/docBody";
 import { docTitleFromContent, docTypeChangeAllowed, draftTextNodes, renderDocMentionExcerpt, setTitleHeading, withTitleHeading } from "@codecast/shared/docs";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
-import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
+import { dedupeProjectPaths, docRepoName, knownCheckoutRoots, repoName } from "./projectPaths";
 import { refuseRoleCharterWrite } from "./lib/roleCharter";
 import { publicPersonLabel } from "./lib/personLabel";
+import { docLeftOut } from "./lib/searchSelf";
+import { emailFor, teamViewer } from "./lib/personNaming";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
 export { canAccessDoc };
-
-function generatePlanShortId(): string {
-  const chars = "0123456789abcdefghijklmnopqrstuvwxyz";
-  let id = "pl-";
-  for (let i = 0; i < 4; i++) id += chars[Math.floor(Math.random() * chars.length)];
-  return id;
-}
-
-/**
- * The repository folder name a doc's path belongs to: the checkout of a known
- * session containing it (conversationProjectRoot), else the path's own folder.
- */
-function repoName(path: string, checkouts: Set<string>): string {
-  const root = conversationProjectRoot({ project_path: path }, checkouts) ?? path;
-  return root.split('/').filter(Boolean).pop() || path;
-}
-
-function docGitRoot(d: any, convMap: Map<string, any>): string | null {
-  const cid = d.conversation_id || d.related_conversation_ids?.[0];
-  if (cid) {
-    const conv = convMap.get(String(cid));
-    if (conv?.git_root) return conv.git_root;
-  }
-  return null;
-}
-
-function dedupeProjectPaths(paths: string[], checkouts: Set<string>, docs?: any[], convMap?: Map<string, any>): string[] {
-  const gitRootForPath = new Map<string, string>();
-  if (docs && convMap) {
-    for (const d of docs) {
-      if (!d.project_path) continue;
-      const root = docGitRoot(d, convMap);
-      if (root) gitRootForPath.set(d.project_path, root);
-    }
-  }
-
-  const byName = new Map<string, string>();
-  for (const path of paths) {
-    const root = gitRootForPath.get(path);
-    const name = root ? root.split('/').filter(Boolean).pop() || path : repoName(path, checkouts);
-    const existing = byName.get(name);
-    if (!existing || (path.includes('/src/') && !existing.includes('/src/'))) {
-      byName.set(name, path);
-    }
-  }
-  return Array.from(byName.values());
-}
-
-function docRepoName(d: any, convMap: Map<string, any>, checkouts: Set<string>): string {
-  const root = docGitRoot(d, convMap);
-  if (root) return root.split('/').filter(Boolean).pop() || root;
-  return d.project_path ? repoName(d.project_path, checkouts) : "";
-}
-
 
 function isNoiseDocForWeb(d: any): boolean {
   const CONFIG_DOC_NAMES = new Set(["README", "AGENTS", "CLAUDE", "CLAUDE.md", "AGENTS.md", "README.md"]);
@@ -352,10 +304,22 @@ export const create = mutation({
     // The CLI's --personal / --team: an explicit choice wins over the session's team and the directory mapping.
     workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),
     team_id: v.optional(v.id("teams")),
+    // A plan_mode version's tool call and when it was made: the server keeps each id once and shows the newest call (plan_versions).
+    tool_use_id: v.optional(v.string()),
+    called_at: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
+    const call = args.source === "plan_mode" && args.source_file ? planVersionCall(args) : undefined;
+    if (call) {
+      // An id this person already sent, from any session, does nothing.
+      const held = await heldPlanVersion(ctx, auth.userId, call.toolUseId);
+      const heldDoc = held ? await ctx.db.get(held.doc_id) : null;
+      // A fork's copy of its parent's call: held, and the doc it is held for is the parent's, not this key's.
+      if (heldDoc && heldDoc.source_file !== args.source_file) return { updated: true, held: true };
+      if (held && heldDoc) return { id: held.doc_id, updated: true, held: true, plan_short_id: heldDoc.plan_id ? (await ctx.db.get(heldDoc.plan_id))?.short_id : undefined, revision: docRevision(heldDoc.content, (await docLiveState(ctx, held.doc_id)).version) };
+    }
 
     let conversation_id: Id<"conversations"> | undefined;
     let conversationTeamId: Id<"teams"> | undefined;
@@ -395,19 +359,31 @@ export const create = mutation({
     if (args.source_file) {
       const existing = await ownDocsBySourceFile(ctx, auth.userId, args.source_file).first();
       if (existing) {
-        requireSameWorkspace(existing, db.workspace, "existing doc");
-        // The file is the source of truth here, so no base; but never over a
-        // person's unsaved typing, and an open editor follows the new text.
+        // The conversation decides its own doc's workspace (computeWorkspaceKey), not the folder: a private session in a team's folder keeps saving.
+        const ofThisConversation = !!conversation_id && existing.conversation_id === conversation_id;
+        if (!ofThisConversation) requireSameWorkspace(existing, db.workspace, "existing doc");
+        // A doc a person archived stays archived: no version brings it back.
+        if (call && existing.archived_at) return { id: existing._id, updated: false, gone: true };
+        // A newer call is already shown: this version is stored and shown nowhere.
+        const late = !!call && (await isLatePlanVersion(ctx, existing._id, call.calledAt));
+        // The file is the source of truth, so no base; but never over a person's unsaved typing, and an open editor follows the new text.
         const unchanged = existing.content === content && existing.title === title;
-        const revision = unchanged
-          ? docRevision(content, (await docLiveState(ctx, existing._id)).version)
+        if (args.source === "plan_mode" && !late && !unchanged) await keepEditedText(ctx, existing, existing.plan_id);
+        const revision = unchanged || late
+          ? docRevision(existing.content, (await docLiveState(ctx, existing._id)).version)
           : (await writeDocBody(ctx, existing, { content, title }, { writer: await cliDocWriter(ctx, auth.userId, args.conversation_id) })).revision;
-        const userTeamId = db.workspace.type === "team" ? db.workspace.teamId : undefined;
-        if ((args.source || existing.source) === "plan_mode") {
-          await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id);
+        const userTeamId = ofThisConversation ? existing.team_id : db.workspace.type === "team" ? db.workspace.teamId : undefined;
+        let plan_short_id: string | undefined = existing.plan_id ? (await ctx.db.get(existing.plan_id))?.short_id : undefined;
+        if (!late && (args.source || existing.source) === "plan_mode") {
+          plan_short_id = (await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id)) ?? plan_short_id;
         }
-        return { id: existing._id, updated: true, revision };
+        if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: existing._id, planId: (await ctx.db.get(existing._id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+        // The round points at the version row this save wrote (or keeps the text as an edit row when no call named one), so it comes last.
+        if (!late && (args.source || existing.source) === "plan_mode") await recordPlanModeRound(ctx, existing._id, content);
+        return { id: existing._id, updated: true, revision, plan_short_id, ...(late ? { shown: false } : {}) };
       }
+      // The plan was made and its doc is gone: a person removed it, and no version makes a second plan.
+      if (call && conversation_id && (await keyHadPlan(ctx, conversation_id, args.source_file))) return { updated: false, gone: true };
     }
 
     let team_id = db.workspace.type === "team" ? db.workspace.teamId : undefined;
@@ -435,6 +411,8 @@ export const create = mutation({
     if (args.source === "plan_mode") {
       plan_short_id = await syncDocToPlanEntity(ctx, id, args.content, auth.userId, team_id, project_id, conversation_id);
     }
+    if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: id, planId: (await ctx.db.get(id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+    if (args.source === "plan_mode") await recordPlanModeRound(ctx, id, content);
 
     return { id, updated: false, plan_short_id, revision: docRevision(content, 0) };
   },
@@ -457,7 +435,7 @@ async function syncDocToPlanEntity(
   if (doc?.plan_id) {
     const plan = await ctx.db.get(doc.plan_id);
     if (plan) {
-      await ctx.db.patch(plan._id, { title, goal, updated_at: now });
+      if (!isLimitedToOwner(doc)) await ctx.db.patch(plan._id, { title, goal, updated_at: now });
       if (conversationId && !plan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
         await makePermanent(ctx, conversationId, "plan");
         await ctx.db.patch(plan._id, { session_ids: [...(plan.session_ids || []), conversationId] });
@@ -481,7 +459,7 @@ async function syncDocToPlanEntity(
     .withIndex("by_doc_id", (q: any) => q.eq("doc_id", docId))
     .first();
   if (existingPlan) {
-    await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
+    if (!isLimitedToOwner(doc)) await ctx.db.patch(existingPlan._id, { title, goal, updated_at: now });
     if (!doc?.plan_id) await ctx.db.patch(docId, { plan_id: existingPlan._id });
     if (conversationId && !existingPlan.session_ids?.some((id: any) => String(id) === String(conversationId))) {
       await makePermanent(ctx, conversationId, "plan");
@@ -500,6 +478,9 @@ async function syncDocToPlanEntity(
     return existingPlan.short_id;
   }
 
+  // A new plan takes its readers from the session: none is made from a doc limited to its owner.
+  if (isLimitedToOwner(doc)) return undefined;
+
   const short_id = generatePlanShortId();
   const planId = await ctx.db.insert("plans", {
     user_id: userId,
@@ -510,6 +491,7 @@ async function syncDocToPlanEntity(
     goal,
     status: "active" as const,
     source: "plan_mode" as const,
+    plan_mode_key: doc?.source === "plan_mode" ? doc.source_file : undefined,
     doc_id: docId,
     session_ids: conversationId ? [conversationId] : [],
     created_from_conversation_id: conversationId || undefined,
@@ -535,10 +517,14 @@ export const list = query({
     project_id: v.optional(v.string()),
     pinned: v.optional(v.boolean()),
     limit: v.optional(v.number()),
+    // An agent is asking (lib/noMemory.ts sessionLeftOut): the docs the sessions left out wrote are not listed.
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = docLeftOut(ctx, args);
 
     // Newest first, streamed, and stopped at the limit. A user's docs carry
     // bodies, entries and embeddings, and collecting the whole set to sort it
@@ -567,6 +553,7 @@ export const list = query({
       if (args.doc_type && d.doc_type !== args.doc_type) continue;
       if (args.pinned !== undefined && !!d.pinned !== args.pinned) continue;
       if (args.project_id && !(await canAccessDoc(ctx, auth.userId, d))) continue;
+      if (leftOut && (await leftOut(d))) continue;
       // The list is a shelf, not the corpus: bodies, timelines and vectors stay
       // behind `docs.get`.
       const { content: _c, entries: _e, embedding: _m, ...thin } = d as any;
@@ -779,7 +766,7 @@ export const patch = mutation({
       const plan = await ctx.db.get(doc.plan_id);
       if (plan) {
         const { title, goal } = extractPlanInfo(newContent);
-        if (title) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
+        if (title && !isLimitedToOwner(doc)) await ctx.db.patch(plan._id, { title, goal, updated_at: Date.now() });
       }
     }
 
@@ -793,10 +780,14 @@ export const search = query({
     query: v.string(),
     doc_type: v.optional(v.string()),
     limit: v.optional(v.number()),
+    // An agent is asking (lib/noMemory.ts sessionLeftOut): the docs the sessions left out wrote are not found.
+    agent_read: v.optional(v.boolean()),
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
     if (!auth) throw new Error("Unauthorized");
+    const leftOut = docLeftOut(ctx, args);
 
     // Search the whole title index, then apply the owner-or-team gate — the
     // user_id filter field would hide teammates' team docs that `cast doc show`
@@ -814,7 +805,7 @@ export const search = query({
     const visible: typeof results = [];
     for (const d of results) {
       if (d.archived_at) continue;
-      if (await canAccessDoc(ctx, auth.userId, d)) visible.push(d);
+      if ((await canAccessDoc(ctx, auth.userId, d)) && !(leftOut && (await leftOut(d)))) visible.push(d);
       if (visible.length >= limit) break;
     }
     return visible;
@@ -1241,7 +1232,9 @@ export const webGet = query({
       }
     }
 
-    return mapWebDocDetail({ doc, relatedConversations, activePlan });
+    // A plan's document under review draws the round the agent waits on, as the plan's own page does (lib/planReview shownRound).
+    const shown = doc.plan_id ? await shownRound(ctx, userId, doc.plan_id, doc) : null;
+    return mapWebDocDetail({ doc: shown ? { ...doc, content: shown.text } : doc, relatedConversations, activePlan });
   },
 });
 
@@ -1580,6 +1573,7 @@ export const mentionSearch = query({
         .withIndex("by_team_id", (tm: any) => tm.eq("team_id", teamId))
         .collect();
       let count = 0;
+      const viewer = await teamViewer(ctx, userId, teamId); // the team's own members, listed to a member
       for (const m of memberships) {
         if (count >= perType) break;
         const u = await ctx.db.get(m.user_id);
@@ -1591,7 +1585,7 @@ export const mentionSearch = query({
           id: String(u._id),
           type: "person",
           label: u.name || u.github_username || "Unknown",
-          sublabel: u.github_username ? `@${u.github_username}` : u.email,
+          sublabel: u.github_username ? `@${u.github_username}` : emailFor(u, viewer) ?? undefined,
           image: u.image || u.github_avatar_url,
           shortId: u.github_username ? `@${u.github_username}` : undefined,
         });
@@ -1629,7 +1623,8 @@ export const mentionSearch = query({
           .order("desc")
           .take(perType * 5);
       }
-      tasks = teamId ? await readable("tasks", tasks) : personalOnly(tasks);
+      // A task that only carries a change's run is not one to name: the change is.
+      tasks = (teamId ? await readable("tasks", tasks) : personalOnly(tasks)).filter((t) => !t.carrier_of);
       for (const task of tasks.sort(byUpdated).slice(0, perType)) {
         results.push({
           id: String(task._id),
@@ -1985,7 +1980,7 @@ export const expandMentions = query({
               const doc: any = await ctx.db.get((plan as any).doc_id);
               if (
                 doc
-                && isSameWorkspace(doc, workspaceForResource(plan))
+                && planReadersReadDoc(plan, doc)
                 && (await canAccessDoc(ctx, userId, doc))
                 && (doc as any).content
               ) {
@@ -2060,11 +2055,16 @@ export const expandMentions = query({
         } else if (mention.type === "doc" && mention.id) {
           const doc = await ctx.db.get(mention.id as Id<"docs">);
           if (doc && (await canAccessDoc(ctx, userId, doc))) {
-            let md = `\n\n---\n### Doc: ${doc.title}\n`;
+            let md = `\n\n---\n### Doc: ${inlineForeignText(doc.title)}\n`;
             md += `Type: ${doc.doc_type || "note"}`;
-            if ((doc as any).labels?.length) md += ` | Labels: ${(doc as any).labels.join(", ")}`;
+            if ((doc as any).labels?.length) md += ` | Labels: ${inlineForeignText((doc as any).labels.join(", "))}`;
             md += `\n\n`;
-            if (doc.content) md += `${renderDocMentionExcerpt(doc.content, String(doc._id))}\n`;
+            if (doc.content) {
+              const excerpt = renderDocMentionExcerpt(doc.content, String(doc._id));
+              // Their own doc may be the brief itself; one somebody else wrote is marked as theirs.
+              const own = String(doc.user_id) === String(userId);
+              md += `${own ? excerpt : fenceForeignText(excerpt, `a doc ${publicPersonName(await ctx.db.get(doc.user_id)) ?? "someone else"} wrote`)}\n`;
+            }
             // Related conversations
             const linkedConvs = await ctx.db.query("conversations")
               .withIndex("by_user_updated", (c: any) => c.eq("user_id", userId))
@@ -2074,7 +2074,7 @@ export const expandMentions = query({
             if (docSessions.length > 0) {
               md += `#### Related Sessions\n\n`;
               for (const s of docSessions) {
-                md += `- **${s.title || "Untitled"}** \`${(s as any).short_id}\` (${(s as any).message_count || 0} msgs)\n`;
+                md += `- **${inlineForeignText(s.title) || "Untitled"}** \`${(s as any).short_id}\` (${(s as any).message_count || 0} msgs)\n`;
               }
               md += `\n`;
             }
@@ -2107,8 +2107,8 @@ export const expandMentions = query({
             let md = `\n\n---\n### Label: ${(bucket as any).name}\n`;
             md += `${convs.length} session${convs.length === 1 ? "" : "s"} filed under this label\n\n`;
             for (const s of convs as any[]) {
-              md += `- **${s.title || "Untitled"}** \`${s.short_id}\` (${s.message_count || 0} msgs${s.project_path ? `, ${s.project_path}` : ""})`;
-              if (s.idle_summary) md += ` — ${s.idle_summary.slice(0, 150)}`;
+              md += `- **${inlineForeignText(s.title) || "Untitled"}** \`${s.short_id}\` (${s.message_count || 0} msgs${s.project_path ? `, ${s.project_path}` : ""})`;
+              if (s.idle_summary) md += ` — ${inlineForeignText(s.idle_summary.slice(0, 150))}`;
               md += `\n`;
             }
             md += `\n> \`cast sessions --label "${(bucket as any).name}" -a\` for live state · \`cast read <id>\` for a transcript\n---\n`;
@@ -2120,6 +2120,8 @@ export const expandMentions = query({
         }
       } catch {}
     }
+    // The composer puts this under the person's own words: no text in it opens or ends a frame there.
+    for (const r of results) r.markdown = neutralizeFrameTags(r.markdown, ["untrusted"]);
     return results;
   },
 });
@@ -2359,6 +2361,9 @@ export const webPromoteToPlan = mutation({
       notFound("Plan not found");
     }
 
+    // Its title would stand on the plan, which is a row of its own with readers of its own.
+    if (isLimitedToOwner(doc)) throw new Error("This doc is limited to its owner, so no plan can be made from it. Open it again first: cast doc limit <doc> --off");
+
     const { nextShortId } = await import("./counters");
     const short_id = await nextShortId(ctx.db, "pl");
     const now = Date.now();
@@ -2466,9 +2471,20 @@ export const remove = mutation({
       .withIndex("by_doc", (q: any) => q.eq("doc_id", docId))
       .collect();
     for (const p of presence) await ctx.db.delete(p._id);
+    await deletePlanVersionsOf(ctx, args.id);
 
     await ctx.db.delete(args.id);
     return { success: true };
+  },
+});
+
+// Every version a plan's doc held (plan_versions), newest call first, for the plan's readers.
+export const planVersions = query({
+  args: { api_token: v.optional(v.string()), plan_id: v.optional(v.id("plans")), doc_id: v.optional(v.id("docs")), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const userId = args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId : await getAuthUserId(ctx);
+    if (!userId) throw new Error("Unauthorized");
+    return await readPlanVersions(ctx, userId, args, Math.min(Math.max(Math.floor(args.limit ?? 50), 1), 200));
   },
 });
 

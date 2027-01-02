@@ -1,4 +1,4 @@
-// The rules of round 13 (issue-sync.md S14), each held by a case of its own: a comment whose answer was lost, a push that goes out only while it holds the lease, what `unconfirmed` lists,
+// The rules of round 13 (issue-sync.md S15), each held by a case of its own: a comment whose answer was lost, a push that goes out only while it holds the lease, what `unconfirmed` lists,
 // what a refused write takes back, and a refused description that keeps its note.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { api, internal } from "./_generated/api";

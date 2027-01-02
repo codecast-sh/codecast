@@ -23,7 +23,7 @@ import type { ScopeIds } from "../../../hooks/useScopeIds";
 import type { OrgRole, OrgTree } from "../orgTypes";
 import { rolePeopleOnTree, type OrgUpdateRoleInput } from "../../../store/orgSlice";
 import { ScopeFeed } from "./ScopeFeed";
-import { ScopeBriefTab, ScopeCharterTab, ScopeDecisionsTab, ScopeDocsTab, ScopePlansTab, ScopeSessionsTab } from "./ScopeTabs";
+import { ClosedRoleDoc, ScopeBriefTab, ScopeCharterTab, ScopeDecisionsTab, ScopeDocsTab, ScopePlansTab, ScopeSessionsTab } from "./ScopeTabs";
 import { TemplateSections } from "../TemplateSections";
 import { useRoleScope } from "../../../hooks/useRoleScope";
 import { RoleNowLine } from "../company/sheets/sheetParts";
@@ -198,19 +198,20 @@ function RoleOverview(p: ScopePanelProps & { role: OrgRole }) {
   // The charter is its doc (the tree carries the doc's text as `charter`):
   // it reads here and opens for editing under Edit.
   const charter = (role.charter ?? "").trim() || (p.brief?.charter ?? "").trim();
-  const me = viewerGoals(tree, role, p.brief?.facts?.people);
+  // Goals live in the brief: one this person can't open is no "none yet".
+  const me = p.brief?.brief_closed ? null : viewerGoals(tree, role, p.brief?.facts?.people);
   return (
     <div className="space-y-6" data-role-overview>
       <section data-scope-section="charter">
         <h3 className={cn(BLOCK_LABEL, "flex items-center gap-2")} style={{ color: "var(--sol-text-dim)" }}>
           What it is for
-          {p.canEdit && (
+          {p.canEdit && !p.brief?.charter_closed && (
             <button type="button" onClick={() => setEditingCharter((v) => !v)} className="inline-flex items-center gap-1 font-normal normal-case tracking-normal text-meta hover:underline" style={{ color: "var(--sol-violet)" }} data-charter-edit>
               {editingCharter ? "Done" : <><Pencil className="w-3 h-3" /> Edit</>}
             </button>
           )}
         </h3>
-        {editingCharter ? (
+        {p.brief?.charter_closed ? <ClosedRoleDoc kind="charter" /> : editingCharter ? (
           <ScopeCharterTab role={role} charter={charter} canEdit={p.canEdit} backHref={p.backHref} onUpdateCharter={(v) => p.onUpdate({ charter: v })} />
         ) : charter ? (
           <div className="px-2.5 text-[13px] leading-relaxed" style={{ color: "var(--sol-text-secondary)" }} data-role-charter><MarkdownRenderer content={charter} /></div>
@@ -236,7 +237,7 @@ function RoleOverview(p: ScopePanelProps & { role: OrgRole }) {
           <ChevronDown className="w-3 h-3 -rotate-90 transition-transform group-open:rotate-0" /> Its notes
         </summary>
         <div className="mt-2.5">
-          <ScopeBriefTab role={role} facts={p.brief?.facts ?? null} factsProblem={p.briefProblem} narrative={p.brief?.narrative ?? ""} canEdit={p.canEditBrief} backHref={p.backHref} />
+          <ScopeBriefTab role={role} facts={p.brief?.facts ?? null} factsProblem={p.briefProblem} narrative={p.brief?.narrative ?? ""} closed={!!p.brief?.brief_closed} canEdit={p.canEditBrief} backHref={p.backHref} />
         </div>
       </details>
 

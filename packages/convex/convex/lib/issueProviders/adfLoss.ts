@@ -1,5 +1,5 @@
 // Whether a description Jira holds would survive being written back from Markdown
-// (docs/architecture/issue-sync.md S14).
+// (docs/architecture/issue-sync.md S15).
 //
 // A description we hold is Markdown, and Markdown cannot say everything ADF can: a macro, a colour, a panel,
 // a merged table cell, an attachment inside a table. When a person edits the description here and we send it

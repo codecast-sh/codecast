@@ -1,33 +1,11 @@
 // Declarative interactive widgets for cast-canvas. The agent emits plain
-// sanitized markup; codecast attaches the behavior — no agent JS ever runs
-// (same contract as castChart). Hydration happens inside the shadow root after
-// the sanitized HTML mounts, so listeners are ours and content stays inert.
+// markup; codecast attaches the behavior. A static canvas hydrates in its
+// shadow root after the sanitized HTML mounts, a live one in its own frame
+// (lib/liveCanvas/runtime.entry.ts). Their styles: shared/render/canvasBase.ts.
 //
 //   Tabs:   <div class="cast-tabs"><section data-tab="Label">…</section>…</div>
 //   Table:  <table class="cast-table">…</table>   (click a header to sort)
 //   Tip:    any element with data-tip="text"      (pure CSS, no hydration)
-
-// Styles are injected with the shadow base stylesheet (HtmlSnippet imports this
-// into SHADOW_BASE) so widgets are themed once, not per canvas.
-export const WIDGET_BASE_CSS =
-  // Tabs
-  ".cast-tabs-bar{display:flex;gap:2px;border-bottom:1px solid var(--sol-border);margin-bottom:10px;flex-wrap:wrap}" +
-  ".cast-tabs-bar button{appearance:none;background:none;border:none;border-bottom:2px solid transparent;" +
-  "padding:5px 10px;margin-bottom:-1px;font:inherit;font-size:12px;color:var(--sol-text-muted);cursor:pointer}" +
-  ".cast-tabs-bar button:hover{color:var(--sol-text)}" +
-  ".cast-tabs-bar button[aria-selected=true]{color:var(--sol-text);border-bottom-color:var(--sol-blue)}" +
-  ".cast-tabs>section[hidden]{display:none}" +
-  // Sortable table
-  ".cast-table th{cursor:pointer;user-select:none;white-space:nowrap}" +
-  ".cast-table th:hover{color:var(--sol-text)}" +
-  ".cast-table th[data-sort]:after{content:' ↑';color:var(--sol-blue)}" +
-  ".cast-table th[data-sort=desc]:after{content:' ↓'}" +
-  // Tooltips — pure CSS, shown above the element on hover.
-  "[data-tip]{position:relative}" +
-  "[data-tip]:hover:after{content:attr(data-tip);position:absolute;bottom:calc(100% + 6px);left:50%;" +
-  "transform:translateX(-50%);background:var(--sol-bg-highlight);color:var(--sol-text);" +
-  "border:1px solid var(--sol-border);border-radius:5px;padding:3px 8px;font-size:11px;line-height:1.4;" +
-  "white-space:pre;max-width:280px;z-index:10;pointer-events:none}";
 
 function hydrateTabs(root: ParentNode): void {
   for (const tabs of Array.from(root.querySelectorAll<HTMLElement>(".cast-tabs"))) {

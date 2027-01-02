@@ -6,6 +6,7 @@ import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/cod
 import { COLD_BUILDS_ENV, eventsPath, listQueue, listWatchers, queueDir, repoRoot, startIfSpare, watchDir, watcherIdentity, writeWatchState } from "./check.js";
 import { repoOf } from "./checkCapacity.js";
 import { runCheckCommand, type StandIn } from "./checkCommand.js";
+import { QUEUE_HOLDER_ENV } from "./checkPlaces.js";
 import { CheckFailure } from "./checkOutcome.js";
 import { sideBySide } from "./checkSideBySide.js";
 import { queueMark } from "./stationQueue.js";
@@ -132,6 +133,41 @@ describe("the verdicts of programs run side by side", () => {
     return { code, out: out.join("\n").replace(/\x1b\[[0-9;]*m/g, "") };
   };
 
+  test("a waiter's place goes with the answer, and stays for the program that got none (ct-119430)", async () => {
+    const holder = Bun.spawn(["sleep", "60"]);
+    process.env[QUEUE_HOLDER_ENV] = String(holder.pid);
+    try {
+      fs.mkdirSync(queueDir(), { recursive: true });
+      for (const project of ["web", "cli", "dropped"]) fs.writeFileSync(path.join(queueDir(), `${project}.json`), JSON.stringify({ pid: holder.pid, holder: holder.pid, root: "/tree", project, at: 1 }));
+      await run(["web", "cli"], {}, { ask: async (t) => {
+        // What this ask no longer names has left the line before it starts.
+        expect(listQueue().some((q) => q.project === "dropped")).toBe(false);
+        if (t.name === "cli") throw new CheckFailure("still queued", "busy");
+        return answer(t.name);
+      } });
+      expect(listQueue().map((t) => t.project)).toEqual(["cli"]);
+    } finally {
+      delete process.env[QUEUE_HOLDER_ENV];
+      holder.kill();
+    }
+  });
+
+  test("a no-room answer releases a waiter's earlier place", async () => {
+    const holder = Bun.spawn(["sleep", "60"]);
+    process.env[QUEUE_HOLDER_ENV] = String(holder.pid);
+    try {
+      fs.mkdirSync(queueDir(), { recursive: true });
+      fs.writeFileSync(path.join(queueDir(), "cli.json"), JSON.stringify({
+        pid: holder.pid, holder: holder.pid, root: "/tree", project: "cli", at: 1,
+      }));
+      await run(["cli"], {}, { ask: async () => { throw new CheckFailure("not enough memory here", "no-room"); } });
+      expect(listQueue()).toEqual([]);
+    } finally {
+      delete process.env[QUEUE_HOLDER_ENV];
+      holder.kill();
+    }
+  });
+
   test("one program's errors, and another's failure, leave the rest their verdicts, in the order asked", async () => {
     let flying = 0, most = 0;
     const { code, out } = await run(["cli", "web", "convex"], { json: true }, {
@@ -148,6 +184,19 @@ describe("the verdicts of programs run side by side", () => {
     expect(most).toBe(3);
     expect(code).toBe(1);
     expect(JSON.parse(out).map((r: { project: string; errors?: number; kind?: string }) => [r.project, r.errors ?? r.kind])).toEqual([["cli", 0], ["web", "died"], ["convex", 2]]);
+  });
+
+  test("a tsconfig whose base package is not installed ends with that, under the errors it caused", async () => {
+    let hint = "";
+    const said = spyOn(process.stderr, "write").mockImplementation((text) => { hint += text; return true; });
+    try {
+      const { code } = await run(["web"], {}, {
+        ask: async (t) => ({ ...answer(t.name, 3), diagnostics: "app/a.tsx(24,5): error TS17004: Cannot use JSX unless the '--jsx' flag is provided.\ntsconfig.json(2,14): error TS6053: File 'expo/tsconfig.base' not found.\n" }),
+      });
+      expect(code).toBe(1);
+    } finally { said.mockRestore(); }
+    expect(hint).toContain("cd packages/web && bun install");
+    expect(hint).toContain("extends expo/tsconfig.base, which is not installed here");
   });
 
   test("each program's line and event say how long it waited and ran, and whether it started from scratch", async () => {

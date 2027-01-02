@@ -1,4 +1,4 @@
-// The promises of the Jira sync (issue-sync.md S14), held over random steps on a small fake Jira that keeps its own time and applies the writes it is sent: its steps, its checks (a) to (x) and the seeds are described in jiraInvariant.testkit.ts.
+// The promises of the Jira sync (issue-sync.md S15), held over random steps on a small fake Jira that keeps its own time and applies the writes it is sent: its steps, its checks (a) to (x) and the seeds are described in jiraInvariant.testkit.ts.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { byUser, recordTaskChange } from "./lib/taskHistory";
@@ -319,7 +319,7 @@ async function runSeed(seed: number, steps: number, trail: string[]) {
   const check = async (step: number, op: string) => {
     const task = await row();
     for (const text of [task.title, task.description, ...(task.labels ?? [])]) if (jiraTokens.has(text)) taken.add(text);
-    // The tables a task's content reaches. The records Convex keeps of a scheduled job's arguments are not here: they are the system's own and expire by themselves (issue-sync.md S14, "Not reached").
+    // The tables a task's content reaches. The records Convex keeps of a scheduled job's arguments are not here: they are the system's own and expire by themselves (issue-sync.md S15, "Not reached").
     const dump = await everywhere(w, id);
     const here = new Set(tokensIn(dump));
     // (a)
@@ -634,7 +634,7 @@ async function runSeed(seed: number, steps: number, trail: string[]) {
       op = "comment delivery";
       await deliverComment(r.chance(0.2) && snapshots.length > 1 ? snapshots[r.below(snapshots.length)] : j, { id: `c${n}`, author: { displayName: "Bob" }, body: adf(jtoken("c")), created: jt(clock) });
     } else if (pick < 68) {
-      // What starting a session on the task writes (tasks.spawnSessionForTask): a title cut from the task's, its short title made from that, the link both ways. The brief it queues is the session's own and out of what a restriction reaches (issue-sync.md S14).
+      // What starting a session on the task writes (tasks.spawnSessionForTask): a title cut from the task's, its short title made from that, the link both ways. The brief it queues is the session's own and out of what a restriction reaches (issue-sync.md S15).
       op = "session"; await w.t.run(async (ctx: any) => {
         const task = await ctx.db.get(id);
         const conversation = await ctx.db.insert("conversations", { user_id: a.user, team_id: a.team, session_id: `s${n++}`, agent_type: "claude_code", status: "active", started_at: NOW, updated_at: NOW, message_count: 0, is_private: false, team_visibility: "full", active_task_id: id, title: task.title.slice(0, 80), ...(r.chance(0.5) ? { short_title: `S ${task.title.slice(0, 30)}` } : {}), ...(r.chance(0.3) ? { earlier_titles: [task.title.slice(0, 80)] } : {}) });

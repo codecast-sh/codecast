@@ -1,4 +1,4 @@
-import { useDeferredValue, useRef, useState } from "react";
+import { useDeferredValue, useLayoutEffect, useRef, useState } from "react";
 import { useWatchEffect } from "./useWatchEffect";
 
 /**
@@ -39,4 +39,15 @@ export function useBoundedDeferredValue<T>(value: T, maxMs = 1000): T {
   if (!behind) return deferred;
   if (now - since >= maxMs) return value;
   return t.floor ? t.floor.v : deferred;
+}
+
+// The visible pane stays interactive during a transition. Keep its callbacks
+// and message targets with it until the destination can render. Only a change
+// of session starts a deadline, so streaming updates stay immediate.
+export function useDeferredSessionProps<T extends { sessionId: string }>(props: T): T {
+  const id = useBoundedDeferredValue(props.sessionId);
+  const visible = useRef(props);
+  const next = id === props.sessionId ? props : visible.current;
+  useLayoutEffect(() => { visible.current = next; }, [next]);
+  return next;
 }

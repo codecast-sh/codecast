@@ -4,6 +4,7 @@
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { PullResume } from "./issueProviders/types";
+import { FIELDS_VERSION } from "./trackerFields";
 
 /** Continuations one import may chain, so a runaway listing ends (50 x 10 pages). */
 const IMPORT_MAX_HOPS = 50;
@@ -25,7 +26,7 @@ export const importWaits = (source: { import_wait?: { until: number } } | null |
  * A wait that is alive belongs to its chain: a run that is not the chain (a reconcile, a continuation that lost) neither ends it nor takes
  * it over, and one that ends in an error leaves the chain's note alone. A source paused meanwhile gets no wait from the run that was reading it.
  */
-export async function recordSynced(ctx: any, args: { source_id: Id<"issue_sync_sources">; error?: string; auth_failed?: boolean; round?: number; import_wait?: { chain: string; until: number }; chain?: string }): Promise<{ held: boolean }> {
+export async function recordSynced(ctx: any, args: { source_id: Id<"issue_sync_sources">; error?: string; auth_failed?: boolean; round?: number; import_wait?: { chain: string; until: number }; chain?: string; fields_read?: number }): Promise<{ held: boolean }> {
   const now = Date.now();
   const source = await ctx.db.get(args.source_id);
   if (!source) return { held: false };
@@ -36,6 +37,7 @@ export async function recordSynced(ctx: any, args: { source_id: Id<"issue_sync_s
   if (!args.error) {
     patch.last_synced_at = now;
     if (args.round !== undefined) patch.comment_round = Math.max(source.comment_round ?? 0, args.round + 1);
+    if (args.fields_read !== undefined) patch.fields_read = Math.max(source.fields_read ?? 0, args.fields_read);
     // A parked source that syncs again is healthy again (a refreshed token, a reconnect): flip it back without a manual resume.
     if (source.status === "error") patch.status = "active";
   }
@@ -76,5 +78,25 @@ export async function finishPull(ctx: any, sourceId: Id<"issue_sync_sources">, s
     return;
   }
   if (next) console.error(`issueSync: ${sourceId} still had pages after ${IMPORT_MAX_HOPS} runs; stamped synced without them`);
-  await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId, round, ...(run.chain ? { chain: run.chain } : {}) });
+  // An import has read every task's fields on its way (S14), so the source needs no read of its own for them.
+  await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId, round, fields_read: since === undefined ? FIELDS_VERSION : undefined, ...(run.chain ? { chain: run.chain } : {}) });
+}
+
+/**
+ * A project the import minted (`addSourceFor` stamps its description) that
+ * nothing ever landed in: no tasks, plans, docs or updates. Only such a
+ * project is ever deleted on the import's behalf.
+ */
+export async function isEmptyImportedProject(ctx: any, project: any): Promise<boolean> {
+  if (!/^Imported from (linear|github|kaneo|jira)$/.test(project.description ?? "")) return false;
+  for (const [table, index] of [
+    ["tasks", "by_project_id"],
+    ["plans", "by_project_id"],
+    ["docs", "by_project_id"],
+    ["project_updates", "by_project_created"],
+  ] as const) {
+    const row = await ctx.db.query(table).withIndex(index, (q: any) => q.eq("project_id", project._id)).first();
+    if (row) return false;
+  }
+  return true;
 }

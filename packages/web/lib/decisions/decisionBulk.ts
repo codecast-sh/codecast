@@ -18,6 +18,9 @@ type Rows = ReadonlyArray<SessionDecisionItem>;
  */
 const handable = (rows: Rows) => rows.filter((d) => isOpen(d) && !isPriorityCard(d));
 
+/** The rows a selection may answer with an option: a plan review's card is answered on the plan's page (Approve there names the round and takes the notes), so a pick never reaches it. */
+const answerable = (rows: Rows) => handable(rows).filter((d) => !d.plan_review);
+
 export function assignDecisions(rows: Rows, to: DecisionOwner): number {
   const { passDecision } = useInboxStore.getState();
   const targets = handable(rows);
@@ -38,7 +41,7 @@ export function unassignDecisions(rows: Rows): number {
  * its own card, so it is left out), in the first decision's order.
  */
 export function sharedAnswers(rows: Rows): string[] {
-  const targets = handable(rows);
+  const targets = answerable(rows);
   if (targets.length === 0 || targets.some((d) => d.kind && d.kind !== "single")) return [];
   const pickable = (d: SessionDecisionItem) => new Set(d.options.filter((_, i) => !approvesPersonsAct(d, i)).map((o) => o.label));
   const [first, ...rest] = targets.map(pickable);
@@ -48,7 +51,7 @@ export function sharedAnswers(rows: Rows): string[] {
 export function answerDecisions(rows: Rows, label: string): number {
   const { answerDecision } = useInboxStore.getState();
   let n = 0;
-  for (const d of handable(rows)) {
+  for (const d of answerable(rows)) {
     const index = d.options.findIndex((o) => o.label === label);
     if (index < 0 || approvesPersonsAct(d, index)) continue;
     void answerDecision(d._id, { index });

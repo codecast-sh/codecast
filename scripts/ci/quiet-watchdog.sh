@@ -19,8 +19,8 @@ log=$(mktemp)
 export CODECAST_SPAWN_TRACE=$(mktemp)
 trap 'rm -f "$log" "$CODECAST_SPAWN_TRACE"' EXIT
 
-# The command writes straight into the log, a regular file, and tail streams
-# it to the job. Through a pipe, bun 1.3.14 under --isolate registers fd 1 with
+# The command writes straight into the log, a regular file, and emit copies it
+# to the job. Through a pipe, bun 1.3.14 under --isolate registers fd 1 with
 # epoll again for every test file's stdout and some file fails at load with
 # "EEXIST: file already exists, epoll_ctl" (ct-71000). A regular file is never
 # polled.
@@ -29,8 +29,28 @@ pid=$!
 # A step's log on GitHub ends at the first line over 64 KiB: everything after
 # it, results included, never reaches the job page. The ingest e2e tests print
 # whole run outcomes on one line, so lines are capped before they reach it.
-tail -n +1 -f --pid="$pid" "$log" | stdbuf -oL cut -c1-32000 &
-tailpid=$!
+exec 3> >(exec stdbuf -oL cut -c1-32000)
+cutpid=$!
+
+# Copies what the log gained since the last call. The last call comes after the
+# command has ended, so it reads everything the command wrote. `tail -f --pid`
+# does not promise that: the uutils tail of Ubuntu 26.04 now and then leaves
+# before it has read the last lines.
+sent=0
+emit() {
+  local now
+  now=$(wc -c < "$log")
+  [ "$now" -gt "$sent" ] || return 0
+  # A log that grew since the count leaves tail a closed pipe, which is no error.
+  tail -c "+$((sent + 1))" "$log" 2>/dev/null | head -c "$((now - sent))" >&3
+  sent=$now
+}
+# The rest of the log, then the end of the stream, waited for until it is out.
+finish() {
+  emit
+  exec 3>&-
+  wait "$cutpid" 2>/dev/null
+}
 
 # Lines of the trace ("<time> <pid> <what> <payload>") whose <what> is $1 and
 # was not followed by $2 from the same pid, for pids that still exist.
@@ -45,7 +65,13 @@ in_flight() {
 size=-1
 still=0
 while kill -0 "$pid" 2>/dev/null; do
-  sleep 15
+  # The size is read every 15s, the command's end every second: a step that
+  # waits out the 15s holds its runner up to that long for nothing.
+  for _ in {1..15}; do
+    sleep 1
+    kill -0 "$pid" 2>/dev/null || break 2
+    emit
+  done
   now=$(wc -c < "$log")
   if [ "$now" != "$size" ]; then size=$now; still=0; continue; fi
   still=$((still + 15))
@@ -82,10 +108,10 @@ while kill -0 "$pid" 2>/dev/null; do
   pkill -KILL -P "$pid" 2>/dev/null
   kill -KILL "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
-  wait "$tailpid" 2>/dev/null
+  finish
   exit 124
 done
 wait "$pid"
 status=$?
-wait "$tailpid" 2>/dev/null
+finish
 exit "$status"

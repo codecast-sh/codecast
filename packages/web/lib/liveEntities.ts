@@ -28,12 +28,14 @@ import { docRelatesToTask } from "@codecast/shared/tasks";
 import { roleAssigneeInfo, sameAssigneeInfo, type AssigneeInfo as ResolvedAssignee, type AssigneeRole } from "@codecast/shared/contracts/orgAssignee";
 import type { AvatarKey } from "@codecast/shared/contracts/orgAvatars";
 import { roleAuthorOf, type IdentityPrefs } from "./sessionIdentity";
+import { isConvexId } from "./entityLinks";
 import { deployMatchesRef } from "./deploys/deployPill";
 import { teamMembersOf } from "./activeTeam";
 import { priorityInStore } from "./priorityDetail";
+import { codeChangeInStore } from "./changes/inStore";
 import type { SessionRoleSnapshot } from "../store/inboxStore";
 
-type Member = { _id: string; name?: string; email?: string; image?: string; github_avatar_url?: string; github_username?: string };
+type Member = { _id: string; name?: string | null; display_name?: string | null; email?: string | null; image?: string | null; github_avatar_url?: string | null; github_username?: string | null };
 type AssigneeInfo = ResolvedAssignee | null;
 
 /**
@@ -42,12 +44,12 @@ type AssigneeInfo = ResolvedAssignee | null;
  * doc chip. Chat's lib/chatViews calls this too.
  */
 export function memberDisplayName(m: Member | null | undefined, fallback = "Unknown"): string {
-  return m?.name || m?.github_username || m?.email || fallback;
+  return m?.name || m?.github_username || m?.display_name || m?.email || fallback;
 }
 
 /** Their face: an uploaded image, else whatever GitHub has. */
 export function memberAvatarUrl(m: Member | null | undefined): string | undefined {
-  return m?.image || m?.github_avatar_url;
+  return m?.image || m?.github_avatar_url || undefined;
 }
 
 /**
@@ -65,14 +67,14 @@ export function resolveAssigneeInfo(
 ): AssigneeInfo {
   if (!assignee) return null;
   const m = teamMembers?.find((x) => x && x._id === assignee);
-  if (m) return { name: memberDisplayName(m), image: memberAvatarUrl(m), github_username: m.github_username };
+  if (m) return { name: memberDisplayName(m), image: memberAvatarUrl(m), github_username: m.github_username || undefined };
   // A role owns the task (org-roles-run-work.md R5): its face, name and handle
   // come from the org tree slice, so a rename or a new face shows on every task
   // at once, and a task just handed to a role shows it before the server echo.
   const role = roles?.find((r) => r && String(r._id) === assignee);
   if (role) return roleAssigneeInfo(role);
   if (currentUser && (assignee === currentUser._id || assignee === "me")) {
-    return { name: memberDisplayName(currentUser), image: memberAvatarUrl(currentUser), github_username: currentUser.github_username };
+    return { name: memberDisplayName(currentUser), image: memberAvatarUrl(currentUser), github_username: currentUser.github_username || undefined };
   }
   if (fallback) return fallback;
   // A bare name typed by hand ("Priya") names a person; an id nobody here can
@@ -153,6 +155,27 @@ export function ownsConversationAccount(
 }
 
 /**
+ * Does the page open this session as the viewer's own (owner controls and the
+ * owner's box)? The server's verdict decides once it is here. The store's copy
+ * can lack it, so until then the session row's owners do, and only a session
+ * with no owner known at all is taken for the viewer's.
+ */
+export function opensAsOwn(
+  conv: { user_id?: unknown; is_own?: boolean; owned_by_me?: boolean; owner_user_id?: unknown },
+  myId: string | null | undefined,
+): boolean {
+  if (conv.is_own !== undefined) return conv.is_own;
+  if (conv.owned_by_me || !conv.user_id || !myId) return true;
+  return String(conv.user_id) === myId || String(conv.owner_user_id ?? "") === myId;
+}
+
+/** A session's inbox pin: its card's when the store holds one, else the conversation copy's (a search result has no card). */
+export function inboxPinned(state: any, id: string): boolean {
+  const card = state?.sessions?.[id];
+  return card ? !!card.is_pinned : !!state?.conversations?.[id]?.inbox_pinned_at;
+}
+
+/**
  * Resolve the author of an inbox session FOR DISPLAY — or null when the session
  * is the current user's own (or the author can't be named). The inbox session
  * cache is user-scoped, so a teammate's session only enters it by being OPENED
@@ -180,7 +203,7 @@ export function ownsConversationAccount(
  * actor filter) keys on this, never on user_id alone: a seat's user_id is its
  * human host, so keying on it files the seat under the host and, because the
  * seat is usually the host's newest row, labels the host with the bot's name
- * and hides the human entirely (Littlebird's "Chief 19", 2026-09-23). */
+ * and hides the human entirely (Meadowlark's "Chief 19", 2026-09-23). */
 export function feedActorId(c: { user_id?: string | null; acting_user_id?: string | null }): string | undefined {
   const id = c.acting_user_id ?? c.user_id;
   return id ? String(id) : undefined;
@@ -227,7 +250,7 @@ export function resolveSessionAuthor(
   const actingId = session.acting_user_id ?? conv?.acting_user_id;
   if (actingId) {
     const bot = teamMembers?.find((x) => x && x._id === actingId);
-    if (bot) return { name: bot.name || bot.email || "Workspace agent", avatar: bot.image || bot.github_avatar_url };
+    if (bot) return { name: bot.name || bot.display_name || bot.email || "Workspace agent", avatar: bot.image || bot.github_avatar_url };
     if (session.author_name) return { name: session.author_name, avatar: session.author_avatar ?? null };
   }
   // Authorship, not steering rights: a second-party-owned session is "mine"
@@ -241,7 +264,7 @@ export function resolveSessionAuthor(
 
   // Display: live roster first (instant rename/avatar), then source fields, then meta.
   const m = uid ? teamMembers?.find((x) => x && x._id === uid) : null;
-  if (m) return { name: m.name || m.email || "Unknown", avatar: m.image || m.github_avatar_url };
+  if (m) return { name: m.name || m.display_name || m.email || "Unknown", avatar: m.image || m.github_avatar_url };
   const name = session.author_name ?? conv?.user?.name ?? conv?.user?.email ?? null;
   if (name) return { name, avatar: session.author_avatar ?? conv?.user?.avatar_url ?? null };
   return null;
@@ -523,6 +546,48 @@ export function lookup(collection: Record<string, any> | undefined | null, rawId
   return collection[rawId] ?? byShortId(collection)?.get(rawId.toLowerCase());
 }
 
+// first seven characters of a session's id → the rows that start with them,
+// memoized like the index above.
+const sessionPrefixIndexes = new WeakMap<object, Map<string, string[]>>();
+
+function sessionIdsByPrefix(collection: Record<string, any>): Map<string, string[]> {
+  const cached = sessionPrefixIndexes.get(collection);
+  if (cached) return cached;
+  const index = new Map<string, string[]>();
+  for (const id of Object.keys(collection)) {
+    if (!isConvexId(id)) continue;
+    const prefix = id.slice(0, 7);
+    const ids = index.get(prefix);
+    if (ids) ids.push(id);
+    else index.set(prefix, [id]);
+  }
+  sessionPrefixIndexes.set(collection, index);
+  return index;
+}
+
+/**
+ * The title of the one session in the local store whose id starts with a short
+ * id, to show while the server resolves the reference. A title only, never an
+ * id: sessions share short ids, the store holds some of them, and the server
+ * ranks them all, so where the reference leads is the server's to say. Most
+ * synced rows carry no `short_id` field, so this reads the ids. Undefined when
+ * the store holds no match, or several.
+ */
+export function heldSessionTitle(state: any, ref: string): string | undefined {
+  const short = ref.toLowerCase();
+  if (!/^jx[a-z0-9]{5,}$/.test(short)) return undefined;
+  const ids = new Set<string>();
+  for (const collection of [state?.sessions, state?.conversations]) {
+    if (!collection) continue;
+    for (const id of sessionIdsByPrefix(collection).get(short.slice(0, 7)) ?? []) {
+      if (id.startsWith(short)) ids.add(id);
+    }
+  }
+  if (ids.size !== 1) return undefined;
+  const [id] = ids;
+  return state.sessions?.[id]?.title || state.conversations?.[id]?.title || undefined;
+}
+
 // Which collection holds a bare Convex id, when the client already has the
 // row: a reference to it can name its type (and its title) on the first frame
 // instead of waiting on entities.resolveIdType.
@@ -543,6 +608,8 @@ const TYPE_BY_COLLECTION: Array<[string, EntityType]> = [
   ["opsReplays", "replay"],
   ["priorityDetails", "priority"],
   ["priorities", "priority"],
+  ["codeChangeDetails", "change"],
+  ["codeChanges", "change"],
 ];
 
 export function entityTypeInStore(state: any, convexId: string): EntityType | undefined {
@@ -635,6 +702,9 @@ export function findEntityInStore(
     case "priority":
       // The workspace list's row with what only `show` has laid on (lib/priorityDetail), by `pri-N` or Convex id.
       return priorityInStore(state, rawId);
+    case "change":
+      // The record with what its own read has laid on (lib/changes/record), by `chg-N` or Convex id.
+      return codeChangeInStore(state, rawId);
     case "trigger":
       // The viewer's own triggers (agentTasks) resolve locally by Convex id or
       // short id; a foreign (bot-owned) trigger waits for webGet.

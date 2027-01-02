@@ -5,6 +5,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { stopOutdatedPids, type RestartDeps } from "./daemonRestart.js";
+import { updatesOffReason, type AutomaticUpdates } from "./config/automaticUpdates.js";
+import { howToUpdate } from "./update.js";
 import { versionStampPredates } from "./daemonPid.js";
 import { buildWatchdogShellScript, WATCHDOG_HEARTBEAT_STALE_MS } from "./supervision.js";
 
@@ -75,7 +77,7 @@ describe("_watchdog pass", () => {
     expect(action.indexOf("Promise.race([settled")).toBeGreaterThan(-1);
     expect(waitAt).toBeLessThan(action.indexOf("process.exit(code)"));
     expect(source).toContain("autoUpdateSettled = checkForUpdates()");
-    expect(source.indexOf("autoUpdateInstalling = true")).toBeLessThan(source.indexOf("await performUpdate();", source.indexOf("autoUpdateInstalling = true")));
+    expect(source.indexOf("autoUpdateInstalling = true")).toBeLessThan(source.indexOf('await performUpdate("automatic");', source.indexOf("autoUpdateInstalling = true")));
   });
 });
 
@@ -148,6 +150,25 @@ describe("binary watchdog loop, executed", () => {
     expect(live).toBe("");
     expect(rotated.length).toBe(100);
   });
+
+  test.each<[string, string | null, boolean]>([
+    ["no never-touch list", null, false],
+    ["the list as codecast writes it with nothing held", `${JSON.stringify({ archive: { on: true, idle_days: 3 }, hold: { host: false, paths: [] } }, null, 2)}\n`, false],
+    ["a held host", `${JSON.stringify({ archive: { on: false, idle_days: 3 }, hold: { host: "records are being kept", paths: [] } }, null, 2)}\n`, true],
+    ["a held path", JSON.stringify({ archive: { on: false, idle_days: 3 }, hold: { host: false, paths: [{ path: "/x" }] } }), true],
+    ["a list it cannot make out", "{ not json", true],
+  ])("an earlier copy of a log is replaced only when nothing is held: %s", (_name, list, held) => {
+    const r = runOnce("exit 0", (home) => {
+      const at = (n: string) => path.join(home, ".codecast", n);
+      if (list !== null) fs.writeFileSync(at("host-trees.json"), list);
+      fs.writeFileSync(at("daemon.log.1"), "earlier");
+      fs.writeFileSync(at("daemon.log"), "x".repeat(100));
+    });
+    const [live, one, two] = ["daemon.log", "daemon.log.1", "daemon.log.2"].map((n) => r.read(n));
+    r.cleanup();
+    expect(live).toBe("");
+    expect([one, two]).toEqual(held ? ["earlier", "x".repeat(100)] : ["x".repeat(100), ""]);
+  });
 });
 
 // The real `cast restart` action and the real bounce after an update, against
@@ -158,7 +179,8 @@ describe("a macOS restart ends on the new code", () => {
   const NEW = "222222222222";
   type Daemon = { pid: number; code: string; startedAt: number };
 
-  function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
+  function machine(opts: { sandbox?: boolean; running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
+    automaticUpdates?: AutomaticUpdates; installs?: string[]; managed?: boolean;
     /** The old daemon stops responding during the download: SIGTERM does nothing and it saves no more state. */
     freezes?: boolean;
     /** A daemon started from now on boots but never reaches Convex, or never gets as far as saving state. */
@@ -190,7 +212,7 @@ describe("a macOS restart ends on the new code", () => {
     starts.length = 0;
     now += 60_000;
     stamp();
-    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, exit: (code: number) => { proc.exitCode = code; }, kill: (pid: number, signal?: string) => {
+    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, exit: (code: number) => { proc.exitCode = code; if (opts.sandbox) throw new Error("exit"); }, kill: (pid: number, signal?: string) => {
       signals.push(pid);
       if (daemon?.pid !== pid) return;
       if (frozen && daemon === first && signal !== "SIGKILL") return;
@@ -228,7 +250,12 @@ describe("a macOS restart ends on the new code", () => {
         start();
         return { status: 0 };
       },
-      performUpdate: async () => {
+      CONFIG_FILE: "/fixture/config.json",
+      automaticUpdates: () => opts.automaticUpdates ?? "on",
+      updatesOffReason,
+      howToUpdate: () => howToUpdate(false, !!opts.managed),
+      performUpdate: async (cause: string) => {
+        opts.installs?.push(cause);
         now += 1000;
         opts.duringDownload?.({ die, start });
         now += 1000;
@@ -240,13 +267,17 @@ describe("a macOS restart ends on the new code", () => {
         return { success: true };
       },
       readConfig: () => ({ messaging_only: opts.messagingOnly }),
+      readConfigToEdit: () => ({ messaging_only: opts.messagingOnly }),
       messagingOnly: (config: { messaging_only?: boolean }) => !!config.messaging_only,
+      closedOff: () => opts.sandbox ? "network" : null,
+      NO_NETWORK_SANDBOX: "sandbox",
       MESSAGING_ONLY_NO_DAEMON_MESSAGE: "messaging-only",
       readRunningBuildId: () => stamp()?.code ?? null,
       selfExecArgv: () => ["cast", "_build-id"],
       BUILD_ID_VALUE_RE: /^[a-f0-9]{12}$/,
       daemonBuildUnchanged: (a: string, b: string) => a === b,
       ownsDaemonInstallation: () => true,
+      foreignService: () => null,
       DAEMON_STOP_SIGKILL_MS: 1000,
       CONFIG_DIR: "/fixture",
       UPDATE_IN_PROGRESS: "in progress",
@@ -309,6 +340,32 @@ describe("a macOS restart ends on the new code", () => {
     expect(m.daemon()?.pid).toBe(m.starts[0].pid);
   });
 
+  test("cast restart with automatic updates off, or settings it cannot read, restarts the installed version and names the newer one", async () => {
+    for (const automaticUpdates of ["off", "unreadable", "other-home"] as const) {
+      const installs: string[] = [];
+      const m = machine({ automaticUpdates, installs });
+      await m.restart();
+      expect(installs).toEqual([]);
+      expect(m.starts.map(d => d.code)).toEqual([OLD]);
+      const said = m.out.join("\n");
+      expect(said).toContain("v9.9.9 is available; install it with: cast update");
+      expect(said).toContain("restarting v9.9.8");
+      expect(said).toContain({ off: "Automatic updates are off", unreadable: "/fixture/config.json could not be read", "other-home": "is not your home folder" }[automaticUpdates]);
+      const current = machine({ automaticUpdates, noUpdate: true });
+      await current.restart();
+      expect(current.out.join("\n")).not.toContain("available");
+      expect(current.starts).toHaveLength(1);
+    }
+    // An organization ships the versions itself: cast update refuses there, so it is not named.
+    const managed = machine({ automaticUpdates: "off", managed: true });
+    await managed.restart();
+    expect(managed.out.join("\n")).toContain("updates when your MDM installs a newer Codecast.pkg");
+    expect(managed.out.join("\n")).not.toContain("cast update");
+    const installs: string[] = [];
+    await machine({ installs }).restart();
+    expect(installs).toEqual(["command"]);
+  });
+
   // It starts between the swap and performUpdate's return, in one second with
   // it, so only the build it publishes says it is new. ps may not answer either.
   test.each(["restart", "update"] as const)("cast %s leaves a daemon that came up on the new binary alone", async (path) => {
@@ -358,6 +415,15 @@ describe("a macOS restart ends on the new code", () => {
     const updated = machine({ kickstartFails: true });
     expect(await updated.update()).toBe(false);
     expect(updated.exitCode()).toBe(1);
+  });
+
+  test("cast restart in a sandbox without a network leaves the machine's daemon running", async () => {
+    const m = machine({ sandbox: true });
+    const before = m.daemon();
+    await expect(m.restart()).rejects.toThrow("exit");
+    expect(m.exitCode()).toBe(1);
+    expect(m.daemon()).toBe(before);
+    expect(m.signals).toEqual([]);
   });
 
   test("a messaging-only machine ends with no daemon", async () => {

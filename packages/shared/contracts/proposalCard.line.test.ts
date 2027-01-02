@@ -9,7 +9,7 @@ const card = {
   today: "A note written before the intro can arrive hours after it.",
   after: "Older queued notes go out no later than the intro.",
   cause: { line: "An introduction is sent right away while an earlier reply waits for working hours.", where: ["backend/src/lib/agent/tools/sendEmail.ts:1510"] },
-  case: { signal: "sg-2652", asked: "Ernst, introduced to Ray at 07:13", quote: "I'll send it as the next step.", missing: "The intro had gone out four hours earlier" },
+  case: { signal: "sg-2652", asked: "Holger, introduced to Ray at 07:13", quote: "I'll send it as the next step.", missing: "The intro had gone out four hours earlier" },
   risk: { class: "low", reason: "About 1 in 20 intro sends" },
 };
 const fields = (v: ReturnType<typeof validateProposalCard>) => (v.ok ? [] : v.errors.map((e) => e.split(":")[0]).sort());
@@ -45,8 +45,8 @@ test("a build that cites a count carries it in measured, and the why and the til
 test("a call case may show its moment as timed beats: the contact's no, the tip on screen, the caller's next line", () => {
   const beats = [
     { at: "4:12", who: "contact", text: "Honestly we're set on advisors." },
-    { at: "3:58", who: "tip", text: "Ask whether an M&A advisor like Bindi would help" },
-    { at: "4:15", who: "caller", text: "Would it help to have an M&A advisor like Bindi?" },
+    { at: "3:58", who: "tip", text: "Ask whether an M&A advisor like Sigrid would help" },
+    { at: "4:15", who: "caller", text: "Would it help to have an M&A advisor like Sigrid?" },
   ];
   expect(fields(validateProposalCard({ ...card, case: { ...card.case, beats } }))).toEqual([]);
   expect(fields(validateProposalCard({ ...card, case: { ...card.case, beats: [beats[0]] } }))).toEqual(["case.beats"]);

@@ -10,6 +10,10 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { writeFileAtomicAsync } from "./fsAtomic.js";
+import { callerHeaders } from "@codecast/shared/contracts/memoryCaller";
+import { NO_MEMORY_ENV, NO_MEMORY_LINE } from "@codecast/shared/contracts/noMemoryLaunch";
+import { sessionIdFromEnv } from "./sessionIdentity.js";
+import { machineLoadFactor } from "./machineLoad.js";
 import { keyedSerial } from "./invalidateSync.js";
 import {
   isExcludedStableItem,
@@ -73,6 +77,8 @@ export interface BuildStableContextOptions {
   claude?: "split" | "org" | "whole";
   /** Where the reads are cached (tests). */
   cacheDir?: string;
+  /** The session runs without memory: no recent sessions, no pinned docs, and the line that says so. */
+  noMemory?: boolean;
 }
 
 export interface BuiltStableContext {
@@ -83,6 +89,16 @@ export interface BuiltStableContext {
   data: StableContextData;
   /** Rendered from the cache or from a partial read, so the cache wants a refresh. */
   stale?: boolean;
+}
+
+// What a session without memory is given when stable mode is off for it: the one
+// line that says it runs without memory, and nothing a person turned off (no feed,
+// no project, no org). The card of what was injected is not written for it.
+const LINE_ONLY = new WeakSet<object>();
+export function noMemoryLineOnly(): BuiltStableContext {
+  const data: StableContextData = { mode: "solo", injected_at: Date.now(), items: [] };
+  LINE_ONLY.add(data);
+  return { text: NO_MEMORY_LINE, data };
 }
 
 /** One scope's reads (a mode, a project scope, a directory). A read that failed is null. */
@@ -209,6 +225,7 @@ export function whereForNewSession(base: OrgWhere, session?: string, callerOwns 
     chain: [],
     roles: base.roles.map((r) => ({ ...r, seat: false })),
     project_context: null,
+    talk_context: undefined,
     // The cached text lists the priorities of whoever the read was for: only the caller's own terminal start
     // reuses it; a daemon launch or a resume (perhaps a teammate's session) gets today's text until its own read.
     ...(!callerOwns || base.priorities_context_for_other ? { priorities_context: undefined, priorities_context_for_other: undefined } : {}),
@@ -229,9 +246,12 @@ async function liveStableReads(
   const feed = (async () => {
     const response = await fetch(`${siteUrl}/cli/feed`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      // The recent sessions list is an agent read: the server leaves out a session started without memory.
+      headers: { "Content-Type": "application/json", ...callerHeaders({ session: sessionIdFromEnv(), conversation: opts.session ?? process.env.CODECAST_CONVERSATION_ID }) },
       body: JSON.stringify({
         api_token: config.auth_token,
+        // The list is for an agent whether or not a session is named (the warmer names none, and the next session starts from what it cached): the server leaves a session started without memory out.
+        agent_read: true,
         // Over-fetch by the exclusion count so excluding cards doesn't shrink
         // the injected feed below its normal size.
         limit: Math.min(limit + (opts.exclude?.length ?? 0), 30),
@@ -402,8 +422,21 @@ const STABLE_WARM_ACTIVE_MS = 6 * 60 * 60_000;
 /** The daemon re-reads a cache once it is older than this. */
 export const STABLE_WARM_EVERY_MS = 10 * 60_000;
 
-/** Refresh the caches recent starts used, so a directory that sat idle does not start cold. */
-export async function warmStableCaches(config: StableContextConfig | null, dir = stableCacheDir(), now = Date.now()): Promise<number> {
+const warming = new Set<string>();
+
+/** Refresh recent caches without competing with foreground work on a busy host. */
+export async function warmStableCaches(config: StableContextConfig | null, dir = stableCacheDir(), now = Date.now(), load = machineLoadFactor): Promise<number> {
+  dir = path.resolve(dir);
+  if (warming.has(dir)) return 0;
+  warming.add(dir);
+  try {
+    return await warmStablePass(config, dir, now, load);
+  } finally {
+    warming.delete(dir);
+  }
+}
+
+async function warmStablePass(config: StableContextConfig | null, dir: string, now: number, load: () => number): Promise<number> {
   let names: string[];
   try {
     names = (await fs.promises.readdir(dir)).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
@@ -427,6 +460,9 @@ export async function warmStableCaches(config: StableContextConfig | null, dir =
       continue;
     }
     if (now - usedAt > STABLE_WARM_ACTIVE_MS || now - cached.at < STABLE_WARM_EVERY_MS) continue;
+    // Keep cleanup running, but defer optional network reads while overloaded.
+    // Recheck each folder since load can rise during a pass.
+    if (load() > 1) continue;
     const refreshed = await fs.promises.stat(stamp).catch(() => null);
     if (refreshed && now - refreshed.mtimeMs < STABLE_WARM_EVERY_MS) continue;
     await refreshStableCache(config, { ...cached.opts, cacheDir: dir }, true);
@@ -513,11 +549,16 @@ export async function buildStableContext(
     reads = { ...cached.reads };
     stale = true;
     const own = opts.session ? await readTimed<{ where: OrgWhere }>(scope.sessionFile(opts.session)) : null;
-    if (own && Date.now() - own.at <= SESSION_WHERE_MAX_AGE_MS) reads.where = own.where;
-    else if (opts.start?.source && opts.start.source !== "startup") {
-      // A resumed session has a title, a binding and perhaps a lead of its own: ask, briefly.
-      reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), opts.start.budgetMs))
-        ?? (reads.where && whereForNewSession(reads.where, opts.session));
+    const kept = own && Date.now() - own.at <= SESSION_WHERE_MAX_AGE_MS ? own.where : null;
+    const resumed = !!opts.start?.source && opts.start.source !== "startup";
+    // A session already at work (a resume, a compaction) has a title, a binding and perhaps a lead of its own, and its
+    // person may have switched how it talks to them a moment ago: ask, briefly. A read kept from its start is the fallback.
+    // The org part says nothing of how it talks, so it takes the kept read first.
+    if (kept && (!resumed || opts.claude === "org")) reads.where = kept;
+    else if (resumed) {
+      // Read and empty is an answer too: nothing is said of the org, nor of clean chat. Only no answer falls back.
+      const now = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd).then((where) => ({ where })), opts.start?.budgetMs);
+      reads.where = now ? now.where : kept ?? (reads.where && whereForNewSession(reads.where, opts.session));
     } else reads.where = reads.where && whereForNewSession(reads.where, opts.session, !opts.start?.launched);
   } else {
     reads = await liveStableReads(auth, opts, opts.start?.budgetMs);
@@ -549,7 +590,9 @@ async function renderStableContext(opts: BuildStableContextOptions, reads: Stabl
       };
     };
     if (opts.claude === "org") return org ? { text: "", org, data: record("", []) } : undefined;
-    const orgBlock = `${org && !apart ? `\n\n${org}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
+    // How the session talks to its person decides whether they read any of it, so it leads.
+    const talk = reads.where?.talk_context;
+    const orgBlock = `${talk ? `\n\n${talk}` : ""}${org && !apart ? `\n\n${org}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
     if (prioritiesBlock) {
       const { notePrioritiesOn } = await import("./prioritiesOn.js");
       await notePrioritiesOn();
@@ -557,14 +600,16 @@ async function renderStableContext(opts: BuildStableContextOptions, reads: Stabl
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
     // Its instructions give way to fit the budget beside what leads this text; the whole text stays one command away (cast project show).
-    const project = reads.where?.project_context;
+    // A session without memory keeps the project's goal and instructions and loses its pinned docs (the cache holds them, built without a session).
+    const project = opts.noMemory && reads.where?.project_context ? { ...reads.where.project_context, memory: [], memory_more: 0, no_memory: true } : reads.where?.project_context;
     const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow, !!reads.pool.undecided, reads.pool.retired)}`;
     let projectBlock = "";
     if (project && !restoresTaskContext(opts.start?.source)) {
       projectBlock = `\n\n${fitProjectContextBlock(project, STABLE_CONTEXT_BUDGET - PROJECT_FEED_RESERVE - Buffer.byteLength(orgBlock + rest))}`;
     }
-    const lead = `${orgBlock}${projectBlock}${rest}`.trim();
-    const result = reads.feed;
+    const lead = `${opts.noMemory ? `${NO_MEMORY_LINE}\n\n` : ""}${orgBlock}${projectBlock}${rest}`.trim();
+    // The recent sessions list is memory too.
+    const result = opts.noMemory ? undefined : reads.feed;
     if (!result && !lead && !org) return undefined;
 
     let conversations = ((result?.conversations ?? []) as any[])
@@ -620,6 +665,7 @@ export async function recordStableContext(
 ): Promise<void> {
   if (!config?.auth_token || !config?.convex_url) return;
   if (!payload.session_id && !payload.conversation_id) return;
+  if (LINE_ONLY.has(payload.data)) return;
   const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
   try {
     await fetch(`${siteUrl}/cli/stable-context`, {
@@ -686,6 +732,8 @@ export async function runStableContextHook(
     exclude: launch.exclude,
     cwd: payload.cwd || workspaceRoot || process.cwd(),
     session: launch.conversationId || sessionId,
+    // The daemon set it from the server row when it launched this process (a resume and a compaction run this hook again in the same environment).
+    ...(process.env[NO_MEMORY_ENV] === "1" ? { noMemory: true } : {}),
   };
   // Each hook builds its own part, since the two run at once. The one that
   // prints the rest renders both, so its record says what the start was given.

@@ -1,5 +1,5 @@
 // A source that is removed while its pull or delivery is running is no workspace to read into. The read finishes and applies
-// to nothing: it must not reach a task of another team that syncs the same issue (issue-sync.md S14).
+// to nothing: it must not reach a task of another team that syncs the same issue (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -81,7 +81,7 @@ describe("a Jira read for a source that is gone", () => {
     const out = await w.t.mutation(internal.issueSync.applyRemote, {
       issue: normalizeJiraIssue(issue({}, { summary: "Renamed in Jira", updated: jt(NOW + 60_000) }), { now: Date.now(), site: "https://acme.atlassian.net" }),
     } as any);
-    expect(out).toEqual({ skipped: "no_task" });
+    expect(out).toEqual({ skipped: "no_source" });
     expect(await titles()).toEqual(["alpha:Alpha item", "beta:Beta item"]);
   });
 });

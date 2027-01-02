@@ -7,7 +7,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { holdingDecisionFor, liveRun, moveTaskStatus } from "../tasks";
 import { commitUrl } from "./gitRefs";
 import { eventMadeAt, landedBy } from "./lateNews";
-import { changeStands, type GitWork, ownChange, ownLandedAt, rebasedPush, recentRunsOf } from "./unlandedChange";
+import { settleTask } from "./taskChanges";
+import { changeStands, type GitWork, ownChange, ownChangesOfTask, ownLandedAt, rebasedPush, recentRunsOf } from "./unlandedChange";
 
 export type Landed = { sha: string; at: number; url: string; repository: string; branch: string; own_at?: number; landed_at?: number };
 
@@ -17,9 +18,10 @@ export type Landed = { sha: string; at: number; url: string; repository: string;
  * commit that only mentions the task keeps `own_at` where it was; with `ownOnly` it stamps nothing. `landed.at` is when
  * we heard, which `cast timeline` reads onward from; `landedAt` is its place among landings (kept as `landed_at`), so an
  * old one heard today does not hide a newer one. `ownAt` is what `own_at` takes, on the clock the task's own pushes are
- * dated by (lib/lateNews), so it does not hide a push made since either.
+ * dated by (lib/lateNews), so it does not hide a push made since either. `own` says it is the task's own change outright:
+ * a change's record links the two (lib/codeChangeLanded).
  */
-export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>, commit: { sha: string; at: number; repository: string; branch: string }, work: GitWork, opts: { ownOnly?: boolean; landedAt?: number; ownAt?: number } = {}): Promise<number> {
+export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>, commit: { sha: string; at: number; repository: string; branch: string }, work: GitWork, opts: { ownOnly?: boolean; own?: boolean; landedAt?: number; ownAt?: number } = {}): Promise<number> {
   const landedAt = opts.landedAt ?? commit.at;
   const ownAt = opts.ownAt ?? landedAt;
   let stamped = 0;
@@ -27,7 +29,7 @@ export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>
     const task = await ctx.db.get(id);
     if (!task) continue;
     const runs = await recentRunsOf(ctx, task);
-    const own = ownChange(task, runs, { repository: commit.repository, ...work, sha: commit.sha }) || (await rebasedPush(ctx, task, runs, work.message, commit.branch));
+    const own = opts.own || ownChange(task, runs, { repository: commit.repository, ...work, sha: commit.sha }) || (await rebasedPush(ctx, task, runs, work.message, commit.branch));
     const held = task.landed && (task.landed.landed_at ?? task.landed.at);
     const newest = held === undefined || held < landedAt;
     // Commits of one push share a time: a mention stamped first does not hide the task's own commit beside it.
@@ -58,10 +60,12 @@ export async function mergeLandedAt(ctx: any, pr: Doc<"pull_requests">, head: st
 
 /**
  * Closes a task whose approve waits for its change to land (tasks.update marks it `waits`), once the landing is on
- * record. A live run closes its own task, after the stations that follow its landing.
+ * record. A live run closes its own task, after the stations that follow its landing. A task with changes closes by them
+ * (settleTask).
  */
 export async function closeApprovedLanded(ctx: any, taskId: Id<"tasks">, actorUserId: Id<"users">, now = Date.now(), released = false): Promise<boolean> {
   const task = await ctx.db.get(taskId);
+  if (task && (await ownChangesOfTask(ctx, task)).length) return settleTask(ctx, taskId, now);
   if (task?.status !== "in_review" || task.review_verdict?.verdict !== "approve" || !task.review_verdict.waits || (await liveRun(ctx, task))) return false;
   // A person still being asked about the task moves it by their answer.
   if (await holdingDecisionFor(ctx, task, "done")) return false;

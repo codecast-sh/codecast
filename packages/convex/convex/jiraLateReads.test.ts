@@ -1,4 +1,4 @@
-// Reads that say nothing new: the first read of a created issue and a read fetched before the one already held (issue-sync.md S3, S14).
+// Reads that say nothing new: the first read of a created issue and a read fetched before the one already held (issue-sync.md S3, S15).
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { adf, alive, fakeJira, issue } from "./lib/issueProviders/jira.testkit";

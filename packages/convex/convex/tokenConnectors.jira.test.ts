@@ -1,12 +1,13 @@
 // Connecting Jira: the site address is required, the email and API token are checked against the site
 // through the guarded request, and the card learns only whether the address and the headers are set,
-// never what they are (issue-sync.md S14).
+// never what they are (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { decryptConnectionSecret, tokenFor } from "./tokenConnectors";
+import { tokenFor } from "./tokenConnectors";
+import { connectionDec } from "./credentials.testkit";
 import { parseStoredEndpoint } from "./lib/issueEndpoint";
 import { BASE, BASIC, EMAIL, GATEWAY_ID, GATEWAY_SECRET, HEADERS, SECRETS, TOKEN, fakeJira } from "./lib/issueProviders/jira.testkit";
 
@@ -87,8 +88,8 @@ describe("connecting Jira", () => {
     expect(row).toMatchObject({ provider: "jira", config: { email: EMAIL }, endpoint_has: { base_url: true, headers: true } });
     const stored = JSON.stringify(row);
     for (const secret of SECRETS.filter((s) => s !== "acme.atlassian.net")) expect(stored).not.toContain(secret);
-    expect(await decryptConnectionSecret(row.access_token_enc, KEY)).toBe(TOKEN);
-    expect(parseStoredEndpoint((await decryptConnectionSecret(row.endpoint_enc!, KEY))!)).toEqual({ base_url: BASE, headers: HEADERS });
+    expect(await connectionDec(row.access_token_enc, KEY)).toBe(TOKEN);
+    expect(parseStoredEndpoint((await connectionDec(row.endpoint_enc!, KEY))!)).toEqual({ base_url: BASE, headers: HEADERS });
   });
 
   test("a rejected token is reported without the token or any header value, and nothing is stored", async () => {

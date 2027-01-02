@@ -18,7 +18,7 @@ import {
   useTrackedStore,
   type InboxSession,
 } from "../../store/inboxStore";
-import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "../../hooks/useCoarseNow";
 import { isMove, triageInbox, TODAY_SECTION_WORD, type TriagedRow } from "../../lib/triage/liveTriage";
 import { useContextMenu, ContextMenu } from "../ui/context-menu";
 import { SessionMenuItems } from "../menus/ObjectContextMenus";
@@ -80,7 +80,7 @@ function TriageInbox() {
     (st) => st.sessionDecisions,
     (st) => st.killedShelf,
   ]);
-  const now = useCoarseNow(15_000);
+  const now = useCoarseNow(INBOX_CLOCK_MS);
   const [scope, setScope] = useState<"mine" | "team">("mine");
   const [compare, setCompare] = useState(false);
   const [openShelf, setOpenShelf] = useState<TriageSection | null>(null);
@@ -88,7 +88,7 @@ function TriageInbox() {
   const sectionRefs = useRef<Partial<Record<TriageSection, HTMLElement | null>>>({});
 
   const placed = useMemo(
-    () => placeInboxRows(s, { scope, now }),
+    () => placeInboxRows(s, { scope, now: Math.max(now, Date.now()) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the signatures are the deps (FleetBoard's pattern)
     [sessionsWakeSig(s.sessions), scope, now, teamInboxIdsOf(s), s.sessionsWithQueuedMessages, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, reviveStampsOf(s), s.sessionDecisions, s.killedShelf],
   );
@@ -97,7 +97,7 @@ function TriageInbox() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sessionUnreadWakeSig(s)],
   );
-  const live = useMemo(() => triageInbox(placed, unread, now), [placed, unread, now]);
+  const live = useMemo(() => triageInbox(placed, unread, Math.max(now, Date.now())), [placed, unread, now]);
   const tally = useMemo(() => triageTally(Object.values(live.sections).flat().map((r) => r.triage)), [live]);
 
   const menu = useContextMenu<{ session: InboxSession; isForeign: boolean }>();

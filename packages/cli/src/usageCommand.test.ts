@@ -4,10 +4,16 @@ import {
   buildUsageReport,
   renderAccountUsage,
   describeRecovery,
+  loadLocalUsageProfiles,
   renderUsageReport,
   USAGE_WARN_PERCENT,
   withServerPoolMeters,
 } from "./usageCommand";
+import { parseUsageResponse } from "./ccAccounts";
+import { poolShown } from "./poolDisplay";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const now = 1_800_000_000_000;
 const H = 60 * 60 * 1000;
@@ -51,7 +57,7 @@ describe("buildUsageReport", () => {
       now,
       { auto_switch: true, auto_continue: true },
     );
-    expect(describeRecovery(withSpare)).toContain("auto-switch hops to the freshest of 1 saved account(s)");
+    expect(describeRecovery(withSpare)).toContain("auto-switch hops to the best of 1 saved account(s)");
     const alone = buildUsageReport([active], now, { auto_switch: true, auto_continue: true });
     expect(describeRecovery(alone)).toContain("resume on their own");
     expect(describeRecovery(alone)).toContain("no other saved account with headroom");
@@ -553,17 +559,18 @@ describe("pool copies read the server's meter", () => {
         { name: "pool-riley", email: "riley@x.com", pool_share_id: "sh2" },
       ],
       [
-        { name: "pool-arc", usage: week(100, now - 5 * 60_000) },
-        { name: "pool-riley", usage: week(12, now - 5 * 60_000) },
+        { name: "pool-arc", pool_share_id: "sh1", usage: week(100, now - 5 * 60_000) },
+        { name: "pool-riley", pool_share_id: "sh2", usage: week(12, now - 5 * 60_000) },
       ],
     );
     const rows = buildAccountUsage(profiles, now);
+    // A copy's row never spells the address its profile name was built from (see poolShown).
     expect(rows.map((r) => [r.name, r.status, r.switch_target])).toEqual([
       ["work", "active", false],
-      ["pool-arc", "exhausted", false],
-      ["pool-riley", "headroom", true],
+      ["shared by a teammate (sh1)", "exhausted", false],
+      ["shared by a teammate (sh2)", "headroom", true],
     ]);
-    expect(rows.find((r) => r.name === "pool-riley")?.reason).toBeUndefined();
+    expect(rows[2].reason).toBeUndefined();
   });
 
   test("the server's answer replaces the local one, and a copy it no longer lists is gone", () => {
@@ -572,14 +579,69 @@ describe("pool copies read the server's meter", () => {
     const unread = { name: "pool-cam", email: "cam@x.com", pool_share_id: "sh2", usage: week(90, now - 2 * H) };
     const gone = { name: "pool-old", email: "old@x.com", pool_share_id: "sh9" };
     const out = withServerPoolMeters([own, probed, unread, gone], [
-      { name: "pool-arc", usage: week(80, now - H) },
-      { name: "pool-cam", usage: null },
+      { name: "pool-arc", pool_share_id: "sh1", usage: week(80, now - H) },
+      { name: "pool-cam", pool_share_id: "sh2", usage: null },
     ]);
     expect(out[0]).toBe(own);
     expect(out.slice(1)).toEqual([
       { name: "pool-arc", email: "arc@x.com", pool_share_id: "sh1", usage: week(80, now - H) },
       { name: "pool-cam", email: "cam@x.com", pool_share_id: "sh2" },
     ]);
+  });
+
+  test("a login saved here takes the server's reading only when it is newer, as a refusal elsewhere is", () => {
+    const full = { fetched_at: now - 60_000, session: { percent: 100, resets_at: now + H } };
+    const saved = (fetched_at: number) => ({ name: "spare", email: "s@x.com", usage: week(20, fetched_at) });
+    const read = (p: any, usage: any) => withServerPoolMeters([p], [{ name: p.name, email: p.email, usage }])[0];
+    expect(buildAccountUsage([read(saved(now - H), full)!], now)[0]).toMatchObject({ status: "exhausted", switch_target: false });
+    const fresh = saved(now);
+    expect(read(fresh, full)).toEqual(fresh);
+    expect(read({ name: "(active login)", email: "a@x.com", active: true }, full)?.usage).toBe(full as any);
+  });
+
+  test("a newer reading of the week alone keeps the server's 5 hour refusal, until it resets", () => {
+    const server = { fetched_at: now - 5000, session: { percent: 100, resets_at: now + H } };
+    const weekOnly = parseUsageResponse({
+      seven_day: { utilization: 10, resets_at: new Date(now + 90 * H).toISOString() },
+      extra_usage: { is_enabled: true, utilization: 5 },
+    }, now);
+    const read = (usage: any, at = now) => withServerPoolMeters([
+      { name: "spare", email: "s@x.com", usage },
+      { name: "other", email: "o@x.com", usage: week(20, now) },
+    ], [{ name: "spare", email: "s@x.com", usage: server }], at);
+    const targets = (profiles: any[], at = now) => buildAccountUsage(profiles, at).filter((r) => r.switch_target).map((r) => r.name);
+    expect(targets(read(weekOnly))).toEqual(["other"]);
+    expect(read(weekOnly)[0]!.usage?.weekly?.percent).toBe(10);
+    expect(read(weekOnly, now + H)[0]!.usage?.session).toBeUndefined();
+    expect(targets(read({ ...weekOnly, session: { percent: 5, resets_at: now + 4 * H } }))).toContain("spare");
+    // The other way round: a server reading of the week alone does not drop the window measured here.
+    const here = { fetched_at: now - 6000, session: { percent: 100, resets_at: now + H } };
+    expect(withServerPoolMeters([{ name: "spare", email: "s@x.com", usage: here }], [{ name: "spare", email: "s@x.com", usage: weekOnly as any }], now)[0]!.usage?.session?.percent).toBe(100);
+  });
+
+  test("a name now on another account does not take the reading of the one it was on", () => {
+    const full = { fetched_at: now, session: { percent: 100, resets_at: now + H } };
+    const login = { name: "(active login)", email: "new@x.com", active: true, usage: week(10, now - H) };
+    const copy = { name: "pool-arc", email: "arc@x.com", pool_share_id: "sh2" };
+    expect(withServerPoolMeters([login, copy], [
+      { name: "(active login)", email: "old@x.com", usage: full },
+      { name: "pool-arc", pool_share_id: "sh1", usage: full },
+    ])).toEqual([login]);
+  });
+
+  test("both reports name the account the server would pick, the one with fewer machines on it", () => {
+    const profiles = withServerPoolMeters([
+      { name: "work", email: "w@x.com", active: true, usage: { fetched_at: now, session: { percent: 100, resets_at: now + H } } },
+      { name: "busy", email: "b@x.com", usage: week(10, now) },
+      { name: "idle", email: "i@x.com", usage: week(20, now) },
+    ], [
+      { name: "busy", email: "b@x.com", usage: null, on_machines: 6 },
+      { name: "idle", email: "i@x.com", usage: null, on_machines: 0 },
+    ]);
+    expect(buildUsageReport(profiles, now, null).fallbacks.map((f) => f.name)).toEqual(["idle", "busy"]);
+    const rows = buildAccountUsage(profiles, now);
+    expect(rows.map((r) => [r.name, r.switch_rank])).toEqual([["work", undefined], ["busy", 2], ["idle", 1]]);
+    expect(renderAccountUsage(rows, now, c)).toContain("cast accounts use idle --continue");
   });
 
   test("when the server cannot be asked, each copy says so instead of blaming the daemon", () => {
@@ -589,5 +651,54 @@ describe("pool copies read the server's meter", () => {
     ), now);
     expect(rows[0]!.reason).toBe("the pool meter could not be read from the server: fetch failed");
     expect(rows[1]!.reason).toBe("no usage reading from the daemon yet");
+  });
+});
+
+describe("a pooled copy never prints the address its owner hides", () => {
+  const colors = c;
+  const copy = { name: "pool-mia.cole", email: "mia.cole@example.dev", active: true, pool_share_id: "share-ab12cd", pool_contributor: "Mia" };
+
+  test("the active row, the fallbacks and the account rows name the share by who shared it", () => {
+    const out = renderUsageReport(buildUsageReport([copy, { ...copy, name: "pool-mia.cole-2", active: false }], now, null), colors);
+    expect(out).not.toContain("mia.cole");
+    expect(out).not.toContain("example.dev");
+    expect(out).toContain("shared by Mia (ab12cd)");
+    const rows = buildAccountUsage([copy], now);
+    expect(JSON.stringify(rows)).not.toContain("mia");
+    expect(rows[0].name).toBe("shared by Mia (ab12cd)");
+  });
+
+  test("a copy whose sharer shows the login reads as it did, in the report and in the account rows", () => {
+    const shown = { ...copy, pool_hidden: false };
+    expect(renderUsageReport(buildUsageReport([shown], now, null), colors)).toContain("pool-mia.cole");
+    expect(buildAccountUsage([shown], now)[0].name).toBe("pool-mia.cole");
+  });
+
+  test("the server's label stands for a hidden copy, and a copy whose sharer shows the login is untouched", () => {
+    expect(poolShown({ ...copy, pool_hidden: true, pool_label: "pool-mia-ab12cd" })).toEqual({ name: "pool-mia-ab12cd", email: undefined });
+    expect(poolShown({ ...copy, pool_hidden: false })).toEqual({ name: "pool-mia.cole", email: "mia.cole@example.dev" });
+    expect(poolShown({ name: "work", email: "w@x.com" })).toEqual({ name: "work", email: "w@x.com" });
+    expect(poolShown({ ...copy, pool_contributor: "mia@example.dev" }).name).toBe("shared by a teammate (ab12cd)");
+  });
+});
+
+describe("the saved profiles a usage report reads", () => {
+  test("a pooled copy brings the server's word on its login and its label, so a shown login reads as it did", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "usage-pool-"));
+    const was = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = dir;
+    try {
+      const copy = { pool_share_id: "share-ab12cd", pool_contributor: "Mia" };
+      fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: {
+        "pool-mia.cole": { email: "mia.cole@example.dev", ...copy, pool_hidden: true, pool_label: "pool-mia-ab12cd" },
+        "pool-zed": { email: "zed@example.dev", ...copy, pool_hidden: false },
+      } }));
+      const rows = loadLocalUsageProfiles(null);
+      expect(poolShown(rows.find((r) => r.name === "pool-mia.cole")!)).toEqual({ name: "pool-mia-ab12cd", email: undefined });
+      expect(poolShown(rows.find((r) => r.name === "pool-zed")!)).toEqual({ name: "pool-zed", email: "zed@example.dev" });
+    } finally {
+      if (was === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = was;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

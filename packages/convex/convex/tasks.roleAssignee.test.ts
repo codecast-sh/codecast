@@ -399,6 +399,19 @@ describe("batch assign", () => {
     await (batchAssign as any)._handler(ctx, { api_token: TOKEN, short_ids: tasks.map((t) => t.short_id), assignee: "@growth" });
     expect(rosterReads).toBeLessThanOrEqual(2);
     expect(tables.tasks.every((t: any) => t.assignee === GROWTH)).toBe(true);
+    expect(tables.pending_messages).toHaveLength(tasks.length);
+  });
+
+  test("the next batch rechecks the standing runner even when the role host remains a member", async () => {
+    const { ctx, tables } = await makeCtx([task(1), task(2), task(3)]);
+    await ctx.db.patch("conversations_standing", { user_id: JASON });
+    const assign = (...short_ids: string[]) =>
+      (batchAssign as any)._handler(ctx, { api_token: TOKEN, short_ids, assignee: "@growth" });
+    await assign("ct-1");
+    expect(tables.pending_messages).toHaveLength(1);
+    await ctx.db.delete("tm_2");
+    expect((await assign("ct-2", "ct-3")).updated).toBe(2);
+    expect(tables.pending_messages).toHaveLength(1);
   });
 
   test("a batch past the cap is refused before any write", async () => {
@@ -449,6 +462,15 @@ describe("a person assigning a task to a role tells it", () => {
     const { ctx, tables } = await makeCtx([task(7)]);
     await (webUpdate as any)._handler(ctx, { short_id: "ct-7", assignee: ADS });
     expect(tables.pending_messages.map((r: any) => r.conversation_id)).toEqual(["conversations_standing_ads"]);
+  });
+
+  test("the board's assign names a person who hides their address and has no name as Someone", async () => {
+    const { ctx, tables } = await makeCtx([task(7)]);
+    Object.assign(tables.users[0], { name: undefined, email: "ashot.o@example.dev", github_username: undefined, hide_email: true });
+    await (webUpdate as any)._handler(ctx, { short_id: "ct-7", assignee: ADS });
+    const sent = tables.pending_messages.map((r: any) => r.content).join("\n");
+    expect(sent).toContain("Someone assigned you ct-7");
+    expect(sent).not.toContain("ashot.o");
   });
 
   test("a task inside the role's scope is one line, and it says assigned", async () => {

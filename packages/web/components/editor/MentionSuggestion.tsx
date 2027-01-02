@@ -1,7 +1,7 @@
 import { Bot, CheckSquare, FileText, FolderOpen, Hash, Lock, MessageSquare, Shield, Slash, Tag, Map as MapIcon, User, Calendar } from "lucide-react";
 import type { MentionItem } from "./MentionList";
 import { useInboxStore, placeInboxRows, rankVerdictOf } from "../../store/inboxStore";
-import { useCoarseNow } from "../../hooks/useCoarseNow";
+import { INBOX_CLOCK_MS, useCoarseNow } from "../../hooks/useCoarseNow";
 import { AvatarImg } from "../../lib/avatarCache";
 import { SlackLogo } from "../SlackLogo";
 import { visitTimeAgo } from "../../lib/recentVisits";
@@ -39,13 +39,14 @@ type SuggestionItem = Omit<MentionItem, "id"> & { id?: string; description?: str
 // overlaid with the live store row (a session's state and title move while the
 // popup is open), plus the persona a personified session is offered as.
 function useLiveMention(item: SuggestionItem) {
-  const now = useCoarseNow(15_000);
+  const now = useCoarseNow(INBOX_CLOCK_MS);
   const liveJson = useInboxStore((s) => {
     const id = item.id ?? "";
     if (item.type === "session" && s.sessions[id]) {
       const row = s.sessions[id];
-      const live = deriveLiveAt(liveFactsOf(row), now);
-      const verdict = rankVerdictOf({ ...row, ...live, agent_status: (live.agent_status ?? undefined) as typeof row.agent_status, is_connected: live.daemon_alive }, placeInboxRows(s, { now }).placements.get(id));
+      const at = Math.max(now, Date.now());
+      const live = deriveLiveAt(liveFactsOf(row), at);
+      const verdict = rankVerdictOf({ ...row, ...live, agent_status: (live.agent_status ?? undefined) as typeof row.agent_status, is_connected: live.daemon_alive }, placeInboxRows(s, { now: at }).placements.get(id));
       const status = !verdict.idle ? "working" : verdict.waiting ? verdict.rest : "idle";
       return JSON.stringify({
         label: row.title || "Untitled Session", status, messageCount: row.message_count,

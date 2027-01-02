@@ -1,10 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { publish } from "./deployTargets";
 import { recordDeployMarker } from "./deploys";
 import { cancelIfPaused, nextCore, settle } from "./deployDispatch";
 import { recordWorkflowRunDeploy } from "./deployTargetsCi";
 import { rollback } from "./deployRollback";
-import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, takeNow } from "./deployTargets.testkit";
+
+beforeEach(takeNow);
 
 // Union's production target, as its deploy.toml publishes it: sent only through codecast's GitHub app.
 const PROD = { name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "press", paths: [], workflow: "deploy.yml", rollback_inputs: { components: "backend" } };

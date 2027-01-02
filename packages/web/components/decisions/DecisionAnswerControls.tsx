@@ -6,6 +6,8 @@ import { ArrowDown, ArrowUp, Check, Square, CheckSquare } from "lucide-react";
 import type { SessionDecisionItem, DecisionAnswerInput } from "../../store/inboxStore";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { DecisionOptionList, RecommendedMark } from "./DecisionOptionList";
+import { DecisionFormFields, RecordedFormAnswer } from "./DecisionFormFields";
+import { focusFormField } from "../../lib/focusFormField";
 import { OwnWordsBox } from "./OwnWordsBox";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
@@ -13,6 +15,7 @@ import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
 import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, heldForWords, leadingBox, reviseAnswer, takesReviseNote, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
+import { PlanCardOpen } from "./PlanCardOpen";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useHeldOption } from "../../lib/agentTabGuard";
 import { useApproveGate } from "../../lib/passkeyPresence";
@@ -36,11 +39,15 @@ import { approvalOptionsAsShown } from "@codecast/shared/contracts/assistant";
 /** `caption: false` leaves out the card's "X recommended: why" line where the surface already leads with the recommendation. */
 type AnswerControlsProps = Parameters<typeof GenericAnswerControls>[0] & { record?: string; describe?: boolean; caption?: boolean };
 export function DecisionAnswerControls(props: AnswerControlsProps) {
+  // A plan review's card is answered on the plan's page: here it offers Open, never its options (PlanCardOpen).
+  if (props.decision.plan_review) return <PlanCardOpen decision={props.decision} onDismiss={props.onDismiss} size={props.size} />;
   const indexes = cardAnswerIndexes(props.decision);
   if (indexes) return <ChangeCardAnswer decision={props.decision} indexes={indexes} onAnswer={props.onAnswer} onDismiss={props.onDismiss} keys={props.keys} keyScope={props.keyScope} size={props.size} record={props.record} describe={props.describe} caption={props.caption} snooze={props.snooze} />;
   const { record: _record, describe: _describe, caption: _caption, ...rest } = props;
   return <GenericAnswerControls {...rest} />;
 }
+
+const NONE: string[] = [];
 
 function GenericAnswerControls({
   decision,
@@ -78,9 +85,15 @@ function GenericAnswerControls({
   const view = useMemo(() => answerView(decision, draft), [decision, draft]);
   const recommenders = ladderRecommenders(decision);
   const { picked, order, values } = view;
-  const setValue = useCallback((key: string, fn: (v: any) => any) => patchDraft((cur) => ({ values: { ...cur.values, [key]: fn(cur.values?.[key] ?? values[key]) } })), [patchDraft, values]);
+  const setValue = useCallback((key: string, value: unknown) => patchDraft((cur) => ({ values: { ...cur.values, [key]: value } })), [patchDraft]);
   const togglePick = useCallback((n: number) => patchDraft((cur) => togglePicked(cur, n)), [patchDraft]);
   const [error, setError] = useState<string | null>(null);
+  // A form is sent only whole. A press before that marks what is missing on the fields themselves and moves to the first.
+  const built = useMemo(() => buildDecisionAnswer(decision, view), [decision, view]);
+  const incomplete = !!built && "missing" in built && built.missing.length > 0;
+  const [pressedFor, setPressedFor] = useState<string | null>(null);
+  const missing = incomplete && pressedFor === decision._id ? built.missing : NONE;
+  const rootRef = useRef<HTMLDivElement>(null);
   // Where it can be dismissed it can be handed on, except a trial's question and a priority card (THE RULE on isPriorityCard).
   const canPass = !!onDismiss && !decision.trial && decision.status === "pending" && !isPriorityCard(decision);
   const [passOpen, setPassOpen] = useState(false);
@@ -126,11 +139,12 @@ function GenericAnswerControls({
   }, [onAnswer, otherText]);
 
   const submit = useCallback(() => {
-    const built = buildDecisionAnswer(decision, view);
     if (!built) return;
-    if ("error" in built) return setError(built.error);
-    onAnswer(built.input);
-  }, [decision, view, onAnswer]);
+    if ("input" in built) return onAnswer(built.input);
+    setError(built.missing.length ? null : built.error);
+    setPressedFor(decision._id);
+    focusFormField(rootRef.current, built.missing);
+  }, [built, decision._id, onAnswer]);
 
   const move = useCallback((from: number, dir: -1 | 1) => {
     const next = moveInOrder(order, from, dir);
@@ -169,6 +183,8 @@ function GenericAnswerControls({
         else if (kind === "multi") togglePick(n);
         return;
       }
+      // Enter picks the focused side of a yes/no; on the side already picked, as a click leaves it, it sends the form.
+      if (e.key === "Enter" && target?.closest?.('[data-form-field] button:not([aria-checked="true"])')) return;
       if (e.key === "Enter" && kind !== "single") { e.preventDefault(); e.stopImmediatePropagation(); submit(); return; }
       if ((e.key === "t" || e.key === "T") && takesWords) {
         e.preventDefault(); e.stopImmediatePropagation();
@@ -184,7 +200,7 @@ function GenericAnswerControls({
 
   const compact = size !== "full";
   const submitBtn = (
-    <Button variant="green" size={compact ? "xs" : "default"} onClick={submit}>
+    <Button variant="green" size={compact ? "xs" : "default"} onClick={submit} aria-disabled={incomplete || undefined} className={incomplete ? "opacity-50" : undefined}>
       {keys && <KeyCap size="xs">return</KeyCap>}
       <span>{ANSWER_WORDS.send}</span>
     </Button>
@@ -271,31 +287,14 @@ function GenericAnswerControls({
       );
     }
     const fields = decision.form?.fields ?? [];
-    const input = "w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50";
     return (
       <div className="space-y-2.5">
-        {fields.map((f) => (
-          <label key={f.key} className="block">
-            <span className="block text-mark uppercase tracking-wide text-sol-text-dim mb-1">{f.label}</span>
-            {f.type === "bool" ? (
-              <button onClick={() => setValue(f.key, (v) => !v)} className="flex items-center gap-2 text-sm text-sol-text">
-                {values[f.key] ? <CheckSquare className="w-4 h-4 text-sol-yellow" /> : <Square className="w-4 h-4 text-sol-text-dim" />}
-                <span>{values[f.key] ? ANSWER_WORDS.yes : ANSWER_WORDS.no}</span>
-              </button>
-            ) : f.type === "select" ? (
-              <select value={values[f.key]} onChange={(e) => { const v = e.target.value; setValue(f.key, () => v); }} className={input}>
-                {(f.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
-              </select>
-            ) : (
-              <input type={f.type === "number" ? "number" : "text"} value={values[f.key]} onChange={(e) => { const v = e.target.value; setValue(f.key, () => v); }} className={input} />
-            )}
-          </label>
-        ))}
+        <DecisionFormFields fields={fields} values={values} missing={missing} onValue={setValue} />
         <div className="pt-1">{submitBtn}</div>
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, pickSingle, revising, gateNote, wordsTyped, holdOf, gate, move, submit, togglePick, setValue]);
+  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, missing, incomplete, keys, recommendation, compact, pickSingle, revising, gateNote, wordsTyped, holdOf, gate, move, submit, togglePick, setValue]);
 
   const noteBox = (
     <div className={revising === gateNote ? "mb-3" : "mt-3"} data-revise-note>
@@ -325,7 +324,7 @@ function GenericAnswerControls({
   );
 
   return (
-    <div>
+    <div ref={rootRef}>
       {revising === gateNote && gateNote >= 0 && noteBox}
       {takesWords && (
         <OwnWordsBox
@@ -361,18 +360,12 @@ function GenericAnswerControls({
 
 // The recorded answer, read-only, for an answered row: the chosen option(s)
 // in order, or the form values, or the typed text.
-export function DecisionRecordedAnswer({ decision }: { decision: Pick<SessionDecisionItem, "kind" | "status" | "options" | "answer_index" | "answer_text" | "answer_json"> }) {
+export function DecisionRecordedAnswer({ decision }: { decision: Pick<SessionDecisionItem, "kind" | "status" | "options" | "answer_index" | "answer_text" | "answer_json" | "form" | "answer_unconfirmed"> }) {
   const kind = decision.kind ?? "single";
   if (decision.status !== "answered") return null;
   if (decision.answer_text) return <div className="text-sm text-sol-text">{decision.answer_text}</div>;
   if (kind === "form" && decision.answer_json && typeof decision.answer_json === "object") {
-    return (
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-        {Object.entries(decision.answer_json).map(([k, v]) => (
-          <div key={k} className="contents"><dt className="text-sol-text-dim">{k}</dt><dd className="text-sol-text">{String(v)}</dd></div>
-        ))}
-      </dl>
-    );
+    return <RecordedFormAnswer decision={decision} />;
   }
   const list = chosenOptions(decision);
   return (

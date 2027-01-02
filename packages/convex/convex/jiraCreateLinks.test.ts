@@ -1,6 +1,6 @@
 // A task made here is linked to its Jira issue the moment Jira returns the id, and the status goes after as an ordinary push the
 // same step schedules. A read or a delivery that comes between finds the link instead of importing the issue twice, and a crash
-// after the link leaves the push to run (issue-sync.md S14).
+// after the link leaves the push to run (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";

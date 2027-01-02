@@ -352,6 +352,12 @@ export function buildLaunchArgs(input: LaunchArgsInput): LaunchArgsResult {
   return { binaryArgs: args, notifyCodexBypass };
 }
 
+/** `args` with `extra` in front of a `--`: what follows it is the prompt (codex_args can end in one), so a flag after it is a word. */
+export function beforePrompt(args: string[], extra: readonly string[]): string[] {
+  const end = args.indexOf("--");
+  return end < 0 ? [...args, ...extra] : [...args.slice(0, end), ...extra, ...args.slice(end)];
+}
+
 /** Last `--model <val>` or `--model=<val>` in an argv list (stopping at `--`). */
 function lastModelFlagValue(args: readonly string[]): string | undefined {
   let found: string | undefined;
@@ -560,7 +566,7 @@ export function buildPrintArgs(input: PrintArgsInput): PrintArgsResult {
   if (agentType === "codex" && end !== -1) codexPromptArgs.push(...configured.splice(end));
   args.push(...configured);
 
-  if (agentType === "opencode" && !input.configuredArgs.includes("--auto")) {
+  if (agentType === "opencode" && !input.configuredArgs.includes("--auto") && input.autoApprove !== false) {
     args.push("--auto");
   }
 

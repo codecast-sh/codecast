@@ -32,6 +32,8 @@ export function ghostRestartContextFor(conversationId: string) {
     project_path: row.project_path ?? row.git_root,
     agent_type: row.agent_type,
     title: row.title,
+    // A session without memory comes back without it (the flag is never asked off, docs/architecture/no-memory.md NM1).
+    ...(row.no_memory === true ? { no_memory: true } : {}),
   };
 }
 

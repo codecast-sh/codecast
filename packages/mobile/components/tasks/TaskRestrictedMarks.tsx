@@ -1,5 +1,5 @@
 // What the task screen says about a Jira issue under a security level
-// (issue-sync S14): one line under the title that edits stay in Codecast, and
+// (issue-sync S15): one line under the title that edits stay in Codecast, and
 // a mark on each comment that was written where it could not go. Web draws the
 // same two beside the issue link and in its comment stream.
 import { StyleSheet } from 'react-native';

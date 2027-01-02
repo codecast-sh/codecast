@@ -16,6 +16,8 @@ import {
 } from "../privacy";
 import { effectiveMembershipVisibility } from "../teamVisibility";
 import { redactSecrets } from "../redact";
+import { leavesNoMemory } from "./searchSelf";
+import { personNamer } from "./personNaming";
 
 export type SessionCard = {
   id: string;
@@ -75,8 +77,10 @@ export async function sessionCardFor(
   viewerId: Id<"users">,
   conv: Doc<"conversations">,
 ): Promise<SessionCard | null> {
+  // The card is what an outside agent reads through MCP (mcpTools.ts): a session started without memory is not offered to it (lib/noMemory.ts).
+  if (leavesNoMemory(conv)) return null;
   const mode = await sessionVisibilityFor(ctx, viewerId, conv);
   if (!mode) return null;
   const author = await ctx.db.get(conv.user_id);
-  return sessionCard(conv, mode, author?.name || author?.email?.split("@")[0] || "Unknown");
+  return sessionCard(conv, mode, author ? await personNamer(ctx, viewerId).name(author) : "Unknown");
 }

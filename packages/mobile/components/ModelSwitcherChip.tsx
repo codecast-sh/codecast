@@ -6,7 +6,10 @@ import { Pressable,
 } from 'react-native';
 import { Text } from '@/components/Themed';
 import { Feather } from '@expo/vector-icons';
-import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, launchRailOptions, liveRailOptions, modelAgentKey } from '@codecast/shared/contracts';
+import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, modelAgentKey } from '@codecast/shared/contracts';
+import { modelInventoryIds, modelRail } from '@codecast/shared/contracts/modelRail';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { useDefaultModelPin, useModelPreference, modelKeepKeys } from '@codecast/web/hooks/useModelPreferences';
 import { canControlModel, commitModelChange, modelOptionKey, modelFitsAgent, effortGlyph } from '@codecast/web/lib/modelSwitch';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { ProfileBadge } from '@/components/SessionAgentBadge';
@@ -31,6 +34,7 @@ export function ModelSwitcherChip({
   messageCount,
   canEdit,
   showToast,
+  ownerDeviceId,
 }: {
   conversationId: string;
   sessionId: string | undefined;
@@ -42,9 +46,14 @@ export function ModelSwitcherChip({
   messageCount: number | undefined;
   canEdit: boolean;
   showToast: (msg: string) => void;
+  /** The machine the session runs on: a dynamic client's models are the ones it reported. */
+  ownerDeviceId?: string | null;
 }) {
   const Theme = useTheme();
   const [sheetVisible, setSheetVisible] = useState(false);
+  const { pref } = useModelPreference(agentType);
+  const { defaultKey } = useDefaultModelPin(agentType);
+  const roster = useInboxStore((s) => s.machineRoster);
 
   const blank = (messageCount ?? 0) === 0;
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
@@ -92,8 +101,12 @@ export function ModelSwitcherChip({
 
   // Blank session: the launch rail (effort gains the "default" stop) — one
   // definition shared with the new-session sheet. A live session: all models,
-  // no default stop.
-  const rail = blank ? launchRailOptions(cfg) : liveRailOptions(cfg);
+  // no default stop. Both come from modelRail, which the web's picker calls too:
+  // the session's machine decides a dynamic client's models, and the session's
+  // own model and the pinned default stay listed even when hidden.
+  const keep = modelKeepKeys(pref, modelKey, defaultKey);
+  const rail = modelRail({ agentType, launch: blank, inventory: modelInventoryIds(roster as any[], agentType, ownerDeviceId), pref, keep });
+  if (!rail) return chip;
 
   return (
     <>
@@ -104,6 +117,8 @@ export function ModelSwitcherChip({
         visible={sheetVisible}
         onClose={() => setSheetVisible(false)}
         models={rail.models}
+        hidden={rail.hidden}
+        agentType={agentType}
         efforts={rail.efforts}
         modelKey={modelKey}
         effortKey={effort ?? null}

@@ -35,6 +35,7 @@ import { bumpWindow } from "./ipRateLimit";
 import { callModel } from "./lib/anthropic";
 import { reexplainRequest } from "./lib/decisionReexplainPrompt";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
+import { shownDecisionDoc } from "./lib/limitedDoc";
 import { isReexplainStyle, REEXPLAIN_EXPIRE_MS, type ReexplainStyle } from "@codecast/shared/contracts/decisionReexplain";
 
 /** Taps one person may spend in an hour, across every card. */
@@ -50,14 +51,13 @@ type Db = { db: { query: MutationCtx["db"]["query"] } };
 export const readerEntry = (ctx: Db, decisionId: Id<"session_decisions">, userId: Id<"users">): Promise<Entry | null> =>
   ctx.db.query("decision_reexplains").withIndex("by_decision_user", (q) => q.eq("decision_id", decisionId).eq("user_id", userId)).first();
 
-type DocReader = { db: { get: (id: Id<"docs">) => Promise<Doc<"docs"> | null> } };
+type DocReader = { db: { get: (id: any) => Promise<any> } };
 
 type CardText = Pick<Doc<"session_decisions">, "_id" | "context_md" | "doc_id">;
 
-/** The card's words as a reader sees them: the asker's explanation, then its attached document. */
-export async function cardWords(ctx: DocReader, card: Pick<CardText, "context_md" | "doc_id">): Promise<string> {
-  const doc = card.doc_id ? await ctx.db.get(card.doc_id) : null;
-  return decisionWords(card.context_md, doc?.content);
+/** The card's words as `reader` sees them: the asker's explanation, then its attached document (lib/limitedDoc). */
+export async function cardWords(ctx: DocReader, card: Pick<CardText, "context_md" | "doc_id">, reader: Id<"users">): Promise<string> {
+  return decisionWords(card.context_md, (await shownDecisionDoc(ctx, card, reader))?.content);
 }
 
 /** A short fingerprint of the words a rewrite was written from (FNV-1a and length), kept on the reader's row. */
@@ -73,7 +73,7 @@ export async function viewerReexplain(ctx: Db & DocReader, card: CardText, userI
   const mine = await readerEntry(ctx, card._id, userId);
   if (!mine) return null;
   const { client_id, style, status, at, text, error } = mine;
-  if (status === "done" && mine.source !== wordsFingerprint(await cardWords(ctx, card))) return { client_id, style, status: "cleared" as const, at };
+  if (status === "done" && mine.source !== wordsFingerprint(await cardWords(ctx, card, userId))) return { client_id, style, status: "cleared" as const, at };
   return { client_id, style, status, at, ...(text !== undefined ? { text } : {}), ...(error !== undefined ? { error } : {}) };
 }
 
@@ -142,7 +142,7 @@ export const claim = internalMutation({
     if (!card || !entry || entry.client_id !== args.client_id || entry.status !== "pending") return null;
     if (entry.started_at && Date.now() - entry.started_at < REEXPLAIN_TIMEOUT_MS + 10_000) return null;
     await ctx.db.patch(entry._id, { started_at: Date.now() });
-    return { card, entry, words: await cardWords(ctx, card) };
+    return { card, entry, words: await cardWords(ctx, card, args.user_id) };
   },
 });
 
@@ -169,7 +169,7 @@ export const settle = internalMutation({
     const row = await ctx.db.get(args.id);
     const entry = row && (await readerEntry(ctx, row._id, args.user_id));
     if (!row || !entry || entry.client_id !== args.client_id || entry.status !== "pending") return;
-    const fits = args.text !== undefined && args.from !== undefined && args.from === (await cardWords(ctx, row)) && row.status === "pending";
+    const fits = args.text !== undefined && args.from !== undefined && args.from === (await cardWords(ctx, row, args.user_id)) && row.status === "pending";
     await ctx.db.patch(entry._id, fits
       ? { status: "done", text: args.text, source: wordsFingerprint(args.from!) }
       : { status: "failed", error: args.error ?? (row.status !== "pending" ? "This card is already answered" : "The card changed while it was being rewritten") });

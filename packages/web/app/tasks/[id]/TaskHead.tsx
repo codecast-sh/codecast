@@ -212,7 +212,7 @@ function PriorityFact({ row }: { row: NonNullable<ReturnType<typeof useTaskPrior
 }
 
 /** Modern: the shared page header, pinned above the task's body. */
-export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
+export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit, carrier }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit; /** Its change heads the page: the task says its id, and keeps its name in its record. */ carrier?: boolean }) {
   const StatusIcon = status.icon;
   const cost = useTaskCost(data.short_id, data.workspace);
   const linked = useTaskPriority(data);
@@ -223,13 +223,13 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
       // Inside a reveal band the band's strip names and shares it (globals.css).
       data-page-head
       data-task-head
-      title={data.title}
+      title={carrier ? data.short_id : data.title}
       // The peek beside a list is part of the list's page: the list owns the way out.
       back={isInline ? false : undefined}
       crumbs={isInline ? null : undefined}
       titleLine
       glyph={<StatusIcon className={`size-4 ${status.color}`} />}
-      titleNode={edit.editing ? (
+      titleNode={carrier ? undefined : edit.editing ? (
         <input
           ref={edit.inputRef}
           value={edit.draft}
@@ -247,7 +247,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
           {data.title}
         </h1>
       )}
-      status={
+      status={carrier ? undefined :
         <button
           type="button"
           onClick={() => { copyToClipboard(data.short_id); toast.success("Task ID copied"); }}

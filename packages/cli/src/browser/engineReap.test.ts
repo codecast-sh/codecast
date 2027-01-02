@@ -16,9 +16,14 @@ import type { LivenessVerdict } from "@codecast/shared/contracts";
 import { readBridgeState, writeBridgeState } from "./bridge/host.js";
 import { FakeExtension, testBridgeHost } from "./bridge/host.testutil.js";
 import { targetIdOfTab } from "./bridge/protocol.js";
-import { engineSessionKey, engineStateDir, realSessionKey, withTabName } from "./engine.js";
+import { engineHome, engineSessionKey, engineStateDir, realSessionKey, withTabName } from "./engine.js";
+import { keptDir } from "../workspace/recordHold.js";
+import { treePolicyFile } from "../workspace/treePolicy.js";
 import { writeBoundTarget } from "./pinnedTab.js";
 import { CdpConnection } from "./cdp.js";
+import { ownTempFolder } from "../test-helpers/ownTempFolder.js";
+
+ownTempFolder();
 
 let dir: string;
 let prevEnv: string | undefined;
@@ -120,6 +125,27 @@ describe("reapEngineOrphans in real mode", () => {
     } finally {
       await host.close();
     }
+  });
+
+  test("on a held machine an ended session's files and folder go aside, and only its socket and pid file are deleted", async () => {
+    fs.writeFileSync(treePolicyFile(), JSON.stringify({ hold: { host: "records are being kept" } }));
+    const key = realSessionKey("env-gone");
+    for (const n of ["sock", "pid", "config", "log"]) fs.writeFileSync(path.join(stateDir, `${key}.${n}`), n === "pid" ? "" : "{}");
+    const folder = path.join(engineHome(), "sessions", key);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "refs.json"), "{}");
+    const copy = path.join(os.tmpdir(), "agent-browser-profile-old");
+    fs.mkdirSync(copy);
+    await reapEngineOrphans({ force: true, stateDir, keep: null, live: owners("exited") });
+    expect(files()).toEqual([]);
+    expect([copy, folder].map((d) => fs.existsSync(d))).toEqual([true, false]);
+    const kept = fs.readdirSync(keptDir("browser")).sort();
+    expect(kept.map((n) => n.replace(/\.\d{4}-.*$/, ""))).toEqual([key, `${key}.config`, `${key}.log`].sort());
+    expect(fs.existsSync(path.join(keptDir("browser"), kept.find((n) => n.startsWith(`${key}.2`))!, "refs.json"))).toBe(true);
+
+    fs.rmSync(treePolicyFile());
+    expect((await reapEngineOrphans({ force: true, stateDir, keep: null, live: owners("exited") })).tmpDirsRemoved).toBe(1);
+    expect(fs.existsSync(copy)).toBe(false);
   });
 
   test.each(["env-busy", engineSessionKey("pane:%12")])("a live owner %s is left alone, files and tab", async (session) => {

@@ -6,6 +6,9 @@
 // hang indefinitely with no feedback. The daemon already bounds its own calls
 // with AbortSignal.timeout; this brings the same discipline to the CLI.
 
+import { callerHeaders } from "@codecast/shared/contracts/memoryCaller";
+import { sessionIdFromEnv } from "./sessionIdentity.js";
+
 export interface CliFetchOptions {
   /**
    * Abort a single attempt after this many ms. Default 45s — deliberately
@@ -50,6 +53,18 @@ export function isWriteConflict(err: unknown): boolean {
 export { isLoadShed } from "@codecast/shared/contracts/convexErrors";
 const WRITE_CONFLICT_RETRIES = 5;
 const backoffMs = (attempt: number) => 400 * (attempt + 1);
+
+/** Send a Convex mutation again while it loses the race above, for callers on the Convex client rather than cliFetch. */
+export async function retryWriteConflicts<T>(send: () => Promise<T>, waitMs: (attempt: number) => number = backoffMs): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (err) {
+      if (attempt >= WRITE_CONFLICT_RETRIES || !isWriteConflict(err)) throw err;
+      await delay(waitMs(attempt));
+    }
+  }
+}
 
 function isTimeoutError(err: unknown): boolean {
   const name = (err as { name?: string } | undefined)?.name;
@@ -139,13 +154,26 @@ export function nonJsonError(urlPath: string, status: number, text: string, opts
 /** After this long without an answer, one line on stderr says the CLI is waiting on the backend. */
 export const WAIT_NOTE_MS = 10_000;
 
+/** Every call a session's agent makes to the codecast server says which session it is (shared/contracts/memoryCaller), so the server can apply the session's no-memory setting. Every route that reads it is under `/cli/`, so a call to any other path (the public MCP registry, a package index) carries no session, and a person's own shell, which has neither variable, and the daemon send nothing. */
+function withCaller(url: string, init: RequestInit): RequestInit {
+  let path = "";
+  try { path = new URL(url).pathname; } catch { /* not an absolute url: nothing to name */ }
+  if (!path.startsWith("/cli/")) return init;
+  const named = callerHeaders({ session: sessionIdFromEnv(), conversation: process.env.CODECAST_CONVERSATION_ID });
+  if (!Object.keys(named).length) return init;
+  const headers = new Headers(init.headers);
+  for (const [key, value] of Object.entries(named)) if (!headers.has(key)) headers.set(key, value);
+  return { ...init, headers };
+}
+
 async function fetchWithRetries(
   url: string,
-  init: RequestInit,
+  rawInit: RequestInit,
   timeoutMs: number,
   retries: number,
   notifyRetry: (attempt: number, reason: string) => void,
 ): Promise<Response> {
+  const init = withCaller(url, rawInit);
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {

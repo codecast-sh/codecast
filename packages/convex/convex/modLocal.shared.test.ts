@@ -2,7 +2,7 @@
 // and serves every member of the team. A member's call lands in the author's
 // queue and its answer reaches the member alone; a member reads what the half
 // published; someone outside the team does neither.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
@@ -102,4 +102,40 @@ test("an enqueue prunes only calls past their TTL, never the recent ones still i
   expect(left[0]).toBeNull();
   expect(left[1]?.status).toBe("running");
   expect(left[2]?.status).toBe("pending");
+});
+
+test("the half is told a teammate's address only when the author may read it", async () => {
+  const { t, mod, ana, ben, as } = await seed(true);
+  const claim = async () => (await t.mutation(api.modLocal.cliClaimCalls, { api_token: TOKEN, names: ["union"], device_name: "host" })).calls[0].caller;
+  await t.run((ctx: any) => ctx.db.patch(ben, { email: "ben@example.dev", hide_email: true }));
+  await as(ben).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
+  expect(await claim()).not.toHaveProperty("email");
+  await t.run((ctx: any) => ctx.db.patch(ben, { hide_email: false }));
+  await as(ben).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
+  expect((await claim()).email).toBe("ben@example.dev");
+  await t.run((ctx: any) => ctx.db.patch(ana, { email: "ana@example.dev", hide_email: true }));
+  await as(ana).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
+  expect((await claim()).email).toBe("ana@example.dev"); // the author's own address is theirs to read
+});
+
+// Every claimed call leaves its "pending" index entry behind for days, so the queue is read from ten minutes back only.
+test("a call long given up on neither wakes the daemon nor hides a new one", async () => {
+  const { t, mod, ana, as } = await seed(false);
+  const wake = () => t.query(api.modLocal.cliPendingCall, { api_token: TOKEN });
+  const claim = () => t.mutation(api.modLocal.cliClaimCalls, { api_token: TOKEN, names: ["union"], device_name: "host" });
+  const call = (method: string) => as(ana).mutation(api.modCalls.webCall, { mod_id: mod, method });
+  const start = Date.now();
+  try {
+    const old = await call("old");
+    expect(await wake()).toBe(String(old));
+    setSystemTime(new Date(start + 3 * 60_000));
+    expect(await wake()).toBe(String(old)); // past its expiry, still told so
+    setSystemTime(new Date(start + 11 * 60_000));
+    expect(await wake()).toBeNull();
+    const fresh = await call("fresh");
+    expect(await wake()).toBe(String(fresh));
+    expect((await claim()).calls.map((c: any) => c.method)).toEqual(["fresh"]);
+  } finally {
+    setSystemTime();
+  }
 });

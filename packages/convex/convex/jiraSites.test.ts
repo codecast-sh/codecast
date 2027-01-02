@@ -1,11 +1,11 @@
 // Two Jira sites hand out the same ids. A task, a comment and a project are told apart by the site as well as
-// the id, so one team's source can never read, overwrite or write to another team's issue (issue-sync.md S14).
+// the id, so one team's source can never read, overwrite or write to another team's issue (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
+import { connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { normalizeJiraComment, normalizeJiraIssue } from "./lib/issueProviders/jiraMapping";
 import { jiraAdapter } from "./lib/issueProviders/jira";
@@ -39,8 +39,8 @@ async function world() {
     await ctx.db.insert("team_memberships", { user_id: user, team_id: teamId, role: "admin", joined_at: NOW - 1, visibility: "full" });
     const project = await ctx.db.insert("projects", { user_id: user, team_id: teamId, workspace: `team:${teamId}`, short_id: `pj-${name}`, title: name, status: "active" });
     await ctx.db.insert("app_installations", {
-      provider: "jira", team_id: teamId, connected_by: user, access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-      endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ ...CONNECTED.endpoint!, base_url: `https://${site}` }), KEY),
+      provider: "jira", team_id: teamId, connected_by: user, access_token_enc: await connectionEnc(TOKEN, KEY),
+      endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONNECTED.endpoint!, base_url: `https://${site}` }), KEY),
       endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
     });
     const source = await ctx.db.insert("issue_sync_sources", {
@@ -140,7 +140,7 @@ describe("two sites with the same ids", () => {
     // The same task, as if its source's team had connected the other site: nothing is written there.
     await w.t.run(async (ctx: any) => {
       const install = (await ctx.db.query("app_installations").collect()).find((i: any) => i.team_id === w.alpha.team);
-      await ctx.db.patch(install._id, { endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ ...CONNECTED.endpoint!, base_url: `https://${BETA}` }), KEY) });
+      await ctx.db.patch(install._id, { endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONNECTED.endpoint!, base_url: `https://${BETA}` }), KEY) });
     });
     const other = sites(w);
     const log = spyOn(console, "error").mockImplementation(() => {});

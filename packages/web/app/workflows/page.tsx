@@ -12,6 +12,7 @@ import { AppLoader } from "../../components/AppLoader";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { ContextChatInput } from "../../components/ContextChatInput";
 import { WorkflowGraphView, type WFNode, type WFEdge } from "../../components/WorkflowGraphView";
+import { entityRoute } from "@codecast/shared/entities";
 import { GitBranch, Clock, ChevronRight, X, Terminal, Bot, User, Zap, GitFork, Merge, Play, Pause, CheckCircle, XCircle, Loader2, ExternalLink, Square, Timer, AlertCircle, CheckSquare, ListChecks, MessageCircleQuestionMark, Workflow } from "lucide-react";
 import { useTitlebarHead } from "../../hooks/useTitlebarHead";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
@@ -35,6 +36,7 @@ import { lineSettingsHref } from "../../lib/lineSettings";
 import { CustomizedLineChip } from "../../components/line/CustomizedLineChip";
 import { Button } from "../../components/ui/button";
 import { toast } from "sonner";
+import { serverErrorText } from "../../lib/errorCause";
 import { SwitchReview } from "../../components/consequential/ConsequentialSwitch";
 import { useRunCost } from "../../components/consequential/useRunCost";
 import { workflowAgentSteps, workflowRunLedger, workflowSteps } from "../../components/work/startLedgers";
@@ -210,7 +212,7 @@ function RunDialog({ workflow, onClose }: { workflow: Workflow; onClose: () => v
       });
       onClose();
     } catch (e) {
-      toast.error("Couldn't start the run", { description: e instanceof Error ? e.message : undefined });
+      toast.error("Couldn't start the run", { description: serverErrorText(e) });
     } finally {
       setRunning(false);
     }
@@ -665,7 +667,11 @@ function RunRow({ run, now, onOpen, forks }: { run: LineRun; now: number; onOpen
             {counts.failed > 0 && <span className="shrink-0 text-meta tabular-nums" style={{ color: "var(--sol-red)" }}>{counts.failed} failed</span>}
           </span>
           <span className="mt-[2px] flex items-center gap-1.5 text-meta min-w-0" style={{ color: "var(--sol-text-dim)" }}>
-            {run.task_short_id ? (
+            {run.change_short_id ? (
+              <Link href={entityRoute("change", run.change_short_id)!} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 min-w-0 truncate hover:underline" style={{ color: "var(--sol-text-muted)" }}>
+                <GitBranch className="w-3 h-3 shrink-0" /><span style={{ fontFamily: "var(--font-mono)" }}>{run.change_short_id}</span>{run.change_title && <span className="truncate">{run.change_title}</span>}
+              </Link>
+            ) : run.task_short_id ? (
               <Link href={`/tasks/${run.task_short_id}`} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 min-w-0 truncate hover:underline" style={{ color: "var(--sol-text-muted)" }}>
                 <CheckSquare className="w-3 h-3 shrink-0" /><span style={{ fontFamily: "var(--font-mono)" }}>{run.task_short_id}</span>{run.task_title && <span className="truncate">{run.task_title}</span>}
               </Link>

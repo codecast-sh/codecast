@@ -1,0 +1,31 @@
+{
+  "asOf": "2026-12-30T12:00:00.000Z",
+  "notes": "the final message answers another agent, whose go the work waits on",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Your three points are in. I have paused the two posters. The restart waits on your go, once your fix to the price list is live."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7bbbb\">\nFrom the Prices session: please pause the two posters until my price list fix is live. I will tell you when to restart.\n</session-message>"
+      }
+    ],
+    "context": {
+      "requests": [
+        "keep the shop's posters running and correct"
+      ],
+      "people": [
+        "Mara Lind"
+      ],
+      "pin": {
+        "status": "dormant",
+        "text": "Two posters are paused\nNext: the Prices session says when its fix is live, then I restart them"
+      }
+    }
+  }
+}

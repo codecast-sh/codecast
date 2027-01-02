@@ -1,8 +1,10 @@
 import { useContext, useEffect, useRef, type ReactNode } from 'react';
 import { NavigationContext } from '@react-navigation/native';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
+import { CoverModal } from '@/components/CoverModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 // The slide-up sheet shell: dimmed backdrop that closes on tap, a rounded card
 // with a grabber, safe-area padding, and keyboard avoidance so a sheet holding
@@ -14,21 +16,25 @@ export function BottomSheet({
   visible,
   onClose,
   onDismiss,
+  maxHeight,
   children,
 }: {
   visible: boolean;
   onClose: () => void;
   /** iOS: the sheet has finished sliding away, so another modal can open. */
   onDismiss?: () => void;
+  /** A sheet with a long body caps its height here and scrolls inside it; the backdrop above stays tappable. */
+  maxHeight?: number;
   children: ReactNode;
 }) {
+  useTheme();
   const insets = useSafeAreaInsets();
   const nav = useContext(NavigationContext);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => (nav && visible ? nav.addListener('blur', () => close.current()) : undefined), [nav, visible]);
   return (
-    <Modal
+    <CoverModal
       visible={visible}
       transparent
       animationType="slide"
@@ -40,13 +46,13 @@ export function BottomSheet({
         <Pressable style={styles.backdrop} onPress={onClose} accessible={false}>
           {/* Catches taps so they don't close the sheet, but is no element of its
               own: VoiceOver and UI tests reach each row inside. */}
-          <Pressable style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]} onPress={() => {}} accessible={false}>
+          <Pressable style={[styles.sheet, { paddingBottom: insets.bottom + 16 }, maxHeight !== undefined && { maxHeight }]} onPress={() => {}} accessible={false}>
             <View style={styles.grabber} />
             {children}
           </Pressable>
         </Pressable>
       </KeyboardAvoidingView>
-    </Modal>
+    </CoverModal>
   );
 }
 

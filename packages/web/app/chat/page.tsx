@@ -52,13 +52,13 @@ import { ChatReturnButton } from "../../components/chat/ChatReturnButton";
 import { useChannelSlackLink } from "../../hooks/useChannelSlackLink";
 import { WalkiePttButton } from "../../components/calls/WalkiePtt";
 import { HuddleWithGuest, OccupancyChip } from "../../components/calls/OccupancyChip";
-import { chatViewRoomKey } from "../../lib/chatViews";
-import { channelBuzzOf } from "@codecast/shared/contracts";
 import { NewMessageModal } from "../../components/chat/NewMessageModal";
 import { ChatSearch } from "../../components/chat/ChatSearch";
 import { useShortcutAction } from "../../shortcuts";
-import { channelDisplayName } from "../../lib/chatViews";
+import { channelDisplayName, channelHuddle, chatViewRoomKey, threadViewMarker } from "../../lib/chatViews";
+import type { ChatMessageView } from "../../components/chat/chatTypes";
 import { useSwitchWorkspace } from "../../hooks/useSwitchWorkspace";
+import { useEnterChannelWorkspace } from "../../hooks/useEnterChannelWorkspace";
 import { useInboxStore, selectChannelReadMarker, selectNavHidden, type ChatNotifyLevel, type ChatRailScope } from "../../store/inboxStore";
 import { windowOrgTree } from "../../store/orgSlice";
 import { useAuthGate } from "@platform/auth/web";
@@ -170,9 +170,13 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   // Switching workspace writes BOTH the local mirror and the canonical
   // users.active_team_id (hooks/useSwitchWorkspace) — one path for every caller.
   const switchWorkspace = useSwitchWorkspace();
+  // Arriving at a room of another team switches to that team.
+  const targetId = search.get("m") || undefined;
+  useEnterChannelWorkspace(urlChannelId, urlChannelId && !community ? `${urlChannelId}?m=${targetId ?? ""}` : undefined);
   // The URL names a channel the workspace filter excludes, and the cache KNOWS
-  // it (carries a different team): rendering it would show the wrong team's
-  // roster in the composer and popup. Surface a switch instead.
+  // it (carries a different team): the reader switched away with the room open,
+  // or is not in its team. Rendering it would show the wrong team's roster in
+  // the composer and popup. Surface a switch instead.
   // Selects the ROW, not a built object: a selector that returns a fresh
   // object fails Object.is on every store notification and re-renders the
   // whole page on writes that have nothing to do with chat.
@@ -203,7 +207,6 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   const activeChannel = rail.find((c) => c.id === activeChannelId);
 
   // ── Permalink target ──────────────────────────────────────────────────────
-  const targetId = search.get("m") || undefined;
   useEnsureChatMessage(targetId);
   const targetRow = useChatMessageRow(targetId);
   // A target in this room's timeline (not a thread reply, which the thread
@@ -280,7 +283,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
     prevChannelRef.current = activeChannelId;
     if (threadRootId) setThreadRootId(undefined);
   }
-  useThreadSync(threadRootId);
+  const threadSync = useThreadSync(threadRootId);
   const thread = useThreadMessages(threadRootId);
   // The keyboard toggle. What this page knows is whether the key has anywhere
   // to talk: a DM, with no thread covering it. Whether the page is the one on
@@ -388,11 +391,14 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
   }, [activeChannelId, present, isGuest]);
 
   // The thread panel is the channel's side rail: its replies are on screen
-  // when its list is at the bottom, and that is what clears their header count.
-  const markThreadSeen = useCallback(() => {
+  // when its list is at the bottom, and that is what clears their header count
+  // and moves the reader's mark in the thread.
+  const markThreadSeen = useCallback((shown: ChatMessageView[]) => {
     if (!activeChannelId || !threadRootId || !present) return;
     noteFaceContextRead(activeChannelId, threadRootId);
-  }, [activeChannelId, threadRootId, present]);
+    const marker = isGuest ? undefined : threadViewMarker(threadRootId, shown);
+    if (marker) useInboxStore.getState().markChatThreadViewed(threadRootId, marker);
+  }, [activeChannelId, threadRootId, present, isGuest]);
 
   const react = useCallback((messageId: string, emoji: string) => {
     useInboxStore.getState().toggleChatReaction(messageId, emoji);
@@ -656,9 +662,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
               )}
               {activeChannel && activeChannel.kind !== "dm" && !community && (
                 <HuddleWithGuest
-                  roomKey={chatViewRoomKey(activeChannel, viewerId, teamMembers)}
-                  anchorTitle={`#${activeChannel.name}`}
-                  channelBuzz={channelBuzzOf(activeChannel.kind, activeChannel.memberIds, teamMembers)}
+                  {...channelHuddle(activeChannel, viewerId, teamMembers)}
                   className="shrink-0"
                   compact
                 />
@@ -759,6 +763,8 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
                 slackOutbound={slackOutbound}
                 onShareToSlack={shareToSlack}
                 targetMessageId={targetRow?.thread_root_id ? undefined : targetId}
+                // Its first page, and every older one down to the target.
+                loading={!feed.error && (feed.floor === null || (reachBackTo !== undefined && feed.floor > reachBackTo))}
               />
             )}
 
@@ -850,6 +856,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
           now={now}
           // The link named a reply, and a reply only exists in this panel.
           targetMessageId={targetRow?.thread_root_id ? targetId : undefined}
+          loading={threadSync.loading}
           canReportRead={present}
           onReachedBottom={markThreadSeen}
           onClose={() => setThreadRootId(undefined)}

@@ -35,8 +35,9 @@ import {
   type ArtifactLsRow,
 } from "./publishCommand.js";
 import { apiPost, isOlderBackendRefusal, type PublishDeps } from "./castApi.js";
-import { uploadLargeFiles, uploadMedia } from "./publishUpload.js";
-export { INLINE_BUDGET_BYTES, pathsToUpload, uploadLargeFiles, uploadMedia, uploadMediaFile } from "./publishUpload.js";
+import { sendFiles } from "./publishUpload.js";
+export { INLINE_BUDGET_BYTES, pathsToUpload } from "./publishBudget.js";
+export { sendFiles, uploadLargeFiles, uploadMedia, uploadMediaFile } from "./publishUpload.js";
 import { CAST_PLAYER_GUIDE, describePageAnchor, pageEmbedUrl, pageIsMotion, pageUsesPlayer, parsePageAnchor } from "@codecast/shared/contracts";
 import { commandGroup } from "./commandGroupLookup.js";
 import { addVerbHelp, type VerbHelpSpec } from "./verbHelp.js";
@@ -46,6 +47,7 @@ import { jsonText, parseKeyValue, readInlinePageData, readPageData, runPublishDa
 import { PAGE_DATA_FILE } from "@codecast/shared/contracts/pageData";
 import { captureMotionThumb, renderMotion, splitMotionOutputs, staleRenderNote } from "./publishMotion.js";
 import { captureThumb } from "./publishThumb.js";
+import { refuseOtherChanges, runSetAudience, SET_AUDIENCE_NOTE, setsAudience } from "./publishAudience.js";
 import { appInstallLine, declaredApp, localAppIconProblem, parsePageTarget, runPublishApps, runPublishInstall, runPublishUninstall, type GateKeys } from "./publishApps.js";
 import type { PageApp } from "@codecast/shared/contracts/pageApp";
 
@@ -74,7 +76,8 @@ export interface PublishPayload {
   source_path: string;
   kind?: "markdown" | "bundle";
   content?: string;
-  files?: Array<{ path: string; content_b64?: string; upload_id?: string; media_url?: string; size?: number }>;
+  /** A bundle's files, or the pictures of a single page (publishPictures.ts), whose `from` lists the addresses each replaces. */
+  files?: Array<{ path: string; content_b64?: string; upload_id?: string; media_url?: string; size?: number; from?: string[] }>;
   /** Video and audio files, uploaded to media hosting before the publish. */
   media?: Array<{ path: string; abs: string; size: number }>;
   /** Local path of the html document a thumbnail should render. */
@@ -221,6 +224,7 @@ function accessFromOptions(options: {
   editMode?: string;
   session?: boolean;
   comments?: boolean;
+  public?: boolean;
 }): Record<string, unknown> | undefined {
   const flags: AccessFlagValues = {};
   // commander: undefined = untouched, string = --password P, false = --no-password.
@@ -244,7 +248,8 @@ function accessFromOptions(options: {
     console.error(fmt.error(built.error));
     process.exit(1);
   }
-  return built.payload;
+  // A plain publish leaves a closed page closed; --public opens the one it updates.
+  return options.public ? { ...built.payload, card_only: false } : built.payload;
 }
 
 /** --password-stdin keeps the secret out of argv (and out of `ps`). */
@@ -414,6 +419,7 @@ function ago(timestamp: number | null | undefined): string {
 
 function describeGates(access: any): string {
   const bits: string[] = [];
+  if (access.card_only) bits.push("opens only for its decision's team members");
   bits.push(access.has_password ? "password on" : "no password");
   if (access.email_gate) bits.push("email gate on");
   if (access.expires_at) {
@@ -438,6 +444,7 @@ async function runSet(deps: PublishDeps, target: string, options: PublishOptions
   if (options.session !== undefined) set.show_session = options.session;
   if (options.comments !== undefined) set.comments = options.comments;
   if (options.title !== undefined) set.title = options.title;
+  if (options.public) set.card_only = false;
   if (options.expires !== undefined) {
     const parsed = parseExpires(options.expires);
     if ("error" in parsed) {
@@ -447,7 +454,7 @@ async function runSet(deps: PublishDeps, target: string, options: PublishOptions
     set.expires_in_ms = parsed.ms;
   }
   if (!Object.keys(set).length) {
-    console.error(fmt.error("Nothing to set. Pass one or more of: --password-stdin, --no-password, --email-gate, --no-email-gate, --expires 7d|never, --edit-mode owner|link|team, --no-session, --no-comments, --comments, --title T"));
+    console.error(fmt.error("Nothing to set. Pass one or more of: --password-stdin, --no-password, --email-gate, --no-email-gate, --expires 7d|never, --edit-mode owner|link|team, --no-session, --no-comments, --comments, --public, --team, --title T"));
     process.exit(1);
   }
   const result = await callManage(deps, row, { set });
@@ -587,6 +594,12 @@ interface PublishOptions {
   comments?: boolean;
   thumb?: boolean;
   open?: boolean;
+  /** Open a decision card's page to anyone with its link. */
+  public?: boolean;
+  /** set: close a decision's page to its team, as a new one is. */
+  team?: boolean;
+  /** set --team: say what would change and change nothing. */
+  dryRun?: boolean;
   /** Evidence (the-line.md L6): the task (ct-N) or plan (pl-N) this page is for. */
   task?: string;
   plan?: string;
@@ -624,8 +637,7 @@ export async function publishOnce(
   const payload = buildPublishPayload(absPath, options.title);
   const iconProblem = await localAppIconProblem(payload);
   if (iconProblem) throw new Error(iconProblem);
-  await uploadMedia(deps, payload);
-  await uploadLargeFiles(deps, payload);
+  await sendFiles(deps, payload);
   let thumbB64: string | undefined;
   if (extra.withThumb && options.thumb !== false && payload.entryHtmlPath) {
     thumbB64 = (payload.motion ? await captureMotionThumb(payload.entryHtmlPath) : await captureThumb(payload.entryHtmlPath)) ?? undefined;
@@ -711,6 +723,7 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
     console.log(result.url);
   } else {
     printPublishResult(result, title, access, showsVideo, app);
+    if (options.public && !result.updated) console.log(fmt.muted("  This is a new page. Any closed page that another session's decision made from the same file stays closed; to open one: cast publish set <its slug> --public"));
   }
   await warmEdge(deps, result, access);
   if (options.open && result?.url) await open(result.url).catch(() => {});
@@ -795,7 +808,7 @@ export const PUBLISH_VERB_HELP: Record<string, VerbHelpSpec> = {
   comments: { usage: "cast publish comments <slug|path> [--resolve <id> | --resolve-all] [--json]", summary: "Viewer comments on a page; revise, republish, then resolve them", flags: ["--resolve", "--resolve-all", "--json"] },
   viewers: { usage: "cast publish viewers <slug|path> [--json]", summary: "How often a page was viewed, and by which addresses behind an email gate", flags: ["--json"] },
   links: { usage: "cast publish links <slug|path> [--json]", summary: "A page's share, manage (owner, keep private), edit, source and live links", flags: ["--json"] },
-  set: { usage: "cast publish set <slug|path> [gates]", summary: "Change a page's gates and settings without republishing", flags: [...GATE_FLAGS, "--json"] },
+  set: { usage: "cast publish set <slug|path> [gates]", summary: "Change a page's gates and settings without republishing", flags: [...GATE_FLAGS, "--team", "--dry-run", "--public", "--json"], note: SET_AUDIENCE_NOTE },
   data: { usage: "cast publish data <slug|path> [query-id] [--refresh] [--json]", summary: "A page's live queries and their latest rows", flags: ["--refresh", "--json"] },
   state: {
     usage: "cast publish state <slug|path> [collection] [--set key=<json> | --insert <json> | --patch key=<json> | --delete key | --clear] [--json]",
@@ -841,6 +854,9 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .option("--no-session", "Hide the publishing-session link from the page")
     .option("--comments", "Let viewers discuss the page (default)")
     .option("--no-comments", "Turn off the viewer discussion")
+    .option("--public", "Open a decision card's page to anyone who has its link, signed in or not")
+    .option("--team", "set: close a decision's page to the people a new one opens for: you, its decision's team and whoever may read the decision")
+    .option("--dry-run", "set --team: list what would change and change nothing")
     .option("--no-thumb", "Skip the headless-Chrome thumbnail screenshot")
     .option("--task <ct-N>", "Attach the page to a task as evidence at its current station (default: the session's active task)")
     .option("--plan <pl-N>", "Attach the page to a plan")
@@ -864,6 +880,7 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
         console.error(fmt.error(PUBLISH_USAGE));
         process.exit(1);
       }
+      const settingAudience = setsAudience(target === "set" && !fs.existsSync(target), args[0], options);
       if (target === "ls") {
         const o = options as { all?: boolean; manageUrls?: boolean };
         return o.all ? runLsAll(deps, json, !!o.manageUrls) : runLs(deps, json);
@@ -909,6 +926,10 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
         if (target === "comments") {
           const o = options as PublishOptions & { resolve?: string; resolveAll?: boolean };
           return runComments(deps, sub, { resolveId: o.resolve, resolveAll: !!o.resolveAll, json });
+        }
+        if (settingAudience) {
+          refuseOtherChanges(args, options);
+          return runSetAudience(deps, sub, async (page) => (await resolveAppTarget(deps, page)).slug, { ...options, json });
         }
         await readPasswordStdin(options);
         return runSet(deps, sub, options, json);

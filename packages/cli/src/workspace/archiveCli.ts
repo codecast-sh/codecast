@@ -10,6 +10,10 @@ import { homeDir } from "../codecastDir.js";
 import { writeFileAtomic } from "../fsAtomic.js";
 import { planArchive, type PlannedTree } from "../worktreeArchivePlan.js";
 import { keptStore, listKept, restoreArchived } from "../worktreeArchive.js";
+import { noteHeldTrees } from "./heldRecord.js";
+import { describeRoom, freeRoom, keptRoom } from "./heldRoom.js";
+import { keptDir } from "./recordHold.js";
+import { KEPT_PREFIX, letGo } from "./trash.js";
 import { readTreePolicy, treePolicyFile, type TreePolicy } from "./treePolicy.js";
 
 const gb = (n: number) => n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
@@ -17,7 +21,7 @@ const gb = (n: number) => n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : 
 function policyOrExit(): TreePolicy {
   const p = readTreePolicy();
   if (!("unreadable" in p)) return p;
-  console.error(`${treePolicyFile()} cannot be read (${p.unreadable}). Until it is fixed by hand, no worktree on this host is touched.`);
+  console.error(`${treePolicyFile()} cannot be read (${p.unreadable}). Until it is fixed by hand, no worktree on this host is touched and none of its records is deleted.`);
   process.exit(1);
 }
 
@@ -88,9 +92,9 @@ export function registerArchiveCommands(ws: Command, repoRootHere: () => string)
 
   ws.command("hold [paths...]")
     .description("Never let codecast remove these worktrees, or anything under these folders, on this host, clean or not. With no path, print the list")
-    .option("--host", "Hold every worktree on this host")
+    .option("--host", "Hold every worktree on this host, and keep its logs, cast run folders, session files, browser folders and pictures")
     .option("--reason <text>", "Why, shown wherever a tree is kept for it")
-    .action((paths: string[], o: { host?: boolean; reason?: string }) => {
+    .action(async (paths: string[], o: { host?: boolean; reason?: string }) => {
       const p = policyOrExit();
       if (o.host) p.hold.host = o.reason ?? "the whole host";
       for (const given of paths) {
@@ -99,17 +103,22 @@ export function registerArchiveCommands(ws: Command, repoRootHere: () => string)
         if (!fs.existsSync(at)) console.log(`note: nothing is at ${at} now`);
       }
       if (o.host || paths.length) save(p);
+      try { noteHeldTrees(); } catch { /* the daemon notes them within a minute */ }
       if (p.hold.host) console.log(`the whole host: ${p.hold.host}`);
       for (const h of p.hold.paths) console.log(`${h.path}${h.reason ? `  (${h.reason})` : ""}`);
       if (!p.hold.host && !p.hold.paths.length) console.log("(nothing held)");
+      if (p.hold.host) console.log(describeRoom(await keptRoom(), freeRoom()));
     });
 
   ws.command("unhold [paths...]")
-    .description("Take paths, or with --host the whole host, off the never-touch list")
+    .description("Take paths, or with --host the whole host, off the never-touch list. Given kept trash (_trash-kept-…), let the sweeps delete it")
     .option("--host", "Lift the hold on the whole host; held paths stay held")
     .action((paths: string[], o: { host?: boolean }) => {
       const p = policyOrExit();
-      const gone = new Set(paths.map((x) => path.resolve(x)));
+      const kept = paths.map((x) => path.resolve(x)).filter((x) => path.basename(x).startsWith(KEPT_PREFIX) && fs.existsSync(x) && !p.hold.paths.some((h) => h.path === x));
+      for (const x of kept) console.log(`${x} is no longer kept: a later sweep deletes it (now ${letGo(x)})`);
+      const gone = new Set(paths.map((x) => path.resolve(x)).filter((x) => !kept.includes(x)));
+      if (kept.length && !gone.size && !o.host) return;
       const unknown = [...gone].filter((g) => !p.hold.paths.some((h) => h.path === g));
       if (unknown.length || (!o.host && !gone.size)) {
         console.error(unknown.length ? `not on the list: ${unknown.join(", ")}` : "name a path, or --host");
@@ -117,5 +126,6 @@ export function registerArchiveCommands(ws: Command, repoRootHere: () => string)
       }
       save({ ...p, hold: { host: o.host ? null : p.hold.host, paths: p.hold.paths.filter((h) => !gone.has(h.path)) } });
       console.log(describePolicy(policyOrExit()));
+      if (o.host && fs.existsSync(keptDir())) console.log(`what was set aside meanwhile stays in ${keptDir()}, and nothing deletes it later`);
     });
 }

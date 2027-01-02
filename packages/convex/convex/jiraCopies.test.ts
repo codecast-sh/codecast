@@ -1,4 +1,4 @@
-// What a restriction takes out of the copies of the title, the labels and the comments (issue-sync.md S14): a copy goes whenever it may
+// What a restriction takes out of the copies of the title, the labels and the comments (issue-sync.md S15): a copy goes whenever it may
 // hold what Jira said, whoever's text it looks like, and what a person wrote stays on the task or in the row kept for it.
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";

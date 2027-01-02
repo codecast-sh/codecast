@@ -3,6 +3,8 @@ import { convexTest } from "convex-test";
 import { makeFunctionReference } from "convex/server";
 import schema from "./schema";
 import { storeResourceSnapshot } from "./machineResources";
+import { settleLateResume } from "./lib/migrationReissue";
+import { landedStage } from "@codecast/shared/contracts/moveRehearsal";
 import type { MachineResourceSnapshot } from "@codecast/shared/contracts";
 
 setDefaultTimeout(60_000);
@@ -127,6 +129,60 @@ test("an older runner cannot claim destination continuation before resume execut
   const confirm = makeFunctionReference<"mutation">("sessionMigrations:confirmSession");
   expect(await authed.mutation(confirm, { migration_id: migration, ok: true })).toMatchObject({ status: "failed" });
   expect((await t.run(ctx => ctx.db.get(migration)))?.error).toContain("continuation was not confirmed");
+});
+
+test("a Run here whose resume is pending stays landed through the real confirm, and settles when the resume reports", async () => {
+  const { t, authed, user, conv } = await setup();
+  const confirm = makeFunctionReference<"mutation">("sessionMigrations:confirmSession");
+  const now = Date.now();
+  const land = (resume: Record<string, unknown>, interrupt_on_timeout = false) => t.run(async ctx => {
+    const batch_id = `mg-${Math.random().toString(36).slice(2, 10)}`;
+    const command = await ctx.db.insert("daemon_commands", { user_id: user, command: "resume_session", args: JSON.stringify({ conversation_id: conv }), created_at: now, target_device_id: "mac", ...resume } as any);
+    await ctx.db.insert("migration_batches", { user_id: user, batch_id, to_device_id: "mac", wait_for_idle_ms: 600_000, interrupt_on_timeout, concurrency: 1, executor_device_ids: ["mac"], created_at: now, updated_at: now } as any);
+    const id = await ctx.db.insert("session_migrations", { user_id: user, batch_id, position: 0, conversation_id: conv, session_id: "s1", direction: "to_local", from_device_id: "linux", to_device_id: "mac", executor_device_id: "mac", status: "resuming", attempt: 1, resume_command_id: command, created_at: now, updated_at: now } as any);
+    return { id, command };
+  });
+  const read = (id: any) => t.run(ctx => ctx.db.get(id)) as Promise<any>;
+  const unclaimed = await land({});
+  const stage = landedStage("Mac", false);
+  expect(await authed.mutation(confirm, { migration_id: unclaimed.id, ok: true, stage })).toMatchObject({ status: "done" });
+  expect(await read(unclaimed.id)).toMatchObject({ status: "done", stage });
+  // A runner that claims it runs there is corrected from the command itself.
+  const claimed = await land({ claimed_at: now, executed_at: now, error: "expired_ttl" });
+  await authed.mutation(confirm, { migration_id: claimed.id, ok: true, stage: "running on Mac" });
+  expect((await read(claimed.id)).stage).toBe(landedStage("the destination", true));
+  await t.run(async ctx => settleLateResume(ctx, (await ctx.db.get(claimed.command))!));
+  expect(await read(claimed.id)).toMatchObject({ status: "done", stage: "running on the destination" });
+  const refused = await land({ executed_at: now, error: "No local checkout" });
+  expect(await authed.mutation(confirm, { migration_id: refused.id, ok: true })).toMatchObject({ status: "failed" });
+  // The runner last saw it starting. The refusal counts whether it comes before the confirmation or after, on either kind of move.
+  const error = "moved, but the resume there failed: No local checkout";
+  for (const interrupts of [true, false]) for (const refusedFirst of [true, false]) {
+    const move = await land({ claimed_at: now }, interrupts);
+    const refuse = () => t.run(async ctx => {
+      await ctx.db.patch(move.command, { executed_at: now, error: "No local checkout" });
+      await settleLateResume(ctx, (await ctx.db.get(move.command))!, now, "No local checkout");
+    });
+    if (refusedFirst) await refuse();
+    expect(await authed.mutation(confirm, { migration_id: move.id, ok: true, stage: landedStage("Mac", true) })).toMatchObject({ status: refusedFirst ? "failed" : "done" });
+    if (!refusedFirst) await refuse();
+    expect(await read(move.id)).toMatchObject({ status: "failed", error });
+  }
+  // A move to a cloud host is not counted while its resume is open, and says it is open until the answer comes, either way.
+  for (const ok of [true, false]) for (const refusal of [undefined, "No local checkout"]) {
+    const move = await land({ claimed_at: now });
+    await t.run(ctx => ctx.db.patch(move.id, { direction: "to_cloud" }));
+    expect(await authed.mutation(confirm, { migration_id: move.id, ok, ...(ok ? {} : { error: "still starting it" }) })).toMatchObject({ status: "failed" });
+    expect(await read(move.id)).toMatchObject({ status: "failed", stage: landedStage("the destination", true) });
+    await t.run(async ctx => settleLateResume(ctx, (await ctx.db.get(move.command))!, now, refusal));
+    const row = await read(move.id);
+    expect([row.status, row.stage, row.error]).toEqual(refusal ? ["failed", undefined, error] : ["done", "running on the destination", undefined]);
+  }
+  // Nobody took it: nothing is open, so the row does not say it is starting.
+  const untaken = await land({});
+  await t.run(ctx => ctx.db.patch(untaken.id, { direction: "to_cloud" }));
+  await authed.mutation(confirm, { migration_id: untaken.id, ok: true });
+  expect((await read(untaken.id)).stage).toBeUndefined();
 });
 
 test("stable client batch identities survive replay without duplicate moves", async () => {

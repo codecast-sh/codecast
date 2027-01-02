@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyPlan, BUSY_STALE_MS, withLeaseDemand, demandFromRows, IDLE_MS, MAX_AWAKE, ON_DEMAND_HOURS, parsePoolHosts, planCiPool, poolSettings, QUEUE_WINDOW_MS, type PoolHost } from "./ciPool";
+import { applyPlan, BUSY_STALE_MS, DEAF_MS, withLeaseDemand, demandFromRows, IDLE_MS, MAX_AWAKE, ON_DEMAND_HOURS, parsePoolHosts, planCiPool, poolSettings, QUEUE_WINDOW_MS, type PoolHost } from "./ciPool";
 import { Ec2Error } from "./lib/castMachineAws";
 
 const now = Date.parse("2026-11-28T21:00:00Z");
@@ -71,11 +71,42 @@ describe("planCiPool", () => {
     const fast = host("codecast-ci-od-2", { market: "on-demand", type: "c8id.16xlarge" });
     const spot = host("codecast-ci-3", { type: "c7i.16xlarge" });
     expect(planCiPool([slow, fast, spot], { ...none, queued: 1 }, now).candidates).toEqual([spot.id, fast.id, slow.id]);
+    // 2027-01-01: each landing woke the generation 5 host for its name, and waited 2 minutes longer than on the next one.
+    const [five, six, eight, unnamed] = [["5", "m5d"], ["6", "r6id"], ["7", "c8id"], ["1", ""]].map(([n, t]) => host(`codecast-ci-${n}`, { type: t ? `${t}.16xlarge` : undefined }));
+    expect(planCiPool([unnamed, five, six, eight], { ...none, queued: 1 }, now).candidates).toEqual([eight.id, six.id, five.id, unnamed.id]);
   });
 
   test("a free awake host takes the queued work: nothing starts, and it is not stopped", () => {
     const up = host("codecast-ci-1", { state: "running", startedAt: now - 2 * IDLE_MS });
     expect(planCiPool([up, host("codecast-ci-2")], { ...none, queued: 1 }, now)).toEqual({ candidates: [], want: 0, stop: [] });
+  });
+
+  test("a benched host is no free one: another wakes for the queue, and it stops unless a run of it is still going", () => {
+    const stuck = host("codecast-ci-od-1", { market: "on-demand", state: "running", startedAt: now });
+    const asleep = host("codecast-ci-2"), benchedAsleep = host("codecast-ci-4");
+    const benched = ["codecast-ci-od-1", "codecast-ci-4"];
+    expect(planCiPool([stuck, asleep, benchedAsleep], { ...none, queued: 1, benched }, now)).toMatchObject({ candidates: [asleep.id], want: 1, stop: [stuck.id] });
+    expect(planCiPool([stuck, asleep], { ...none, queued: 1, busy: ["codecast-ci-od-1"], benched }, now)).toMatchObject({ candidates: [asleep.id], stop: [] });
+  });
+
+  test("a host up on no run while a landing waits is deaf: it stops and another starts, and a healthy one is left alone", () => {
+    const up = host("codecast-ci-4", { state: "running" }), asleep = host("codecast-ci-6");
+    const waits = { ...none, queued: 1, landingSince: now - DEAF_MS };
+    expect(planCiPool([up, asleep], waits, now)).toEqual({ candidates: [asleep.id], want: 1, stop: [up.id], deaf: [up.name] });
+    const left = { candidates: [], want: 0, stop: [] };
+    expect(planCiPool([up, asleep], { ...waits, landingSince: now - DEAF_MS + 1 }, now)).toEqual(left);
+    expect(planCiPool([{ ...up, startedAt: now - DEAF_MS + 1 }, asleep], waits, now)).toEqual(left);
+    expect(planCiPool([up, asleep], { ...waits, lastActivity: { [up.name]: now - 30_000 } }, now)).toEqual(left);
+    expect(planCiPool([up, asleep], { ...none, queued: 1 }, now)).toEqual(left);
+    expect(planCiPool([up, asleep], { ...waits, busy: [up.name] }, now)).toMatchObject({ want: 1, stop: [] });
+  });
+
+  test("a host benched before, with no run shown since, starts only after every other, on-demand ones too", () => {
+    const silent = host("codecast-ci-4"), spot = host("codecast-ci-6"), od = host("codecast-ci-od-1", { market: "on-demand" });
+    const wakes = { ...none, queued: 1 };
+    expect(planCiPool([silent, spot, od], wakes, now).candidates).toEqual([silent.id, spot.id, od.id]);
+    expect(planCiPool([silent, spot, od], { ...wakes, doubted: [silent.name] }, now).candidates).toEqual([spot.id, od.id, silent.id]);
+    expect(planCiPool([silent], { ...wakes, doubted: [silent.name] }, now)).toMatchObject({ candidates: [silent.id], want: 1 });
   });
 
   test("a busy host does not count as free", () => {
@@ -84,7 +115,7 @@ describe("planCiPool", () => {
   });
 
   test("never more than MAX_AWAKE awake", () => {
-    const hosts = Array.from({ length: 6 }, (_, i) => host(`codecast-ci-${i + 1}`, i < MAX_AWAKE - 1 ? { state: "running" } : {}));
+    const hosts = Array.from({ length: MAX_AWAKE + 2 }, (_, i) => host(`codecast-ci-${i + 1}`, i < MAX_AWAKE - 1 ? { state: "running" } : {}));
     const busy = hosts.filter((h) => h.state === "running").map((h) => h.name);
     expect(planCiPool(hosts, { queued: 10, busy, lastActivity: {} }, now).want).toBe(1);
   });
@@ -220,9 +251,17 @@ describe("idle window and on-demand cap", () => {
   const quiet = (names: string[], ago: number) => ({ ...none, lastActivity: Object.fromEntries(names.map((n) => [n, now - ago])) });
 
   test("settings come from the environment, with defaults for absent or bad values", () => {
-    expect(poolSettings({}, 0)).toEqual({ idleMs: IDLE_MS, onDemand: true, onDemandHours: ON_DEMAND_HOURS });
-    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "2", CI_POOL_ON_DEMAND_HOURS: "10" }, 10 * 3600)).toEqual({ idleMs: 120_000, onDemand: false, onDemandHours: 10 });
-    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "soon", CI_POOL_ON_DEMAND_HOURS: "-1" }, 0)).toMatchObject({ idleMs: IDLE_MS, onDemandHours: ON_DEMAND_HOURS });
+    expect(poolSettings({}, 0, "2026-11")).toEqual({ idleMs: IDLE_MS, onDemand: true, onDemandHours: ON_DEMAND_HOURS });
+    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "2", CI_POOL_ON_DEMAND_HOURS: "10" }, 10 * 3600, "2026-11")).toEqual({ idleMs: 120_000, onDemand: false, onDemandHours: 10 });
+    expect(poolSettings({ CI_POOL_IDLE_MINUTES: "soon", CI_POOL_ON_DEMAND_HOURS: "-1" }, 0, "2026-11")).toMatchObject({ idleMs: IDLE_MS, onDemandHours: ON_DEMAND_HOURS });
+  });
+
+  test("December 2026 has 95 on-demand hours, January is back at the default, and the environment wins in both", () => {
+    const used = 40.24 * 3600;
+    expect(poolSettings({}, used, "2026-12")).toMatchObject({ onDemand: true, onDemandHours: 95 });
+    expect(poolSettings({}, 95 * 3600, "2026-12").onDemand).toBe(false);
+    expect(poolSettings({}, used, "2027-01")).toMatchObject({ onDemand: false, onDemandHours: ON_DEMAND_HOURS });
+    for (const month of ["2026-12", "2027-01"]) expect(poolSettings({ CI_POOL_ON_DEMAND_HOURS: "10" }, used, month)).toMatchObject({ onDemand: false, onDemandHours: 10 });
   });
 
   test("a spot host stops at the configured window, an on-demand host after a minute", () => {

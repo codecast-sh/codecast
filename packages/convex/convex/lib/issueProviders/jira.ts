@@ -1,4 +1,4 @@
-// Jira Cloud as an issue provider (docs/architecture/issue-sync.md S12, S14).
+// Jira Cloud as an issue provider (docs/architecture/issue-sync.md S12, S15).
 //
 // A connection is a site address, an account email and an API token, pasted for
 // the person's own site, so like Kaneo it carries a base URL (and optional
@@ -159,6 +159,8 @@ const MOVED_TITLE_NOTE = /\S+: its title changed in Jira[\s\S]*?edit it in Jira 
 export const jiraAdapter: IssueProviderAdapter = {
   id: "jira",
   customEndpoint: true,
+  fields: [],
+  fieldClock: "provider",
   keepsLocalParent: true,
   idsSharedAcrossWorkspaces: true,
   tracesDescription: true,

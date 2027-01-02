@@ -3,7 +3,7 @@ import { afterAll, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { SessionModeToggles } from "./SessionModeToggles";
+import { SessionModeToggles, SessionPlacementMenu } from "./SessionModeToggles";
 import type { SessionMachine } from "../lib/sessionMachines";
 import { CLOUD_AGENT_PROVIDERS } from "@codecast/shared/contracts";
 
@@ -199,4 +199,15 @@ test("a problem no sign-in fixes (the provider changed, a limit, a workspace tha
   const off = mount(<SessionModeToggles {...props} cloudAgent={{ spec: codex, on: false, onToggle: () => {}, connected: true, problem: { kind: "changed", sentence, credential: false } }} />);
   expect(byText(off.host, "paused")).toBeUndefined();
   off.unmount();
+});
+
+test("the placement menu names the machine picked, or the pool it was picked from", () => {
+  const menu = (cloudPool?: string) => {
+    const { host, unmount } = mount(<SessionPlacementMenu cloudHost={cloud} cloudPool={cloudPool} cloudMode cloudToggleEnabled onToggleCloud={() => {}} isolated onToggleIsolated={() => {}} onPick={() => {}} />);
+    const text = host.querySelector("button[title='Where this session runs']")!.textContent;
+    unmount();
+    return text;
+  };
+  expect(menu("Codecast Worker")).toBe("Codecast Worker");
+  expect(menu()).not.toBe("Codecast Worker");
 });

@@ -42,6 +42,8 @@ export interface PoolSlot {
   headSha?: string;
   /** Lockfile hash at warm time. Detects staleness across dep changes. */
   lockHash?: string;
+  /** `[setup]` as written in the manifest at warm time (manager.ts setupAsWritten). A slot without one, or with another, is never handed out. */
+  setupHash?: string;
   /** Current state. */
   state: PoolSlotState;
   /** ISO timestamp of last state transition. */
@@ -133,6 +135,7 @@ export function transitionSlot(
     slot.workspaceName = undefined;
     slot.headSha = undefined;
     slot.lockHash = undefined;
+    slot.setupHash = undefined;
     slot.lastError = undefined;
   }
   state.updatedAt = slot.updatedAt;

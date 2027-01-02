@@ -1,5 +1,5 @@
 // What the task screen says about a Jira issue under a security level
-// (docs/architecture/issue-sync.md S14). Same words as web's task header and
+// (docs/architecture/issue-sync.md S15). Same words as web's task header and
 // comment stream (web lib/integrations RESTRICTED_LINE, commentNotSentLine).
 // Pure, so it runs under bun test without react-native.
 

@@ -16,6 +16,7 @@
 // a pending permission (kind "permission", settled when the owner answers
 // that permission). Decided rows keep their disposition, so the author sees
 // what happened to each one.
+import { publicPersonName } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { query } from "./functions";
@@ -23,8 +24,10 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { checkConversationAccess, getOwnerMembership, resolveVisibilityMode } from "./privacy";
 import { effectiveMembershipVisibility } from "./teamVisibility";
 import { derivePresenceState, PRESENCE_FRESH_MS } from "./presenceState";
+import { inputDevices } from "./presencePolicy";
 import { performSessionSend } from "./pendingMessages";
-import { isHostedAgentType } from "@codecast/shared/contracts";
+import { composerSendContent, isSettledAnswer } from "./sendAttribution";
+import { formatUserMessage, isHostedAgentType, isPollResponsePayload, neutralizeFrameTags, type KeptTag } from "@codecast/shared/contracts";
 import { parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 
 type Ctx = { db: any };
@@ -115,7 +118,7 @@ export function answerers(conversation: Doc<"conversations">): Set<string> {
 }
 
 export function personName(user: any): string {
-  return user?.name || user?.github_username || user?.email?.split("@")[0] || "a teammate";
+  return publicPersonName(user) ?? "a teammate";
 }
 
 /** The owner attending this session right now, or null when none is. */
@@ -136,7 +139,7 @@ export async function attendingOwner(ctx: Ctx, conversation: Doc<"conversations"
     if (!user || user.is_bot) continue;
     const machineWide = user.machine_wide_presence ?? true;
     const devices = machineWide
-      ? await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", row.user_id)).collect()
+      ? await inputDevices(ctx, row.user_id)
       : [];
     const state = derivePresenceState({ presence: row, devices, machineWide, daemonLastSeen: user.daemon_last_seen }, now);
     if (state === "active") return row.user_id;
@@ -174,7 +177,7 @@ export async function suggestFromTeammate(
   author: Doc<"users">,
   ownerId: Id<"users">,
   body: string,
-  queued = false,
+  clientKey?: string,
 ): Promise<Id<"guest_suggestions">> {
   const text = body.trim();
   if (!text) throw new Error("Write a message first");
@@ -194,8 +197,95 @@ export async function suggestFromTeammate(
     body: text,
     status: "pending",
     created_at: Date.now(),
-    ...(queued ? { queued: true } : {}),
+    ...(clientKey ? { client_key: clientKey } : {}),
   });
+}
+
+/** Which of these composer sends became suggestions here, in any state and however old: client id to suggestion. */
+export async function suggestedSends(ctx: Ctx, authorId: Id<"users">, conversationId: Id<"conversations">, clientIds: string[]): Promise<Map<string, Id<"guest_suggestions">>> {
+  const found = await Promise.all([...new Set(clientIds)].map(async (clientId) => {
+    const rows: Doc<"guest_suggestions">[] = await ctx.db
+      .query("guest_suggestions")
+      .withIndex("by_author_client_key", (q: any) => q.eq("author_user_id", authorId).eq("conversation_id", conversationId).eq("client_key", clientId))
+      .collect();
+    const send = rows.find((r) => !r.kind);
+    return send ? [[clientId, send._id] as const] : [];
+  }));
+  return new Map(found.flat());
+}
+
+/**
+ * What a composer send stores (composerSendContent), under the sender's name
+ * when they are not an owner, whichever door it came through. Left as they
+ * are: a joint turn, whose parts are each named and vouched, and a decision's
+ * answer the server holds. An answer to a menu keeps its shape, since the
+ * daemon presses it: its prose says whose it is, and it waits for no
+ * permission, which is the owner's alone to give.
+ */
+export async function personSendContent(ctx: { db: any }, conversation: any, userId: Id<"users">, content: string): Promise<string> {
+  if (!content.trim()) return content;
+  const said = await composerSendContent(ctx, conversation._id, userId, content);
+  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return said;
+  const name = publicPersonName(await ctx.db.get(userId)) ?? "a teammate";
+  if (isPollResponsePayload(said)) {
+    const asked = await ctx.db.query("pending_permissions")
+      .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "pending")).order("desc").first();
+    // A prompt nobody closed stops counting when its card does (permissions.ts).
+    if (asked && Date.now() - asked.created_at < PROPOSAL_TTL_MS) throw new Error("Only the session's owner can answer its permission prompt");
+    return namedAnswer(said, name);
+  }
+  if (parseJointMessage(said) || (await isSettledAnswer(ctx, conversation._id, content))) return said;
+  return formatUserMessage(name, said);
+}
+
+/** A menu answer with whose words its prose is, in each place the daemon types prose from (pollMessage.ts). */
+function namedAnswer(payload: string, name: string): string {
+  const poll = JSON.parse(payload);
+  const signed = (text: unknown) => (typeof text === "string" && text.trim() ? `${neutralizeFrameTags(text)}\n\n(${name}'s answer)` : text);
+  return JSON.stringify({
+    ...poll,
+    ...("text" in poll ? { text: signed(poll.text) } : {}),
+    ...(Array.isArray(poll.steps) ? { steps: poll.steps.map((s: any) => (s && typeof s === "object" && "text" in s ? { ...s, text: signed(s.text) } : s)) } : {}),
+  });
+}
+
+/**
+ * A composer send into a session whose owner is in it: the words wait as a
+ * suggestion for them instead of being queued. Null means
+ * the send goes in the ordinary way. Every composer rail asks this, at send
+ * time: a window's own roster can be loading, or behind. A replay of a send
+ * already decided keeps that decision, whoever is in the session by then. A
+ * press on a card is an answer, not a message, and is never held; a decision's
+ * counts as one only when the server holds that answer. Throws, with
+ * nothing written, when the words cannot wait (a picture, too many waiting).
+ */
+export async function parkForAttendingOwner(
+  ctx: { db: any },
+  conversation: any,
+  userId: Id<"users">,
+  send: { content: string; clientId?: string; images?: readonly unknown[] },
+): Promise<{ suggestion_id: Id<"guest_suggestions"> } | null> {
+  if (String(conversation.user_id) === String(userId) || isPollResponsePayload(send.content)) return null;
+  if ((await checkConversationAccess(ctx, userId, conversation)) !== "team") return null;
+  if (await isSettledAnswer(ctx, conversation._id, send.content)) return null;
+  if (send.clientId) {
+    const parked = (await suggestedSends(ctx, userId, conversation._id, [send.clientId])).get(send.clientId);
+    if (parked) return { suggestion_id: parked };
+    for (const table of ["pending_messages", "messages"]) {
+      const sent = await ctx.db.query(table)
+        .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conversation._id).eq("client_id", send.clientId))
+        .first();
+      if (sent) return null;
+    }
+  }
+  const sender = await ctx.db.get(userId);
+  if (!sender || sender.is_bot) return null;
+  const owner = await steeringOwnerFor(ctx, conversation, userId, Date.now());
+  if (!owner) return null;
+  if (send.images?.length) {
+    throw new Error("The owner is in this session, so your message waits for them, and what waits holds words only. Remove the picture, or try again once they have left");
+  }
+  return { suggestion_id: await suggestFromTeammate(ctx, conversation, sender, owner, send.content, send.clientId) };
 }
 
 // `answers`: who presses the real card, refused as a proposer. Questions are
@@ -267,7 +357,10 @@ const optionLabel = (label: string | undefined) => (label ?? "").replace(" (Reco
  *  it presses (or the prose it types) so what the owner sees is what goes
  *  in: the display is derived here, never taken from the proposer. Null for
  *  anything a question card does not send. */
-export function canonicalAnswer(body: string, questions: AskQuestion[]): { body: string; display: string } | null {
+export function canonicalAnswer(body: string, questions: AskQuestion[], toolUseId?: string): { body: string; display: string } | null {
+  // The call it answers rides along, so the daemon presses it only while that call still waits.
+  // A scraped terminal dialog ("interactive-prompt-...") is no call of the agent's.
+  const call = toolUseId && !toolUseId.startsWith("interactive-prompt-") ? { tool_use_id: toolUseId } : {};
   let p: any;
   try { p = JSON.parse(body); } catch { return null; }
   if (!p || p.__cc_poll !== true || p.steps !== undefined) return null;
@@ -275,7 +368,7 @@ export function canonicalAnswer(body: string, questions: AskQuestion[]): { body:
     const text = p.text.trim();
     // Typed at the agent's prompt, a leading ! or / is a shell or slash command.
     if (!text || text.length > PROSE_ANSWER_MAX_CHARS || /^[!/]/.test(text)) return null;
-    return { body: JSON.stringify({ __cc_poll: true, text, display: text }), display: text };
+    return { body: JSON.stringify({ __cc_poll: true, text, display: text, ...call }), display: text };
   }
   if (!Array.isArray(p.keys) || p.keys.length === 0 || p.keys.length > 40) return null;
   const picked: string[][] = questions.map(() => []);
@@ -299,7 +392,7 @@ export function canonicalAnswer(body: string, questions: AskQuestion[]): { body:
   if (picked.some((labels) => labels.length === 0)) return null;
   const display = picked.map((labels) => labels.join(", ")).join(", ");
   const anyMulti = questions.some((q) => q.multiSelect ?? q.multi_select);
-  return { body: JSON.stringify({ __cc_poll: true, keys: p.keys, display, ...(anyMulti ? { multi: true } : {}) }), display };
+  return { body: JSON.stringify({ __cc_poll: true, keys: p.keys, display, ...(anyMulti ? { multi: true } : {}), ...call }), display };
 }
 
 /** A teammate's answer to the agent's open question, for the owner to submit.
@@ -311,7 +404,7 @@ export async function proposeAnswerFor(ctx: Ctx, userId: Id<"users">, conversati
   const ask = await openAsk(ctx, conversation._id, toolUseId);
   if (!ask || (await answerOnItsWay(ctx, conversation._id, ask.askedAt))) throw new Error("That question was already answered");
   const questions = ask.questions;
-  const answer = canonicalAnswer(body, questions);
+  const answer = canonicalAnswer(body, questions, toolUseId);
   if (!answer) {
     const prose = (() => { try { return JSON.parse(body)?.text; } catch { return undefined; } })();
     if (typeof prose === "string" && prose.trim().length > PROSE_ANSWER_MAX_CHARS) throw new Error(`Keep a proposed answer under ${PROSE_ANSWER_MAX_CHARS} characters`);
@@ -469,6 +562,17 @@ export async function sendMineNowFor(ctx: Ctx, userId: Id<"users">, suggestionId
   if (!row || String(row.author_user_id) !== String(userId) || row.kind) return { status: "gone", suggested: false };
   if (row.status !== "pending") return { status: row.status, suggested: false };
   await ctx.db.patch(row._id, { status: "withdrawn", decided_at: Date.now() });
-  const res = await performSessionSend(ctx, userId, { to: String(row.conversation_id), body: row.body, direct: true, ...(row.queued ? { queue: true } : {}) });
+  const res = await performSessionSend(ctx, userId, { to: String(row.conversation_id), body: row.body, direct: true });
   return { status: "withdrawn", suggested: !!res.suggestion_id };
+}
+
+/**
+ * Words a person wrote outside the session (a code comment, a review, a doc),
+ * as the session reads them. Bare text in a turn is the owner's own, so
+ * anyone else's arrives under their name (formatUserMessage), and neither
+ * can carry a frame. `keep` leaves live the fences codecast built into them.
+ */
+export async function personWords(ctx: { db: any }, conversation: any, userId: Id<"users">, words: string, keep: readonly KeptTag[] = []): Promise<string> {
+  if ((await checkConversationAccess(ctx, userId, conversation)) === "owner") return neutralizeFrameTags(words, keep);
+  return formatUserMessage(publicPersonName(await ctx.db.get(userId)) ?? "a teammate", words, keep);
 }

@@ -580,3 +580,9 @@ test("a landing whose moot step is not Merge still reads merged outside the run"
   const row = landingStep([{ id: "rebase", label: "Rebase", state: "noted", result: "Merged outside the run at fec4c95", at: 1 }], "Ship");
   expect(row).toMatchObject({ state: "done", result: "Merged outside the run at fec4c95" });
 });
+
+test("a landing cut off part way says only that: it may have reached main", () => {
+  const cut = landingStep([{ id: "ship", label: "Ship", state: "noted", result: "Interrupted before it finished", at: 1 }], "Ship");
+  expect(cut).toMatchObject({ state: "noted", result: "Interrupted before it finished" });
+  expect(landingStep([{ id: "ship", label: "Ship", state: "noted", result: "Skipped: merge off", at: 1 }], "Ship").result).toMatch(/^Not merged: /);
+});

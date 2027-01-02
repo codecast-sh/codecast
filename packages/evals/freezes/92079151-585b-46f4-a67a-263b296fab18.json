@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-not-on-failure",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-not-on-failure"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-not-on-failure",
+    "title": "guidance internal-not-on-failure"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-not-on-failure.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "92079151-585b-46f4-a67a-263b296fab18",
+  "createdAt": "2027-01-01T05:02:32.379Z"
+}

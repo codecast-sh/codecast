@@ -250,6 +250,8 @@ describe("one row, every feeder", () => {
   const world = () => ({
     users: [{ _id: ME, name: "Me", email: "me@example.com" }, { _id: THEM, name: "Them", email: "them@example.com" }],
     messages: [],
+    // Both sit on one team: an address goes only to a reader the query proves shares a team with its owner.
+    team_memberships: [ME, THEM].map((u, i) => ({ _id: `team_memberships_${i}`, user_id: u, team_id: "teams_one", role: "member", joined_at: 1, visibility: "full" })),
     managed_sessions: [],
     session_decisions: [],
     conversations: [own, ownOwned, foreignOwned, seat].map((c) => ({ ...c })),
@@ -333,6 +335,16 @@ describe("one row, every feeder", () => {
     const split = splitInboxList(list);
     expect(split.hot.map((r: any) => String(r._id))).toEqual([own._id]);
     expect(rebuildRows({ ids: split.ids, hot: split.hot.map((r: any) => [String(r._id), r]), cold_hash: split.cold_hash }, new Map(list.sessions.filter((r: any) => String(r._id) !== own._id).map((r: any) => [String(r._id), { row: r, hash: rowHash(r) }])))).not.toBeNull();
+  });
+
+  test("split: told what the caller holds, the cold rows that differ ship too", async () => {
+    const list = await computeInboxSessions({ db: makeFakeDb(world()) }, ME as any, { show_all: true, includeLiveness: false, fastFieldsInOverlay: true });
+    const have = list.sessions.map((r: any) => `${r._id}:${rowHash(r)}`);
+    const before = splitInboxList(list, have);
+    expect(before.hot).toEqual(splitInboxList(list).hot);
+    const cold = list.sessions.find((r: any) => !before.hot.includes(r))!;
+    const renamed = { ...list, sessions: list.sessions.map((r: any) => (r === cold ? { ...r, title: "renamed" } : r)) };
+    expect(splitInboxList(renamed, have).hot.map((r: any) => String(r._id)).sort()).toEqual([...before.hot.map((r: any) => String(r._id)), String(cold._id)].sort());
   });
 });
 

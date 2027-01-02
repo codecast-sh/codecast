@@ -27,7 +27,6 @@ export type TaskEvidenceRow = {
   task: { id: string; short_id: string; station: string };
   pages: TaskEvidencePage[];
   stations: Array<{ station: string; pages: TaskEvidencePage[] }>;
-  docs: Array<{ id: string; title: string; doc_type: string; updated_at: number; href: string }>;
   images: Array<{ url: string; conversation_id: string; message_id: string; timestamp: number }>;
   files_changed: string[];
   verification_evidence: string | null;

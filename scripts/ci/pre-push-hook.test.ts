@@ -1,5 +1,5 @@
 // The tracked pre-push hook (.githooks/pre-push) warns on a push straight to
-// codecast's main and never refuses one; scripts/install-githooks.sh, run by
+// codecast's main and refuses one that fails a quick test; scripts/install-githooks.sh, run by
 // `bun install`, points git at it only where nothing else owns the hooks.
 // Real git against a bare repository whose path ends like codecast's remote.
 import { afterAll, describe, expect, test } from "bun:test";
@@ -11,10 +11,16 @@ const REPO = new URL("../..", import.meta.url).pathname;
 const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "pre-push-hook-")));
 afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
 
+/** A `cast` that finds the repository's lease free, ahead of any real one: no test asks the server. */
+const freeCast = join(sandbox, "free-cast");
+mkdirSync(freeCast);
+writeFileSync(join(freeCast, "cast"), "#!/bin/sh\necho 'codecast-sh/codecast: free, 0 waiting'\n");
+chmodSync(join(freeCast, "cast"), 0o755);
+
 /** Git with no user, system or CI config in reach: CI itself sets GITHUB_ACTIONS and CI, which both scripts read. */
 const ENV: Record<string, string | undefined> = {
   ...Bun.env, HOME: sandbox, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GITHUB_ACTIONS: undefined, CI: undefined,
-  CODECAST_SHIP_PUSH: undefined, CODECAST_ALLOW_MAIN_PUSH: undefined,
+  CODECAST_SHIP_PUSH: undefined, PATH: `${freeCast}:${Bun.env.PATH}`, CODECAST_ALLOW_MAIN_PUSH: undefined,
   GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 };
 
@@ -76,6 +82,38 @@ describe("the pre-push hook", () => {
     const elsewhere = git(other.work, "push", "-q", "origin", "HEAD:main");
     expect(elsewhere.code).toBe(0);
     expect(elsewhere.stderr).not.toContain(WARNING);
+  }, GIT_TEST_MS);
+
+  test("a push to main that fails a quick test is refused, one on a branch is told, and a test that cannot run says nothing", () => {
+    const w = clone("github.com/codecast-sh/codecast.git");
+    w.install();
+    const quick = (run: string) => {
+      mkdirSync(join(w.work, ".codecast"), { recursive: true });
+      writeFileSync(join(w.work, ".codecast/quick-tests.toml"), `[[test]]\nname = "t"\nrun = "${run}"\n`);
+      git(w.work, "add", "-A");
+      git(w.work, "commit", "-qm", run);
+    };
+    quick("echo '(fail) a file over its limit'; exit 1");
+    const branch = git(w.work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    expect([branch.code, branch.stderr]).toEqual([0, expect.stringContaining("(fail) a file over its limit")]);
+    const main = git(w.work, "push", "-q", "origin", "HEAD:main");
+    expect([main.code, main.stderr]).toEqual([1, expect.stringContaining("Refused: main stays green")]);
+    expect(git(w.work, "ls-remote", "origin", "refs/heads/main").stdout).toBe("");
+    expect(run(["git", "push", "-q", "origin", "HEAD:main"], w.work, { CODECAST_ALLOW_MAIN_PUSH: "1" }).code).toBe(0);
+    quick("echo 'Cannot find module'; exit 1");
+    // A push to main waits for the landing that holds the repository's lease; its own turn at it goes out.
+    const lease = (holder: string) => {
+      const bin = join(w.dir, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "cast"), `#!/bin/sh\necho 'codecast-sh/codecast: ${holder}, 3 waiting'\n`);
+      chmodSync(join(bin, "cast"), 0o755);
+      return { PATH: `${bin}:${ENV.PATH}` };
+    };
+    const held = run(["git", "push", "-q", "origin", "HEAD:main"], w.work, lease("held by the landing of abc (run r) on host for 2m"));
+    expect([held.code, held.stderr]).toEqual([1, expect.stringContaining("cast repo lease")]);
+    expect(run(["git", "push", "-q", "origin", "HEAD:refs/heads/other"], w.work, lease("held by the landing of abc")).code).toBe(0);
+    expect(run(["git", "push", "-q", "--dry-run", "origin", "HEAD:main"], w.work, lease("held by `git push origin HEAD:main` on host")).code).toBe(0);
+    expect(git(w.work, "push", "-q", "origin", "HEAD:main").code).toBe(0);
   }, GIT_TEST_MS);
 });
 

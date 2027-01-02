@@ -26,7 +26,7 @@ import {
 } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
+import { issueProviderValidator, issueSyncSourceKindValidator, trackerFieldValueValidator } from "./issueSyncSchema";
 import { handOff, heldAfter, pushApart, pushInOrder, noteAfter, pushStateOf, pushesInOrder, retryPush, holdsOf, stampLost, unconfirmedAfter, withHeld, withPending } from "./issuePush";
 import { beginPush, pushingFields } from "./lib/pushLease";
 import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
@@ -51,12 +51,12 @@ import { scrubEndpoint } from "./lib/issueEndpoint";
 import * as githubIssuesApi from "./githubIssuesApi";
 import { createDataContext } from "./data";
 import { nextShortId } from "./counters";
-import { activeTeamMembershipFor, heldKeysFor, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
+import { activeTeamMembershipFor, heldKeysFor, isTeamMember, requireTeamMembership, resolveWorkspaceKey, workspaceForResource } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
 import {
+  findTeamMemberId,
   recalcPlanProgress,
   reconcilePlanMembership,
-  resolveAssigneeToUserId,
   resolveParentTask,
 } from "./tasks";
 import { afterStatusEdges } from "./taskLinks";
@@ -68,7 +68,11 @@ import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, i
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
-import { finishPull, importWaits, recordSynced } from "./lib/issueImport";
+import { finishPull, importWaits, isEmptyImportedProject, recordSynced } from "./lib/issueImport";
+import { taskForIssue } from "./lib/issueTasks";
+import { FIELDS_VERSION, claimFieldsRead, missesFields, readFieldsPages, writeFieldsRead, writeTrackerFields } from "./lib/trackerFields";
+
+const normalizedFieldsValidator = v.record(v.string(), v.union(v.null(), trackerFieldValueValidator));
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -100,6 +104,7 @@ export const normalizedIssueValidator = v.object({
   seen: v.optional(v.record(v.string(), v.string())),
   clears_error: v.optional(v.string()),
   restricted: v.optional(v.boolean()),
+  fields: v.optional(normalizedFieldsValidator),
 });
 
 export const normalizedCommentValidator = v.object({
@@ -152,49 +157,39 @@ async function sourceFor(ctx: any, provider: string, externalId: string) {
     .first();
 }
 
-/** The task a provider id names. Where one id may be held in several workspaces (Jira), the one of `workspace`, and none when it holds none. */
-async function taskByExternal(ctx: any, provider: string, id: string, workspace?: string, sourceId?: Id<"issue_sync_sources">) {
-  if (!id) return null;
-  const rows = ctx.db
-    .query("tasks")
-    .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id));
-  if (!adapterFor(provider as any).idsSharedAcrossWorkspaces) return await rows.first();
-  // With no workspace to say whose it is, an id that several workspaces may hold names none of them.
-  // A task whose workspace changed since (its session was made private) is still the source's own, found by the source that linked it.
-  const held = workspace ? await rows.collect() : [];
-  return held.find((t: any) => t.workspace === workspace) ?? (sourceId ? held.find((t: any) => t.external?.source_id === sourceId) : null) ?? null;
-}
-
 /**
- * The provider assignee as one of our users, or null.
+ * The provider assignee as one of the people of the task's workspace, or null.
  *
- * GitHub gives a login and Linear an email; both funnel into the same resolver
- * the CLI uses, which also covers alternate_emails through the team roster. A
- * miss is not an error — the display lands in external.assignee_label and our
- * assignee is left alone (S2).
+ * An assignee reads the task, so a login or an address only ever names a
+ * teammate, or the owner of a personal task: an account elsewhere that answers
+ * to it is nobody here. GitHub gives a login and Linear an email; the roster
+ * lookup behind them covers alternate_emails. A miss is not an error: the
+ * display lands in external.assignee_label and our assignee is left alone (S2).
  */
 async function resolveProviderUser(
   ctx: any,
   issue: NormalizedIssue,
-  teamId?: Id<"teams">,
+  teamId: Id<"teams"> | undefined,
+  ownerId: Id<"users">,
 ): Promise<Id<"users"> | null> {
-  if (issue.assignee_login) {
-    const byGh = await ctx.db
-      .query("users")
-      .withIndex("by_github_username", (q: any) => q.eq("github_username", issue.assignee_login!.toLowerCase()))
-      .first();
-    if (byGh) return byGh._id;
+  const login = issue.assignee_login?.toLowerCase();
+  const email = issue.assignee_email?.toLowerCase();
+  if (!teamId) {
+    const owner = login || email ? await ctx.db.get(ownerId) : null;
+    if (!owner) return null;
+    const addresses = [owner.email, ...(owner.alternate_emails ?? [])].map((a) => a?.toLowerCase());
+    return (login && owner.github_username?.toLowerCase() === login) || (email && addresses.includes(email)) ? owner._id : null;
   }
-  if (issue.assignee_email) {
-    const byEmail = await ctx.db
-      .query("users")
-      .withIndex("email", (q: any) => q.eq("email", issue.assignee_email))
-      .first();
-    if (byEmail) return byEmail._id;
-    return await resolveAssigneeToUserId(ctx, issue.assignee_email, teamId);
-  }
-  return null;
+  const named = [
+    ...(login ? await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", login)).take(ACCOUNTS_PER_NAME) : []),
+    ...(email ? await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", email)).take(ACCOUNTS_PER_NAME) : []),
+  ];
+  for (const user of named) if (await isTeamMember(ctx, user._id, teamId)) return user._id;
+  const spelled = login ?? email;
+  return spelled ? await findTeamMemberId(ctx, spelled, teamId, { exactOnly: true }) : null;
 }
+/** Accounts read for one login or address. More than one is rare. */
+const ACCOUNTS_PER_NAME = 20;
 
 /**
  * The `external` object for a task (S1.1).
@@ -348,7 +343,7 @@ export const onLinearEvent = internalMutation({
       // the issue, so rebuild the minimum applyRemote needs to touch comments.
       const issue = data.issue
         ? normalizeLinearIssue(data.issue, { now })
-        : await issueFromTask(ctx, "linear", comment.issue_id);
+        : await issueFromTask(ctx, source as SourceDoc, "linear", comment.issue_id);
       if (!issue) return await done("no_issue");
       await applyRemoteInner(ctx, {
         source_id: source._id,
@@ -381,8 +376,8 @@ export const onLinearEvent = internalMutation({
  * its parent. Comment-only, so the fields that would drive a diff are the
  * task's own — nothing can move on this path.
  */
-async function issueFromTask(ctx: any, provider: string, issueId: string): Promise<NormalizedIssue | null> {
-  const task = await taskByExternal(ctx, provider, issueId);
+async function issueFromTask(ctx: any, source: SourceDoc, provider: string, issueId: string): Promise<NormalizedIssue | null> {
+  const task = await taskForIssue(ctx, source, provider, issueId);
   if (!task?.external) return null;
   const ext = task.external;
   return {
@@ -536,10 +531,9 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const { issue } = args;
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
-  // A source removed while its pull or delivery was running is no workspace to read into: the lookup by id alone would take the
-  // first task with that id in any workspace (a team that synced the project before and removed it holds one).
-  if (args.source_id && !source) return { skipped: "no_source" };
-  let task = await withDigests(ctx, await taskByExternal(ctx, issue.provider, issue.id, source?.workspace, source?._id));
+  // Without its source, nothing says which workspace the issue belongs to.
+  if (!source) return { skipped: "no_source" };
+  let task = await withDigests(ctx, await taskForIssue(ctx, source, issue.provider, issue.id));
   // An issue under a security level is no issue of the team's to read: one not held is not imported, one held is taken out and left.
   if (issue.restricted && !issue.deleted) {
     // A read that was fetched before the level was lifted (or at that time) is older news than the lift.
@@ -559,7 +553,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   if (!task) {
     // Nothing to attach a comment or a deletion to, and no home to create in.
-    if (commentOnly || issue.deleted || !source) return { skipped: "no_task" };
+    if (commentOnly || issue.deleted) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
   } else if (!commentOnly && !overtaken) {
@@ -568,9 +562,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   }
   if (!task) return { skipped: "no_task" };
 
+  // The tracker's own fields (S14): a read that is not a stand-in, not a deletion and not held back says what they are now.
+  if (!args.comment_only && !overtaken && !issue.deleted) {
+    await writeTrackerFields(ctx, task._id, issue.provider, issue.fields, issue.remote_updated_at, adapterFor(issue.provider).fieldClock);
+  }
+
   let parentPending = false;
   if (!commentOnly && !overtaken) {
-    const link = await linkParent(ctx, task, issue);
+    const link = await linkParent(ctx, source, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
       diff = { ...diff, parent_id: "moved" } as TaskDiff & { parent_id: string };
@@ -612,6 +611,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
  */
 async function linkParent(
   ctx: any,
+  source: SourceDoc,
   task: any,
   issue: NormalizedIssue,
 ): Promise<"same" | "moved" | "pending" | "refused"> {
@@ -619,7 +619,7 @@ async function linkParent(
   const current = task.parent_id ? String(task.parent_id) : "";
   let want: any = null;
   if (issue.parent_issue_id) {
-    want = await taskByExternal(ctx, issue.provider, issue.parent_issue_id);
+    want = await taskForIssue(ctx, source, issue.provider, issue.parent_issue_id);
     if (!want) return "pending";
   }
   const next = want ? String(want._id) : "";
@@ -656,7 +656,7 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
       ? { workspace: "team" as const, team_id: source.team_id }
       : { workspace: "personal" as const }),
   });
-  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id);
+  const assigneeId = await resolveProviderUser(ctx, issue, source.team_id, source.user_id);
   const short_id = await nextShortId(ctx.db, "ct");
   const closed = issue.status === "done" || issue.status === "dropped";
 
@@ -693,7 +693,7 @@ async function updateTaskFromIssue(
   now: number,
 ): Promise<TaskDiff> {
   const teamId = task.team_id ?? source?.team_id;
-  const assigneeId = await resolveProviderUser(ctx, issue, teamId);
+  const assigneeId = await resolveProviderUser(ctx, issue, teamId, task.user_id);
 
   // A deletion is not a field edit: the row stays (our comments, sessions, history) and only its
   // status moves (S6). A task already closed keeps its verdict: trashing it does not un-finish the work.
@@ -974,7 +974,7 @@ export const pushComment = internalAction({
   args: { comment_id: v.id("task_comments"), level_n: v.optional(v.number()), attempt: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ pushed?: boolean; skipped?: string; error?: string }> => {
     const info: any = await ctx.runQuery(internal.issueSync.commentPushContext, { comment_id: args.comment_id });
-    // A Jira comment whose task is restricted, filed elsewhere or taken out by a level since it was written is never sent, and says so (S14).
+    // A Jira comment whose task is restricted, filed elsewhere or taken out by a level since it was written is never sent, and says so (S15).
     if (!info || (args.level_n ?? 0) !== (info.external.level_n ?? 0)) {
       await ctx.runMutation(internal.issuePush.markNotSent, { comment_id: args.comment_id, level_n: args.level_n });
       return { skipped: "no_external" };
@@ -1120,6 +1120,8 @@ export const markSourceSynced = internalMutation({
     import_wait: v.optional(v.object({ chain: v.string(), until: v.number() })),
     /** The chain the run belongs to, for the end of a run that is not waiting. */
     chain: v.optional(v.string()),
+    /** The pull was an import, so every task has the fields of this version (S14). */
+    fields_read: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ held: boolean }> => await recordSynced(ctx, args),
 });
@@ -1218,6 +1220,7 @@ export const reconcileSources = internalAction({
         const since = source.last_synced_at ? source.last_synced_at - RECONCILE_OVERLAP_MS : undefined;
         const { next, wait } = await pullSource(ctx, source, since);
         await finishPull(ctx, source._id, since, next, 0, roundFor(source), wait ? { wait, stalled: 1 } : undefined);
+        if (adapterFor(source.provider).fields.length > 0 && missesFields(source)) await ctx.runMutation(internal.issueSync.startFieldsRead, { source_id: source._id });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`issueSync.reconcileSources ${source._id}: ${message}`);
@@ -1230,6 +1233,23 @@ export const reconcileSources = internalAction({
     }
     return { sources: sources.length };
   },
+});
+
+/** The one read of a source for the tracker fields of tasks synced before them (S14.5, lib/trackerFields). */
+export const startFieldsRead = internalMutation({
+  args: { source_id: v.id("issue_sync_sources"), step: v.optional(v.union(v.literal("alive"), v.literal("done"), v.literal("release"))) },
+  handler: async (ctx, args) => await claimFieldsRead(ctx, args.source_id, args.step),
+});
+
+export const applyFieldsRead = internalMutation({
+  args: { source_id: v.id("issue_sync_sources"), provider: issueProviderValidator, issues: v.array(v.object({ id: v.string(), remote_updated_at: v.number(), fields: normalizedFieldsValidator })) },
+  handler: async (ctx, args) => await writeFieldsRead(ctx, args.source_id, args.provider, args.issues),
+});
+
+export const readTrackerFields = internalAction({
+  args: { source_id: v.id("issue_sync_sources"), page: v.optional(v.number()), after: v.optional(v.string()), hop: v.optional(v.number()), attempt: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<void> =>
+    await readFieldsPages(ctx, args, (source) => connectionFor(ctx, source.provider, source.team_id, source.user_id, source.external_id)),
 });
 
 /* ---------------- Sources: shared handlers behind web + CLI (S9, S10) ---------------- */
@@ -1410,25 +1430,6 @@ async function removeSourceFor(ctx: any, userId: Id<"users">, id: Id<"issue_sync
   const project = await ctx.db.get(source.project_id);
   if (project && await isEmptyImportedProject(ctx, project)) await ctx.db.delete(project._id);
   return { success: true };
-}
-
-/**
- * A project the import minted (`addSourceFor` stamps its description) that
- * nothing ever landed in: no tasks, plans, docs or updates. Only such a
- * project is ever deleted on the import's behalf.
- */
-async function isEmptyImportedProject(ctx: any, project: any): Promise<boolean> {
-  if (!/^Imported from (linear|github|kaneo|jira)$/.test(project.description ?? "")) return false;
-  for (const [table, index] of [
-    ["tasks", "by_project_id"],
-    ["plans", "by_project_id"],
-    ["docs", "by_project_id"],
-    ["project_updates", "by_project_created"],
-  ] as const) {
-    const row = await ctx.db.query(table).withIndex(index, (q: any) => q.eq("project_id", project._id)).first();
-    if (row) return false;
-  }
-  return true;
 }
 
 /**

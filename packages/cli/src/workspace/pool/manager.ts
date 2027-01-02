@@ -99,10 +99,10 @@ export async function maintainPool(
   // checkout of the repo, and this is the one function that builds them, so
   // the ceiling belongs where nothing can route around it (ct-49540).
   const size = Math.max(0, Math.min(Math.trunc(requestedSize) || 0, POOL_MAX_SLOTS));
-  let state = readPoolState(repoRoot);
-  if (!state) {
-    state = initPool(0);
-  }
+  const state = readPoolState(repoRoot) ?? initPool(0);
+  // With no demand and no slots there is nothing to fingerprint or persist.
+  // A shrinking pool must still recycle any remaining worktrees.
+  if (size === 0 && state.size === 0 && state.slots.length === 0) return state;
   resizePool(state, size);
   writePoolState(repoRoot, state);
 
@@ -224,6 +224,23 @@ export interface ClaimResult {
   workspace: Workspace;
   fromPool: true;
   slotId: string;
+  notices?: string[];
+}
+
+/**
+ * The manifest's `[setup]` table as written in the file, as a short hash: what a slot was warmed under. Compared as
+ * written, not as resolved, so a starter line added since (or anything else in [setup]) makes every older slot stale.
+ * Throws when the manifest cannot be read.
+ */
+export async function setupAsWritten(repoRoot: string): Promise<string> {
+  let text = "";
+  try {
+    text = await fs.promises.readFile(path.join(repoRoot, ".codecast/workspace.toml"), "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  const raw = text ? (Bun.TOML.parse(text) as Record<string, unknown>) : {};
+  return crypto.createHash("sha256").update(JSON.stringify(raw["setup"] ?? null)).digest("hex").slice(0, 16);
 }
 
 /**
@@ -238,6 +255,25 @@ export async function claimFromPool(
   return withClaimLock(async () => {
     const state = readPoolState(repoRoot);
     if (!state) return null;
+
+    // Where starters are named, or a slot was warmed with some, a slot of another [setup], or from before slots recorded
+    // one, is stale: never handed out. Any other repository's slots are judged as they always were.
+    const { describeStarters, hasStarters, treeStarters } = await import("../starter.js");
+    let named = true;
+    let setupNow: string | null = null;
+    try {
+      named = hasStarters(repoRoot);
+      setupNow = await setupAsWritten(repoRoot);
+    } catch { /* unreadable: no slot of a repository with starters is handed out, and the fresh acquire says why */ }
+    const warmedWithStarters = (slot: PoolSlot) => !!slot.workspaceName && !!readState(repoRoot, slot.workspaceName)?.manifest.setup.starter;
+    let staled = false;
+    for (const slot of state.slots) {
+      if (slot.state === "ready" && (named || warmedWithStarters(slot)) && (setupNow === null || slot.setupHash !== setupNow)) {
+        transitionSlot(state, slot.slotId, "stale");
+        staled = true;
+      }
+    }
+    if (staled) writePoolState(repoRoot, state);
 
     // A claim moves the slot's tree, so one on the host's never-touch list is not offered.
     const ready = state.slots.find((s) => s.state === "ready" && !(s.workspaceName && heldReason(path.join(repoRoot, WORKTREES_DIR, s.workspaceName))));
@@ -258,7 +294,9 @@ export async function claimFromPool(
       // No browser starts on a claim (startWorkspaceBrowser starts one on demand).
       const claimed = readState(repoRoot, desiredName);
       if (!claimed) throw new Error(`workspace '${desiredName}' vanished after its pool rename`);
-      return { workspace: stateToWorkspace(claimed), fromPool: true, slotId: ready.slotId };
+      // The slot was never handed out, so a link at a starter path is replaced, as in a tree made just now.
+      const line = describeStarters(treeStarters(claimed.manifest, repoRoot, claimed.path, desiredName, false), { fresh: true });
+      return { workspace: stateToWorkspace(claimed), fromPool: true, slotId: ready.slotId, ...(line ? { notices: [line] } : {}) };
     } catch (err) {
       // Rename failed — restore slot to stale so it's recycled, and rethrow.
       const s2 = readPoolState(repoRoot);
@@ -285,6 +323,7 @@ export async function claimFromPool(
  */
 async function warmSlot(repoRoot: string, slotId: string): Promise<void> {
   const slotName = slotId; // we use the slotId as the workspace name
+  const setupHash = await setupAsWritten(repoRoot).catch(() => undefined);
   const result = await acquireWorkspace(repoRoot, slotName, {
     skipHooks: true, // hooks fire on real claim, not on pool pre-warm
     skipPool: true, // avoid infinite recursion: pool warming MUST be fresh
@@ -299,7 +338,7 @@ async function warmSlot(repoRoot: string, slotId: string): Promise<void> {
   const slot = state.slots.find((s) => s.slotId === slotId);
   if (!slot) return;
   if (slot.state !== "warming") return; // raced (stale / claimed / empty)
-  transitionSlot(state, slotId, "ready", { headSha, lockHash, workspaceName: slotName });
+  transitionSlot(state, slotId, "ready", { headSha, lockHash, setupHash, workspaceName: slotName });
   writePoolState(repoRoot, state);
 }
 

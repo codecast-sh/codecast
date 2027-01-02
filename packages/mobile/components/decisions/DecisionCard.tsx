@@ -8,7 +8,7 @@
 import { RUN_OPTION, SKIP_OPTION, approveNeedsPresence, fallbackLine } from '@codecast/shared/contracts/commandRun';
 import { approvalButtonLabel } from '@codecast/shared/contracts/assistant';
 import { useCallback, useRef } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import Feather from '@expo/vector-icons/Feather';
@@ -17,6 +17,7 @@ import { themedStyles, useTheme } from '@/constants/Theme';
 import { MarkdownContent } from '@/components/MarkdownRenderer';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { QueueChip, askingSessionLine } from '@/components/decisions/QueueMeta';
+import { UntilNote } from '@/components/decisions/UntilNote';
 import { AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { PageEmbed } from '@/components/PageEmbed';
 import { decisionWords } from '@codecast/shared/contracts/changeCard';
@@ -28,18 +29,22 @@ import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/us
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { heldForWords, isOwnWordsTalk, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
-import { decisionAnswerLabel } from '@codecast/shared/contracts';
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
+import { answerWords, unconfirmedWords } from '@codecast/shared/contracts/decisionForm';
+import { CHECKING_LABEL, checkingNote, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
+import { PLAN_OPEN_OPTIONS, planOfDecision, planPressRoute } from '@/lib/planReviewRoute';
 
+
+/** An answered decision in words, with the fields nobody is known to have chosen named under it. */
+export const answeredWords = (row: SessionDecisionItem): string => [`Answered: ${answerWords(row) ?? ''}`, unconfirmedWords(row)].filter(Boolean).join('\n');
 
 /** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits.
  *  `forMe`: the viewer is one of the people it asks, who answer it while its readers hold it (takesAnswerFrom). */
 function settledOf(row: SessionDecisionItem, forMe = false): string | null {
-  return row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}`
+  return row.status === 'answered' ? answeredWords(row)
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
-    : isCheckingDecision(row) && !forMe ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
+    : isCheckingDecision(row) && !forMe ? `${CHECKING_LABEL}. ${checkingNote(row, false)}`
     : null;
 }
 
@@ -56,9 +61,17 @@ export function openToViewer(row: SessionDecisionItem | undefined, askedIds: str
  * answer (which adopts a row read by id from outside the viewer's queue).
  * `after` runs once the answer is in.
  */
-export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence>[0] | undefined, decisionId: string, after?: (input: DecisionAnswerInput) => void) {
+export function useDecisionAnswer(source: (Parameters<typeof approveNeedsPresence>[0] & { plan_review?: { plan_id: string } | null }) | undefined, decisionId: string, after?: (input: DecisionAnswerInput) => void) {
   const confirming = useRef(false);
+  const router = useRouter();
+  const planId = planOfDecision(source);
   return useCallback(async (input: DecisionAnswerInput) => {
+    // A plan's review card is answered on the plan's page, never by the generic answer, which the server refuses.
+    const route = planPressRoute(planId, input as { index?: number }, useInboxStore.getState().plans as never);
+    if (route) {
+      router.push(route as never);
+      return;
+    }
     if (source && 'index' in input && input.index !== undefined && approveNeedsPresence(source, input.index)) {
       if (confirming.current) return;
       confirming.current = true;
@@ -76,7 +89,7 @@ export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     useInboxStore.getState().answerDecision(decisionId, input);
     after?.(input);
-  }, [source, decisionId, after]);
+  }, [source, decisionId, after, planId, router]);
 }
 
 /** The decision a reference names, from the store first, then its detail feed, with everything it says about itself
@@ -90,7 +103,8 @@ function useDecisionRow(ref: string): { row: SessionDecisionItem | undefined; wo
   return { row, words: decisionWords(row?.context_md, detail?.doc?.content), forMe: openToViewer(row, askedIds, meId) };
 }
 
-export function DecisionCard({ decisionRef, docked = false }: { decisionRef: string; docked?: boolean }) {
+/** `question`: what the screen that shows it already knows it asks, drawn until the card itself is read. */
+export function DecisionCard({ decisionRef, docked = false, question }: { decisionRef: string; docked?: boolean; question?: string | null }) {
   const Theme = useTheme();
   const router = useRouter();
   const now = useCoarseNow(60_000);
@@ -109,13 +123,14 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   if (!row) {
     return (
       <View style={styles.card}>
-        <Text style={styles.muted}>{`Loading ${decisionRef}…`}</Text>
+        {question ? <Text style={styles.question}>{question}</Text> : null}
+        <ActivityIndicator size="small" color={Theme.textMuted} style={{ alignSelf: 'flex-start' }} accessibilityLabel={question ? 'Loading' : 'Loading a decision'} testID="decision-loading" />
       </View>
     );
   }
 
   const open = () => router.push(`/decisions/${row._id}` as never);
-  const options = row.options ?? [];
+  const options = planOfDecision(row) ? PLAN_OPEN_OPTIONS : row.options ?? [];
   // Docked above the composer, the card keeps the transcript in view: the
   // question and one-line answers; the reasoning and every other kind of
   // answer are a tap away on the decision's screen.
@@ -143,6 +158,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             </Pressable>
           ) : null}
         </View>
+        <UntilNote row={row} />
         <Text style={styles.fallback} numberOfLines={1} selectable>{fallbackLine(row.run)}</Text>
         {row.run.machine ? <Text style={[styles.fallback, { color: Theme.yellow }]}>on {row.run.machine}</Text> : null}
       </View>
@@ -164,7 +180,8 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
           {item ? <QueueChip item={item} now={now} /> : null}
           <Text style={styles.question} numberOfLines={3}>{row.question}</Text>
         </Pressable>
-        {box.field ? (
+        <UntilNote row={row} />
+        {box.field && !planOfDecision(row) ? (
           <View style={styles.dockWords}>
             <TextInput
               style={[styles.input, { flex: 1 }]}
@@ -231,14 +248,15 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
         </View>
       ) : (
         <>
-          {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          {isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${checkingNote(row, true)}`}</Text> : null}
+          <UntilNote row={row} />
           {row.unpassed ? <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text> : null}
-          {words ? (
+          {words && !row.report_slug ? (
             <CollapsibleBody fadeColor={fade} height={docked ? 72 : 110} labels={['Read the whole decision', 'Show less']} toggleColor={Theme.blue}>
               <MarkdownContent text={words} baseStyle={styles.context} />
             </CollapsibleBody>
           ) : null}
-          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} kicker="Report" height={220} /> : null}
+          {row.report_slug ? <PageEmbed slug={row.report_slug} decision={row._id} whole words={words ? <MarkdownContent text={words} baseStyle={styles.context} /> : null} /> : null}
           {/* The person's own words lead; the options are shortcuts under them (CC-design-5). */}
           <AnswerControls
             decisionId={decisionId}
@@ -247,7 +265,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
             look={look}
             proceedingWith={row.blocking ? undefined : row.default_option}
             guarded={(i) => approveNeedsPresence(row, i)}
-            ownWords
+            ownWords={!planOfDecision(row)}
           />
           <View style={styles.footer}>
             <View />

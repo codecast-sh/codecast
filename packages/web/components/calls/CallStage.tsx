@@ -33,6 +33,7 @@ import { parseRoomKey } from "@codecast/shared/contracts";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useAction } from "convex/react";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useRoomTranscribeOff, useRoomWordsPublic } from "../../hooks/useRoomTranscribeOff";
@@ -928,7 +929,7 @@ const ThreadRail = memo(function ThreadRail({
     (handle: HTMLElement) => (handle.parentElement?.parentElement?.clientWidth ?? Infinity) - stageMinW,
     [stageMinW],
   );
-  const call = useQueryNoThrow(
+  const call = useStoredQuery(
     api.transcripts.webGetCall,
     live ? { transcript_id: live.transcript_id as any } : "skip",
   ).data as RoomThreadCall | null | undefined;

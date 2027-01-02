@@ -1,4 +1,4 @@
-// What a Jira webhook delivery does (docs/architecture/issue-sync.md S14).
+// What a Jira webhook delivery does (docs/architecture/issue-sync.md S15).
 //
 // A delivery is a nudge, as it is for Kaneo. It names a source (the URL it came
 // to), an event and an issue, and the issue is then read again from Jira through

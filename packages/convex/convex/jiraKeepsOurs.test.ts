@@ -1,12 +1,12 @@
 // What a Jira write leaves of the person's work: a description Jira holds that Markdown cannot write back stays ours until
 // Jira's own moves, a failed assignee lookup stops nothing after it, and a create that could not move the status says so
-// (issue-sync.md S14).
+// (issue-sync.md S15).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
-import { encryptConnectionSecret } from "./tokenConnectors";
+import { connectionEnc } from "./credentials.testkit";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { adfLoss } from "./lib/issueProviders/adfLoss";
 import { jiraAdapter } from "./lib/issueProviders/jira";
@@ -68,8 +68,8 @@ describe("a description Jira holds that would not come back whole", () => {
       await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "admin", joined_at: NOW - 1, visibility: "full" });
       const project = await ctx.db.insert("projects", { user_id: user, team_id: team, workspace: `team:${team}`, short_id: "pj-a", title: "alpha", status: "active" });
       await ctx.db.insert("app_installations", {
-        provider: "jira", team_id: team, connected_by: user, access_token_enc: await encryptConnectionSecret(TOKEN, KEY),
-        endpoint_enc: await encryptConnectionSecret(serializeEndpoint({ ...CONN.endpoint!, base_url: ACME }), KEY),
+        provider: "jira", team_id: team, connected_by: user, access_token_enc: await connectionEnc(TOKEN, KEY),
+        endpoint_enc: await connectionEnc(serializeEndpoint({ ...CONN.endpoint!, base_url: ACME }), KEY),
         endpoint_has: { base_url: true, headers: true }, config: { email: EMAIL }, granted_scopes: [], created_at: NOW, updated_at: NOW,
       });
       const source = await ctx.db.insert("issue_sync_sources", {

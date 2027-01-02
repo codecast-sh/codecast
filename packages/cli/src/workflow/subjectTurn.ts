@@ -12,6 +12,9 @@
 //     over once the session pins done, dormant or blocked after the brief (its word on who acts next, which a later
 //     turn ending on waiting would otherwise hide), or once it has pushed the change's branch since the brief and said
 //     nothing of its own for PUSHED_QUIET_MS since: a notification or message it has not answered is not its activity.
+//     When its last word is its own final reply, PUSHED_REPLY_QUIET_MS does: it was told that ending its turn sends the
+//     push. Until then each notice about another of its changes starts the wait over: chg-40 waited 32 minutes after
+//     jx788yr had pushed its fix and said so.
 // ct-102698 sat at Fix findings for an hour after its subject pushed the fix and ended its turn on waiting. While a
 // pushed session still reads at work, the run's words say what it waits on.
 import { execFileAsync } from "../proc.js";
@@ -28,6 +31,8 @@ const DECLARED = new Set(["done", "dormant", "blocked"]);
 const TURN_OVER = new Set(["idle", "done", "dormant"]);
 /** How long a session waiting on its background work after pushing the change's branch stays quiet before the push is its answer. */
 export const PUSHED_QUIET_MS = 15 * 60_000;
+/** The same when its last word is its own final reply: it pushed, said so and ended its turn. */
+export const PUSHED_REPLY_QUIET_MS = 3 * 60_000;
 /** How long a session whose transcript ends on its own final reply stays quiet before an in-turn status is stale. */
 export const ENDED_QUIET_MS = 5 * 60_000;
 const HEAD_READ_MS = 60_000;
@@ -168,7 +173,7 @@ export class SubjectTurn {
     // Quiet since its own last word or the push, whichever came later: the tail's last assistant message when it could
     // be read, else the transcript's last move as the runner saw it.
     const ownAt = tail ? tail.ownAt ?? -Infinity : this.movedAt;
-    return this.declared() || (!!this.pushed && this.now() - Math.max(ownAt, this.pushed.at) >= PUSHED_QUIET_MS);
+    return this.declared() || (!!this.pushed && this.now() - Math.max(ownAt, this.pushed.at) >= (tail?.replied ? PUSHED_REPLY_QUIET_MS : PUSHED_QUIET_MS));
   }
 
   /** The row's work state as the subject's own turn has it: a turn that is over reads dormant, so the wait settles. */

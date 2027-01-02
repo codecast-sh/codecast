@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import { _resetChildAuqProbeCacheForTests, buildAskingParents, computeInboxSessions, computeSessionsLiveness, sessionMapsFromManagedRows } from "./conversations";
-import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET } from "./lib/livePoolBudget";
+import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, sampledReadSizes } from "./lib/livePoolBudget";
+import { managedRowsOf } from "./lib/liveSessions";
 import { INBOX_WINDOW_CAPS, shouldShowInInbox } from "../../shared/contracts/inboxProjection";
 import { AGENT_IDLE_GRACE_MS } from "../../shared/contracts/agentStatus";
 
@@ -46,6 +47,7 @@ function countingDb(db: any) {
   let calls = 0;
   const byTable = new Map<string, number>();
   const getsById = new Map<string, number>();
+  const docsByTable = new Map<string, number>();
   const wrap = (q: any, table: string | null): any => new Proxy(q, {
     get(target, prop) {
       const value = target[prop];
@@ -58,6 +60,7 @@ function countingDb(db: any) {
           return out.then((v: any) => {
             calls++;
             if (t) byTable.set(t, (byTable.get(t) ?? 0) + 1);
+            if (t) docsByTable.set(t, (docsByTable.get(t) ?? 0) + (Array.isArray(v) ? v.length : v ? 1 : 0));
             return v;
           });
         }
@@ -69,6 +72,8 @@ function countingDb(db: any) {
     db: wrap(db, null),
     calls: () => calls,
     queriesOf: (table: string) => byTable.get(table) ?? 0,
+    docsOf: (table: string) => docsByTable.get(table) ?? 0,
+    gets: () => new Set(getsById.keys()),
     // Ids one execution got more than once: each duplicate is a read a shared memo saves.
     regets: () => [...getsById].filter(([, n]) => n > 1).map(([id]) => id),
   };
@@ -97,8 +102,8 @@ function account(perWindow: (w: Window) => number, world: { model?: boolean; dec
     { _id: OTHER, name: "Bot", email: "bot@example.com" },
   ];
   for (let k = 0; k < 20; k++) {
-    plans.push({ _id: `plans_${k}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
-    tasks.push({ _id: `tasks_${k}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
+    plans.push({ _id: `plans_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `pl-${k}`, title: `Plan ${k}`, status: "active" });
+    tasks.push({ _id: `tasks_${k}`, user_id: OTHER, workspace: `team:${TEAM}`, short_id: `ct-${k}`, title: `Task ${k}`, status: "in_progress" });
   }
   let n = 0;
   const conv = (window: Window | null, extra: any, opts: { parked?: boolean; owner?: { user: string; by: string; seen: boolean } } = {}) => {
@@ -209,9 +214,9 @@ const light = () => account(() => 20);
 
 async function run(fixture: ReturnType<typeof account>, opts: any) {
   _resetChildAuqProbeCacheForTests();
-  const { db, calls, queriesOf, regets } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
+  const { db, calls, queriesOf, docsOf, regets } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
   const result = await computeInboxSessions({ db } as any, ME as any, opts);
-  return { result, calls: calls(), queriesOf, regets: regets() };
+  return { result, calls: calls(), queriesOf, docsOf, regets: regets() };
 }
 
 // Every row a window would admit that the result leaves out must name its
@@ -277,8 +282,10 @@ describe("listInboxSessions read budget on a full account", () => {
       // Team membership is read once per team, not once per escalated row
       // (every escalation here lives in one team and runs on one account):
       // the viewer's teams for the flag, then the window's access check, the
-      // viewer's membership and the runner's.
-      expect(queriesOf("team_memberships")).toBe(3);
+      // viewer's membership and the runner's, then the namer's proof that the
+      // viewer and the author share a team: the viewer's teams and the author's,
+      // once for the whole request (never once per row).
+      expect(queriesOf("team_memberships")).toBe(5);
       // One execution reads a conversation once: the enrichment shares the
       // owners read's memo (inboxMemoGet), so a parent the owners rule read
       // for its child is not read again.
@@ -287,13 +294,67 @@ describe("listInboxSessions read budget on a full account", () => {
     }
   });
 
+  // A heartbeat rewrites a machine's `devices` row about every 45 seconds and a person's `users` row about as often. The
+  // live list leaves liveness to the overlay so that no beat re-runs it, and naming the account a session runs under
+  // must not bring the read back.
+  test("the live list reads no device row, whatever account its sessions run under", async () => {
+    for (const cc_account of [undefined, "work", "pool-me", "pool-mia", "pool-teammate", "pool-gone"]) {
+      const fixture = light();
+      const owned = fixture.data.conversations.filter((c: any) => c.user_id === ME);
+      for (const c of owned) Object.assign(c, { cc_account, owner_device_id: "mac" });
+      Object.assign(fixture.data, {
+        users: [...fixture.data.users, { _id: "users_mia", email: "mia@example.com", hide_email: true }],
+        team_memberships: [ME, "users_mia"].map((u, i) => ({ _id: `team_memberships_${i}`, user_id: u, team_id: TEAM, role: "member", joined_at: 1, visibility: "full" })),
+        account_shares: [["me", ME], ["mia", "users_mia"]].map(([n, user_id]) => ({ _id: `account_shares_${n}`, user_id, team_id: TEAM, provider: "claude", email: `${n}@example.com`, shared_at: 1 })),
+        devices: [{ _id: "devices_1", user_id: ME, device_id: "mac", last_seen: Date.now(), cc_accounts: { profiles: [{ name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] } }],
+        device_account_names: [{ _id: "device_account_names_1", user_id: ME, device_id: "mac", profiles: [{ name: "pool-me", email: "me@example.com", pool_share_id: "account_shares_me" }, { name: "pool-teammate", email: "mia@example.com", pool_share_id: "account_shares_mia" }] }],
+      });
+      const { result, queriesOf } = await run(fixture, WEB);
+      const pooled = !!cc_account?.startsWith("pool-");
+      expect({ cc_account, devices: queriesOf("devices"), names: queriesOf("device_account_names") }).toEqual({ cc_account, devices: 0, names: pooled ? 1 : 0 });
+      const shown = new Set(result.sessions.filter((r: any) => r.user_id === ME).map((r: any) => r.cc_account));
+      expect(shown.size).toBe(1);
+      const [label] = [...shown];
+      if (!pooled) expect(label).toBe(cc_account ?? null);
+      else if (cc_account === "pool-me") expect(label).toBe("pool-me");
+      else if (cc_account === "pool-gone") expect(label).toBe("pool-removed");
+      else expect(label).toMatch(/^pool-teammate-[a-z0-9]{6}$/);
+    }
+  });
+
   test("no row a window admits goes missing without its window in truncated, and the rows match the pre-change code", async () => {
     const fixture = full();
     expectNoSilentDrop(fixture, (await run(fixture, { ...WEB, show_all: true })).result);
     expectNoSilentDrop(fixture, (await run(fixture, { ...CLI, show_all: true })).result);
     // The same rows the pre-change code (798caddd8) returns on this account.
-    expect(snapshot((await run(fixture, WEB)).result)).toEqual(FULL_BEFORE.web);
-    expect(snapshot((await run(fixture, CLI)).result)).toEqual(FULL_BEFORE.cli);
+    expect(snapshot(fixture, (await run(fixture, WEB)).result)).toEqual(FULL_BEFORE.web);
+    expect(snapshot(fixture, (await run(fixture, CLI)).result)).toEqual(FULL_BEFORE.cli);
+  });
+
+  // An account that has owned 1,500 sessions reads the owner rows its candidates need, not all 1,500 on every run: that
+  // range was the longest read of the live list and its overlay (2026-12-31).
+  test("a long ownership history costs a read per owned candidate, and each still knows its owner", async () => {
+    const fixture = account(() => 5);
+    const now = Date.now();
+    const old = (i: number) => now - 400 * 24 * 60 * MIN - i;
+    const row = (id: string, user_id: string, added_at: number) => ({ _id: `session_owners_${id}`, conversation_id: `conversations_${id}`, user_id, added_by: ME, added_at, seen_at: added_at });
+    for (let i = 0; i < 1500; i++) fixture.data.session_owners.push(row(`past_${i}`, ME, now + 1e10 - i));
+    // Listed rows whose owner row is older than the window: 20 mine, 20 handed to another person.
+    for (let i = 0; i < 40; i++) {
+      const owner = i < 20 ? ME : OTHER;
+      fixture.data.conversations.push({
+        _id: `conversations_late_${i}`, user_id: ME, status: "active", is_subagent: false, session_id: `late_${i}`, owner_user_id: owner,
+        started_at: now - 60 * MIN, updated_at: now - i, message_count: 3, last_message_role: "assistant", title: `Late ${i}`,
+      });
+      fixture.data.session_owners.push(row(`late_${i}`, owner, old(i)));
+    }
+    for (const opts of [WEB, CLI]) {
+      const { result, docsOf } = await run(fixture, { ...opts, show_all: true });
+      const late = result.sessions.filter((r: any) => String(r._id).startsWith("conversations_late_"));
+      expect(late.map((r: any) => Number(String(r._id).split("_").pop())).sort((a: number, b: number) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i));
+      expect(late.every((r: any) => r.owned_by_me === true)).toBe(true);
+      expect(docsOf("session_owners")).toBeLessThan(500);
+    }
   });
 
   test("a light account (20 per window) returns every row, the same as before the change", async () => {
@@ -303,13 +364,20 @@ describe("listInboxSessions read budget on a full account", () => {
     expectNoSilentDrop(fixture, (await run(fixture, { ...WEB, show_all: true })).result);
     // Recorded from the pre-change code (798caddd8) on this fixture: the
     // returned ids (sorted, hashed), hidden_count and truncated.
-    expect(snapshot(web)).toEqual(LIGHT_BEFORE.web);
-    expect(snapshot(cli)).toEqual(LIGHT_BEFORE.cli);
+    expect(snapshot(fixture, web)).toEqual(LIGHT_BEFORE.web);
+    expect(snapshot(fixture, cli)).toEqual(LIGHT_BEFORE.cli);
   });
 });
 
-function snapshot(result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
-  const ids = result.sessions.map((r) => r._id.toString()).sort();
+// The one difference from that code: a child another account runs and shares
+// with nobody stays off my list (lib/ownedChildRows listingRule). Those are
+// checked to be absent, and counted back in for the comparison.
+function snapshot(fixture: ReturnType<typeof account>, result: { sessions: any[]; hidden_count: number; truncated: string[] }) {
+  const returned = new Set(result.sessions.map((r) => r._id.toString()));
+  const unshared = fixture.data.conversations.filter((c) => c.user_id === OTHER && c.is_subagent && returned.has(c.parent_conversation_id)).map((c) => c._id);
+  expect(unshared.length).toBeGreaterThan(0);
+  expect(unshared.filter((id) => returned.has(id))).toEqual([]);
+  const ids = [...returned, ...unshared].sort();
   return { rows: ids.length, ids: Bun.hash(ids.join(",")).toString(16), hidden_count: result.hidden_count, truncated: result.truncated };
 }
 
@@ -361,6 +429,33 @@ describe("sessionsLiveness read budget with thousands of live hidden sessions", 
     console.log(`cli listInboxSessions with 2,000 live hidden sessions: ${cli.calls()} db calls, truncated=${JSON.stringify(listed.truncated)}`);
     expect(listed.truncated).toContain("child_probe");
     expect(cli.calls()).toBeLessThan(4096);
+  });
+});
+
+describe("sessionsLiveness reads that need nothing from each other", () => {
+  // Each read is a wait on the database. In line, an account with 4,800 parked sessions waited 8 s a run (2026-12-31).
+  test("the inbox windows, the managed rows and both decision reads start before any of them answers", async () => {
+    const world = account(() => 2);
+    const waitingFor = new Set(["conversations", "managed_sessions", "decision_inbox", "session_decisions"]);
+    let open!: (together: boolean) => void;
+    const allAsked = new Promise<boolean>((resolve) => { open = resolve; });
+    const timer = setTimeout(() => open(false), 1000);
+    const gate = (q: any): any => new Proxy(q, {
+      get(target, prop) {
+        const value = target[prop];
+        if (typeof value !== "function") return value;
+        return (...args: any[]) => {
+          if (prop === "query" && waitingFor.delete(String(args[0])) && waitingFor.size === 0) open(true);
+          const out = value.apply(target, args);
+          if (out && typeof out.then === "function") return allAsked.then(() => out);
+          return out && typeof out === "object" ? gate(out) : out;
+        };
+      },
+    });
+    const { liveness } = await computeSessionsLiveness({ db: gate(makeFakeDb(world.data, { indexes: schemaIndexes(schema as any) })) }, ME as any);
+    clearTimeout(timer);
+    expect(await allAsked).toBe(true);
+    expect(Object.keys(liveness).length).toBeGreaterThan(0);
   });
 });
 
@@ -433,5 +528,71 @@ describe("buildAskingParents probes only children that could be asking", () => {
     const { asking, liftUntil } = await buildAskingParents({ db }, new Map([["P", [child]]]), maps as any, now);
     expect([...asking]).toEqual(["P"]);
     expect(liftUntil("P")).toBe(statusAt + AGENT_IDLE_GRACE_MS);
+  });
+});
+
+describe("what the liveness overlay reads once", () => {
+  test("the live pool takes the rows the scan already read, and newer decisions of the viewer's own runs are not read whole", async () => {
+    const fixture = light();
+    const now = Date.now();
+    // Live workers the subagent window returns, and cards their queue rows carry (asked of someone else).
+    const workers = fixture.data.conversations.filter((c: any) => c.is_subagent && c.user_id === ME && !c.inbox_adopted_at).slice(0, 50);
+    workers.forEach((c: any, i: number) => {
+      fixture.data.managed_sessions.push({ _id: `managed_sessions_w${i}`, session_id: c.session_id, conversation_id: c._id, user_id: ME, pid: i, started_at: now, last_heartbeat: now, agent_status: "idle", agent_status_updated_at: now });
+      fixture.data.session_decisions.push({ _id: `session_decisions_w${i}`, conversation_id: c._id, session_id: c.session_id, user_id: ME, question: "?", options: [], status: "pending", blocking: true, asked_user_ids: [OTHER] });
+    });
+    // One card from before asked_user_ids still lifts its session.
+    fixture.data.session_decisions.push({ _id: "session_decisions_old", conversation_id: "conversations_1", session_id: "s1", user_id: ME, question: "?", options: [], status: "pending", blocking: true });
+    const { db, regets, docsOf, gets } = countingDb(makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) }));
+    const { liveness } = await computeSessionsLiveness({ db } as any, ME as any);
+    expect(liveness.conversations_1.asking).toBe(true);
+    expect(docsOf("session_decisions")).toBe(1);
+    expect(workers.length).toBe(50);
+    expect(regets()).toEqual([]);
+    expect(workers.filter((c: any) => gets().has(c._id))).toEqual([]);
+  });
+});
+
+describe("a user's heartbeat rows", () => {
+  test("ranges by age return each row once, in the order one range gives them", async () => {
+    const DAY = 86_400_000;
+    const now = Date.UTC(2027, 0, 1, 15);
+    const today = Date.UTC(2027, 0, 1);
+    // On each edge, either side of it, far past the oldest, and after `now`.
+    const times = [35, 20, 12, 7, 4, 3, 2.5, 2, 1.5, 1, 0.5, 0, -0.5].flatMap((d) => [today - d * DAY - 0.5, today - d * DAY, today - d * DAY + 0.5]).concat(today - 400 * DAY, now, now + 5_000);
+    const managed_sessions = times.reverse().flatMap((t, i) => [ME, OTHER].map((user_id) => ({ _id: `managed_sessions_${i}_${user_id}`, _creationTime: t, user_id })));
+    const db = makeFakeDb({ managed_sessions }, { indexes: schemaIndexes(schema as any) });
+    const one = await db.query("managed_sessions").withIndex("by_user_id", (q: any) => q.eq("user_id", ME)).collect();
+    expect(one.length).toBe(times.length);
+    expect(await managedRowsOf({ db } as any, ME as any, now)).toEqual(one);
+  });
+});
+
+describe("the sampled read sizes", () => {
+  test("a sampled run answers the same as a plain one and logs sizes, never a value", async () => {
+    const fixture = light();
+    const db = makeFakeDb(fixture.data, { indexes: schemaIndexes(schema as any) });
+    const logged: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((line: string) => { logged.push(line); });
+    try {
+      const plain = await computeInboxSessions({ db } as any, ME as any, WEB);
+      const sizes = sampledReadSizes({ db } as any, "listInboxSessions", true, 0);
+      const sampled = await computeInboxSessions(sizes.ctx as any, ME as any, WEB);
+      sizes.log();
+      expect(sampled.sessions).toEqual(plain.sessions);
+    } finally { log.mockRestore(); }
+    const marks = logged.filter((l) => l.startsWith("readMark ")).map((l) => JSON.parse(l.replace("readMark ", "")));
+    const every40th = marks.map(([, , answered]) => answered).filter((n) => n % 40 === 0);
+    expect(every40th).toEqual(every40th.map((_, i) => (i + 1) * 40));
+    expect(every40th.length).toBeGreaterThan(0);
+    for (const [, , answered, , rows] of marks) expect(answered % 40 === 0 || rows >= 100).toBe(true);
+    for (const [, started, answered, name] of marks) { expect(started).toBeGreaterThanOrEqual(answered); expect(name).toMatch(/^[a-z_]+\.[a-z_]+$/); }
+    expect(logged.length).toBe(marks.length + 1);
+    const sizesLine = logged[logged.length - 1];
+    const { reads, conversation_fields_kb } = JSON.parse(sizesLine.replace("readSizes ", ""));
+    const recent = reads.find(([k]: [string]) => k === "conversations.by_user_plain_updated");
+    expect(recent[1]).toBeGreaterThan(0);
+    expect(conversation_fields_kb.map(([k]: [string]) => k)).toContain("title");
+    expect(logged.join("\n")).not.toContain("Session 1");
   });
 });

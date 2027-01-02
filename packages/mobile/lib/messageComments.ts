@@ -14,7 +14,13 @@
 import type { Nodes, Root } from 'mdast';
 import { resolveProseAnchor } from '@codecast/shared/comments';
 import type { PendingComment } from '@codecast/web/lib/quoteFormat';
+import { isPlanNote } from '@codecast/web/lib/planReview';
 import { plainText } from './markdown';
+
+/** Whether the batch holds anything the next message carries: a plan's notes wait for its own card. */
+export function hasStagedComments(list: readonly PendingComment[] | undefined): boolean {
+  return !!list?.some((c) => !isPlanNote(c));
+}
 
 export type UnitKind = 'paragraph' | 'item' | 'heading' | 'code' | 'row' | 'quote' | 'block';
 

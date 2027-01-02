@@ -1,5 +1,5 @@
 // A write to Jira whose answer never came (a 502, a dropped connection, an action that died after the PUT): the issue may hold it, and the
-// next edit of the person must not look like Jira's change (issue-sync.md S3, S14, `external.sent`).
+// next edit of the person must not look like Jira's change (issue-sync.md S3, S15, `external.sent`).
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
 import { adf } from "./lib/issueProviders/jira.testkit";
