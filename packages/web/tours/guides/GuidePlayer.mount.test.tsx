@@ -3,8 +3,9 @@
 // for a press waits for it (an arrow makes the press), the strip jumps, the
 // last screen holds the team's switch and flips it through the store, Escape
 // closes and records a skip, and finishing records the guide as seen.
-// Run: bun tours/guides/GuidePlayer.mount.test.tsx
+// Run: bun test tours/guides/GuidePlayer.mount.test.tsx
 import assert from "node:assert/strict";
+import { test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 async function run() {
@@ -97,7 +98,6 @@ async function run() {
 
   await act(async () => root.unmount());
   closeDomWindow(dom);
-  console.log("GuidePlayer mount: ok");
 }
 
-await run();
+test("the guide player", run, 60_000);

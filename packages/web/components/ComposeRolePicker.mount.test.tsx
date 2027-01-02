@@ -4,6 +4,7 @@
 // hands the caret back, Esc backs out, and × returns to a fresh session.
 // Run: bun test packages/web/components/ComposeRolePicker.mount.test.tsx
 import assert from "node:assert/strict";
+import { test } from "bun:test";
 import { realInboxStore, restoreInboxStoreAfterAll } from "./__tests__/mockInboxStore";
 import { closeDomWindow } from "../test-helpers/domGlobals";
 restoreInboxStoreAfterAll();
@@ -146,5 +147,4 @@ async function verifyPicker() {
   closeDomWindow(dom);
 }
 
-await verifyPicker();
-console.log("ComposeRolePicker mount: ok");
+test("the compose role picker", verifyPicker, 60_000);
