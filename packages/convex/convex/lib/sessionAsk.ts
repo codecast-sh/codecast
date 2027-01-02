@@ -553,6 +553,8 @@ export function buildAskPrompt(input: AskPromptInput): string {
   const excerpts = input.excerpts.replaceAll(`</${EXCERPTS_TAG}`, `<\\/${EXCERPTS_TAG}`);
   const allShown = !input.unread && input.shownLines === input.totalLines;
   const clock = input.now ? `\nAsked at ${askTime(input.now)} UTC; each message's marker ends with the time it was sent, in UTC.` : "";
+  // Beside the repeated question, where it is read last: stated only above the excerpts, windows were still counted from the last message.
+  const whenAsked = input.now ? `\nAsked at ${askTime(input.now)} UTC. A session can sit quiet before someone asks about it, so a stretch of time in the question is counted back from this moment, not from the last message; work out the date and time it starts before choosing what belongs in it. Something falls inside the stretch by when it happened, and a later message that recaps it does not bring it in.` : "";
   return `Session: ${input.title}
 ${extent}${clock}
 
@@ -563,7 +565,7 @@ Excerpts, oldest first:
 ${excerpts}
 </${EXCERPTS_TAG}>
 
-Question again: ${input.question}
+Question again: ${input.question}${whenAsked}
 
 ${citationRule(allShown)}${input.unread ? `\nThe messages between msg ${input.unread.headLines} and msg -${input.unread.tailLines} were not read: end the answer by naming that stretch, since whatever it holds could change the answer and the reader cannot tell otherwise.` : ""}`;
 }
