@@ -1787,7 +1787,7 @@ export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: 
     if (!(await runnerLeft(ctx, run)) && (await moveStart(ctx, run, now, { silent: true, queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) }))) continue;
     // The run's command is queued with the run, so it executed after the run was created, or after the resume that
     // put it back to pending as a new attempt (resumeRunAt): a command its first launch took does not count again.
-    const commands = await runWorkflowCommandsSince(ctx, userId, run._id, run.visits_reset_at ?? run.created_at);
+    const commands = await runWorkflowCommandsSince(ctx, run, run.visits_reset_at ?? run.created_at);
     if (!commands.length) continue;
     // A command can wait minutes for its daemon, and the machine's time starts when the daemon takes it.
     const since = Math.max(run.updated_at, ...commands.map((c) => c.executed_at));
