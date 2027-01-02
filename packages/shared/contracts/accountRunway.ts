@@ -31,13 +31,15 @@ export type MeterPoint = { at: number; week?: number; week_reset?: number; sessi
 export type PoolPace = { week: number; session: number; since: number };
 
 export type Runway = {
-  /** none: no account may carry sessions. empty: none has room now. short: the
-   *  last one fills before a reset helps. lasts: room through the horizon.
+  /** none: no account may carry sessions. empty: every one is known to be full
+   *  now. unknown: none is known to have room, and some have no reading. short:
+   *  the last one fills before a reset helps. lasts: room through the horizon.
    *  measuring: there is room, and too little history for a pace. */
-  state: "none" | "empty" | "short" | "lasts" | "measuring";
-  /** Accounts that count, and how many of them have room now. */
+  state: "none" | "empty" | "unknown" | "short" | "lasts" | "measuring";
+  /** Accounts that count, how many of them are known to have room now, and how many have no reading. */
   accounts: number;
   with_room: number;
+  unread: number;
   /** When no account has room (now, for `empty`). */
   dry_at?: number;
   /** The first reset after that which gives an account room. Unknown when no reset time is known. */
@@ -63,10 +65,39 @@ export function meterMoved(before: MeterPoint | undefined, next: MeterPoint): bo
     !sameReset(before.week_reset, next.week_reset) || !sameReset(before.session_reset, next.session_reset);
 }
 
-/** Points spent between two readings of one window: the rise, or all of the new reading once the window has reset. */
-function spent(was: number | undefined, wasReset: number | undefined, is: number | undefined, at: number): number {
-  if (is === undefined || was === undefined) return 0;
-  return wasReset != null && wasReset <= at ? is : Math.max(0, is - was);
+type WindowReading = { at: number; percent: number; resets_at?: number };
+
+/** One window's own readings. A provider sometimes answers with one window and
+ *  not the other, so each is followed from its own last measured value. */
+function readingsOf(points: readonly MeterPoint[], window: "week" | "session"): WindowReading[] {
+  return points.flatMap((p) => {
+    const percent = p[window], resets_at = window === "week" ? p.week_reset : p.session_reset;
+    return percent === undefined ? [] : [{ at: p.at, percent, ...(resets_at !== undefined ? { resets_at } : {}) }];
+  });
+}
+
+/** Points spent in one window since `from`: each rise, or all of a reading once the window before it has reset. */
+function spentSince(readings: readonly WindowReading[], from: number): number {
+  let sum = 0;
+  for (let i = 1; i < readings.length; i++) {
+    const [was, is] = [readings[i - 1]!, readings[i]!];
+    if (is.at <= from) continue;
+    const rise = was.resets_at != null && was.resets_at <= is.at ? is.percent : Math.max(0, is.percent - was.percent);
+    // A gap in the readings that began before the day counts for its part inside it.
+    sum += rise * (was.at >= from ? 1 : (is.at - from) / (is.at - was.at));
+  }
+  return sum;
+}
+
+/** A reading with the window it lacks as last measured: a limit the account is
+ *  known to have still binds when one answer leaves it out. */
+export function withKnownWindows(usage: CcUsage, points: readonly MeterPoint[]): CcUsage {
+  const last = (window: "week" | "session") => {
+    const r = readingsOf(points, window).at(-1);
+    return r && { percent: r.percent, ...(r.resets_at !== undefined ? { resets_at: r.resets_at } : {}) };
+  };
+  const session = usage.session ?? last("session"), weekly = usage.weekly ?? last("week");
+  return { ...usage, ...(session ? { session } : {}), ...(weekly ? { weekly } : {}) };
 }
 
 /** The pool's pace over the last day, from each account's readings in time order. Null with too little history. */
@@ -75,19 +106,9 @@ export function poolPace(series: readonly (readonly MeterPoint[])[], now: number
   const first = Math.min(...series.flatMap((s) => (s.length ? [s[0]!.at] : [])));
   const since = Math.max(from, first);
   if (!Number.isFinite(since) || now - since < MIN_PACE_SPAN_MS) return null;
-  let week = 0, session = 0;
-  for (const points of series) {
-    for (let i = 1; i < points.length; i++) {
-      const [was, is] = [points[i - 1]!, points[i]!];
-      if (is.at <= from) continue;
-      // A gap in the readings that began before the day counts for its part inside it.
-      const share = was.at >= from ? 1 : (is.at - from) / (is.at - was.at);
-      week += share * spent(was.week, was.week_reset, is.week, is.at);
-      session += share * spent(was.session, was.session_reset, is.session, is.at);
-    }
-  }
   const hours = (now - since) / HOUR_MS;
-  return { week: week / hours, session: session / hours, since };
+  const perHour = (window: "week" | "session") => series.reduce((sum, points) => sum + spentSince(readingsOf(points, window), from), 0) / hours;
+  return { week: perHour("week"), session: perHour("session"), since };
 }
 
 /** An account's weekly use at a moment, by its last reading before it. Null before its first. */
@@ -135,23 +156,27 @@ function resetDue(t: Tank, at: number): void {
 /**
  * Plays the pool forward at `pace`: each step's work goes to the account with
  * the most room, as switching does, and every window empties at its reset.
- * `usages` are the accounts that may carry sessions; one never read counts as
- * an account and not as room.
+ * `usages` are the accounts that may carry sessions. One with no reading is
+ * neither room nor full.
  */
 export function accountRunway(usages: readonly (CcUsage | null | undefined)[], pace: PoolPace | null, now: number): Runway {
-  const tanks = usages.flatMap((u) => (u && (u.session || u.weekly) ? [tankOf(u, now)] : []));
-  const with_room = tanks.filter((t) => hasRoom(t, now)).length;
-  const base = { accounts: usages.length, with_room, line: [] };
+  // An account a limit turned away is full until then, whatever its meters say.
+  const known = usages.flatMap((u) => (u && (u.session || u.weekly || (u.blocked_until ?? 0) > now) ? [tankOf(u, now)] : []));
+  const tanks = known.filter((t) => t.week !== undefined || t.session !== undefined);
+  const with_room = known.filter((t) => hasRoom(t, now)).length;
+  const unread = usages.length - known.length;
+  const base = { accounts: usages.length, with_room, unread, line: [] };
   if (!usages.length) return { ...base, state: "none" };
   if (!with_room) {
     // Nothing is spent while nothing has room, so the wait ends at the first account whose full windows have all reset.
-    const back = tanks.map((t) => Math.max(
+    const back = known.map((t) => Math.max(
       t.blocked,
       (t.week ?? 0) >= FULL ? t.weekReset ?? Infinity : 0,
       (t.session ?? 0) >= FULL ? t.sessionReset ?? Infinity : 0,
     ));
     const room_at = Math.min(...back);
-    return { ...base, state: "empty", dry_at: now, ...(Number.isFinite(room_at) ? { room_at } : {}) };
+    const reset = Number.isFinite(room_at) ? { room_at } : {};
+    return unread ? { ...base, state: "unknown", ...reset } : { ...base, state: "empty", dry_at: now, ...reset };
   }
   if (!pace) return { ...base, state: "measuring" };
 
@@ -189,7 +214,7 @@ export function accountRunway(usages: readonly (CcUsage | null | undefined)[], p
   return found ? { ...base, state: "short", ...found, line } : { ...base, state: "lasts", line };
 }
 
-/** Whether a person should add an account: nothing has room, or nothing will before a reset helps. */
+/** Whether a person should add an account: nothing has room, or nothing will before a reset helps. Not on a guess: an unread account may have room. */
 export const needsAccount = (r: Pick<Runway, "state">): boolean => r.state === "empty" || r.state === "short";
 
 /** What one provider's pool says to every client (convex usageHistory.pool). */
