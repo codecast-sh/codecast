@@ -13,6 +13,7 @@ import { inferHomeDir, resolveCustomPath } from "../lib/utils";
 /** A daemon that gives no answer (too busy, restarting) is asked again after
  *  each of these waits before the link says it could not open. */
 const LOCATE_RETRY_MS = [1000, 3000, 6000];
+const LOCATE_RETRY_CAP_MS = 15_000;
 
 /** The address of the file a link names when the daemon places it outside
  *  `abs`: a path through a symlink, served from the folder that really holds
@@ -96,7 +97,8 @@ export function useVaultLocalPath(
   useWatchEffect(() => {
     if (!awaitingCheck || !abs || !endpoint || !target) return;
     let cancelled = false;
-    void locateVault(endpoint, abs).then(
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = (wait: number): void => void locateVault(endpoint, abs).then(
       (located) => {
         if (cancelled) return;
         if (located && located.vault.id !== target.vaultId) {
@@ -106,9 +108,19 @@ export function useVaultLocalPath(
         }
         setChecked({ abs, located });
       },
-      () => !cancelled && setChecked({ abs, located: undefined }),
+      (error: unknown) => {
+        if (cancelled) return;
+        // Only the daemon knows that this path sits in another vault (a
+        // package, a symlink), and a reader opened under this one would be
+        // told the file is missing. So no answer means asking again, unless
+        // this vault lists the file itself.
+        const listed = useVaultStore.getState().activeVaultId === target.vaultId && useVaultStore.getState().files[target.rel];
+        if (isVaultUnreachable(error) && !listed) timer = setTimeout(() => ask(Math.min(wait * 2, LOCATE_RETRY_CAP_MS)), wait);
+        else setChecked({ abs, located: undefined });
+      },
     );
-    return () => { cancelled = true; };
+    ask(LOCATE_RETRY_MS[0]);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [awaitingCheck, abs, endpoint, target?.vaultId]);
 
   useWatchEffect(() => {

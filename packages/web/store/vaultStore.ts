@@ -37,6 +37,7 @@ import {
 } from "../lib/vault/dailyNotes";
 import {
   getVaultEndpoint,
+  isVaultUnreachable,
   listVaults,
   locateVault,
   readFailureLabel,
@@ -592,6 +593,8 @@ async function syncActiveVault(ep: VaultEndpoint, vaultId: string): Promise<void
     // link, `cast vault add`), and only the scan knows the root is one.
     showAllFiles: readShowAllFiles(vaultId, s.vaults, scan.repo),
     connection: "connected",
+    unreachableReason: "none",
+    unreachableDetail: null,
     loadingPaths: loading,
   });
   for (const p of removed) stageDelete(vaultId, p);
@@ -1058,9 +1061,15 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     if (!ep) return;
     try {
       await syncActiveVault(ep, vaultId);
-    } catch {
+    } catch (e) {
+      // No answer to the scan is a busy daemon, which useVaultReconnect asks
+      // again; the roots call before it had cleared the reason.
       if (get().activeVaultId === vaultId) {
-        set((s) => ({ connection: s.scannedAt ? "cached" : "no-daemon" }));
+        set((s) => ({
+          connection: s.scannedAt ? "cached" : "no-daemon",
+          ...(isVaultUnreachable(e) ? { unreachableReason: "error" as const } : {}),
+          unreachableDetail: e instanceof Error ? e.message : String(e),
+        }));
       }
       return;
     }

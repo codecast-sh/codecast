@@ -14,7 +14,7 @@ export function useVaultReconnect(): void {
     (s) =>
       !s.isRemote &&
       ((s.connection === "cached" && !s.endpoint) ||
-        (s.connection === "no-daemon" && (s.unreachableReason === "daemon-slow" || s.unreachableReason === "error"))),
+        ((s.connection === "no-daemon" || s.connection === "cached") && (s.unreachableReason === "daemon-slow" || s.unreachableReason === "error"))),
   );
   useWatchEffect(() => {
     if (!lost) return;

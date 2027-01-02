@@ -239,7 +239,9 @@ export function locateVault(configDir: string, localPath: string): VaultLocation
       const root = isVaultIgnoredPath(rel) ? unservedRoot(vault.root, rel, stat.isDirectory()) : null;
       if (root) return located(addVault(configDir, root));
       const real = fs.realpathSync(abs);
-      return (real !== abs && locateVault(configDir, real)) || { vault, rel };
+      // Moved by a symlink inside the vault, not by one above it (/tmp).
+      const inPlace = path.join(fs.realpathSync(vault.root), rel);
+      return (real !== abs && real !== inPlace && locateVault(configDir, real)) || { vault, rel };
     }
     if (!rel) return { vault, rel };
     const ignored = isVaultPathRepoIgnored(vault.root, rel);
@@ -277,13 +279,15 @@ export function locateVault(configDir: string, localPath: string): VaultLocation
 
 /** The folder to open a path from when its vault never serves it: the package
  *  under the last `node_modules` (scope included), or the folder under `.git`,
- *  else that directory itself. */
-function unservedRoot(root: string, rel: string, isDir: boolean): string {
+ *  else that directory itself. Null when the ignored name is the file (a
+ *  worktree's `.git`, a `.DS_Store`): no folder would serve it either. */
+function unservedRoot(root: string, rel: string, isDir: boolean): string | null {
   const segs = rel.split("/");
   const at = segs.map((s) => isVaultIgnoredPath(s)).lastIndexOf(true);
   const dirs = isDir ? segs.length : segs.length - 1;
+  if (at >= dirs) return null;
   const depth = segs[at + 1]?.startsWith("@") ? 2 : 1;
-  return path.join(root, ...segs.slice(0, Math.min(at + 1 + depth, Math.max(dirs, at))));
+  return path.join(root, ...segs.slice(0, Math.min(at + 1 + depth, dirs)));
 }
 
 /** The nearest ancestor (inclusive) holding a `.git`, or null outside any
