@@ -621,6 +621,22 @@ test("agent context behind a tracked link to a folder outside agent context is l
   expect(sync.files.map((f) => f.relativePath)).toEqual([".codex/skills/x/SKILL.md"]);
 });
 
+test("a worktree's copy list is git's untracked agent files, and no tracked document is opened for it", () => {
+  execFileSync("git", ["init", "-q", root]);
+  write("src/repo/CLAUDE.md", "See [notes](docs/notes.md) and [local](server/CLAUDE.local.md).\n");
+  write("src/repo/docs/notes.md", "notes\n");
+  write("src/repo/.claude/settings.json", "{}");
+  execFileSync("git", ["-C", root, "add", "-A"]);
+  write("src/repo/server/CLAUDE.local.md", "mine\n");
+  write("src/repo/.claude/settings.local.json", "{}");
+  write("src/repo/server/.claude/skills/own/SKILL.md", "own skill\n");
+  write("src/repo/docs/draft.md", "another session's draft\n");
+  // Opening any of these would throw.
+  for (const rel of ["CLAUDE.md", "docs/notes.md", ".claude/settings.json", "docs/draft.md"]) fs.chmodSync(path.join(root, rel), 0o000);
+  const opts = { root, home, includeAncestors: false, includeTracked: false, agentContextOnly: true, withinRoot: true };
+  expect(collectProjectContext(opts).files.map((f) => f.relativePath)).toEqual([".claude/settings.local.json", "server/.claude/skills/own/SKILL.md", "server/CLAUDE.local.md"]);
+});
+
 test("an index whose listing passes 64 MiB is still read", async () => {
   execFileSync("git", ["init", "-q", root]);
   write("src/repo/CLAUDE.md", "root");

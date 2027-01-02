@@ -8,7 +8,7 @@
 // runner reads it, as `cast flow run` does on the asking machine for a local run.
 import { GIT_PUSH } from "../gitPush.js";
 import * as fs from "node:fs";
-import { spawnSync } from "../proc.js";
+import { execFileAsync, spawnSync } from "../proc.js";
 import { isBusyReservation, isCiReservation, isOffReservation, isRecordsReservation, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { readPlacedChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 import { runLiveVia, type RunLive } from "./liveRuns.js";
@@ -193,8 +193,9 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     if (err instanceof UnpushedCommitsError) throw err;
     throw new Error(`Could not fetch ${placed.branch} from origin into ${projectPath}: ${err instanceof Error ? err.message.trim().split("\n").pop() : err}`);
   }
-  const noPush = placed.lands ? pushDenied(projectPath, placed.branch, tip) : null;
-  if (noPush) throw new Error(`This machine cannot push to origin, so the change could not land from here (${noPush}).`);
+  // Asked while the worktree is made: origin names every ref it has before it answers a push, 16 seconds on a repository
+  // with 54,000 of them.
+  const noPush = placed.lands ? pushDenied(projectPath, placed.branch, tip) : Promise.resolve(null);
   const nothing = placed.lands ? await nothingBeyondMain(projectPath, placed.branch, tip) : null;
   if (nothing) throw new Error(nothing);
   // Origin held this tip: without that on record, the first fix sent back had the whole frozen change replayed onto it
@@ -209,6 +210,12 @@ export async function preparePlacedChange(projectPath: string, runDir: string, p
     const { madeCopy, markRunCopy } = await import("./runOwnCopy.js");
     markRunCopy(projectPath, runId, madeCopy(ws.out));
   }, opts.hands);
+  const denied = await noPush;
+  if (denied) {
+    // The change goes on from another machine, and the tree made for it here would hold its branch.
+    if (!earlier) await (await import("../workspace/lifecycle.js")).releaseWorkspace(projectPath, change.worktree).catch(() => {});
+    throw new Error(`This machine cannot push to origin, so the change could not land from here (${denied}).`);
+  }
   writeFrozenChange(runDir, change);
   return change;
 }
@@ -277,10 +284,11 @@ async function pushOwnBranch(projectPath: string, branch: string): Promise<strin
  * Origin's refusal of a push from this machine, or null. Only a refusal of access counts: a slow or unreachable origin
  * says nothing. A machine that could fetch and not push ran the whole review before Land found out (ct-121766).
  */
-export function pushDenied(top: string, branch: string, tip: string): string | null {
-  const r = spawnSync("git", ["-C", top, ...GIT_PUSH, "--dry-run", "--no-verify", "--quiet", "origin", `+${tip}:refs/heads/${branch}`], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+export async function pushDenied(top: string, branch: string, tip: string): Promise<string | null> {
+  const r = await execFileAsync("git", ["-C", top, ...GIT_PUSH, "--dry-run", "--no-verify", "--quiet", "origin", `+${tip}:refs/heads/${branch}`], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } })
+    .then(() => null, (err: { code?: unknown; killed?: boolean; stderr?: string }) => err);
   // git's "correct access rights" line also ends a push that never reached origin.
-  if (r.status === 0 || r.error || /could not resolve|timed out|connection (refused|reset|closed)|network is unreachable/i.test(r.stderr ?? "")) return null;
+  if (!r || typeof r.code !== "number" || r.killed || /could not resolve|timed out|connection (refused|reset|closed)|network is unreachable/i.test(r.stderr ?? "")) return null;
   return (r.stderr ?? "").split("\n").find((l) => /permission .*denied|denied to|read[- ]only|access denied|correct access rights|authentication failed|could not read username|returned error: 40[13]/i.test(l))?.trim() ?? null;
 }
 
