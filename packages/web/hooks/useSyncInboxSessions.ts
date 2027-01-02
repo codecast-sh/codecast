@@ -30,7 +30,7 @@ import { applyEntityIds, emptyIdsByCollection } from "./useSyncChangeFeed";
 
 import { useMountEffect } from "./useMountEffect";
 
-const LIVE_STATUS_REST_MS = 1_000;
+const LIVE_STATUS_REST_MS = 2_000;
 
 // The completeness floor for the inbox session list. The live listInboxSessions
 // subscription returns only the ~200 most-recently-updated sessions, so idle ones
@@ -327,8 +327,8 @@ export function useSyncInboxSessions() {
   const favorites = useQueryNoThrow(api.conversations.listFavoriteSessions, isSyncHost ? { include_liveness: false } : "skip");
   useFeederError("conversations.listFavoriteSessions", favorites.error);
   const favoriteSessions = favorites.data;
-  // It rests between answers that come close together, as the list does (INBOX_LIST_REST_MS), but only for a second: it
-  // says who is working and who asks, and asking again takes the largest account 4 to 5 s on top. The largest account ran it back to back, 33 times a minute at 1.5 s each (2027-01-01).
+  // Changes that come close together are read on a clock, as the list is (INBOX_LIST_REST_MS), but a shorter one: this
+  // says who is working and who asks. The largest account ran it back to back, 33 times a minute at 1.5 s (2027-01-01).
   const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness", { rest: LIVE_STATUS_REST_MS });
   useFeederError("conversations.sessionsLiveness", liveness.error);
   const sessionLiveness = liveness.data;

@@ -13,7 +13,13 @@ let asking = false;
 let answer: unknown;
 const React = await import("react");
 const convexReact = await import("convex/react");
-const client = { query: () => new Promise(() => {}) };
+const client: { query: () => Promise<unknown>; url?: string } = { query: () => new Promise(() => {}) };
+const convexAuth = await import("@convex-dev/auth/react");
+const httpReads = await import("../../lib/httpQuery");
+let reads = 0;
+let read: () => Promise<unknown> = async () => answer;
+mock.module("@convex-dev/auth/react", () => ({ ...convexAuth, useAuthToken: () => "token" }));
+mock.module("../../lib/httpQuery", () => ({ ...httpReads, httpQuery: () => { reads++; return read(); } }));
 mock.module("convex/react", () => ({
   ...convexReact,
   useConvex: () => client,
@@ -36,6 +42,8 @@ const { useSplitQueryNoThrow } = await import("../useSplitQuery");
 
 afterAll(() => {
   mock.module("convex/react", () => convexReact);
+  mock.module("@convex-dev/auth/react", () => convexAuth);
+  mock.module("../../lib/httpQuery", () => httpReads);
   closeDomWindow(dom);
   restoreGlobals();
 });
@@ -65,7 +73,9 @@ const arrive = (t: string) => act(async () => { answer = list(t); push(); });
 beforeEach(async () => {
   jest.useFakeTimers();
   shown = undefined;
-  deliveries = 0;
+  deliveries = reads = 0;
+  read = async () => answer;
+  client.url = undefined;
   answer = list("one");
   root = createRoot(dom.window.document.body.appendChild(dom.window.document.createElement("div")));
 });
@@ -137,6 +147,56 @@ test("a window that stops feeding the list and starts again never hands on the o
   expect([shown, asking]).toEqual([undefined, true]);
   await arrive("three");
   expect(title()).toBe("three");
+});
+
+test("while changes keep coming it reads once a rest with no subscription open, and ends live", async () => {
+  client.url = "https://server.test";
+  await draw(<Inbox />);
+  await pass(1_000);
+  await arrive("two");
+  for (const [n, t] of ["three", "four"].entries()) {
+    answer = list(t);
+    await pass(REST);
+    expect([title(), asking, reads]).toEqual([t, false, n + 1]);
+  }
+  const before = deliveries;
+  await pass(REST);
+  expect([title(), asking, reads, deliveries]).toEqual(["four", true, 3, before]);
+  await pass(60_000);
+  expect([asking, reads]).toEqual([true, 3]);
+});
+
+test("a read that fails, or never answers, hands over to the subscription", async () => {
+  client.url = "https://server.test";
+  await draw(<Inbox />);
+  await pass(1_000);
+  await arrive("two");
+  read = () => Promise.reject(new Error("offline"));
+  answer = list("three");
+  await pass(REST);
+  expect([title(), reads]).toEqual(["three", 1]);
+  let late = (_: unknown) => {};
+  read = () => new Promise((done) => { late = done; });
+  await pass(REST);
+  expect([asking, reads]).toEqual([false, 2]);
+  answer = list("four");
+  await pass(20_000);
+  expect(title()).toBe("four");
+  await act(async () => late(list("old")));
+  expect(title()).toBe("four");
+});
+
+test("a read still out when the window stops feeding is never handed on", async () => {
+  client.url = "https://server.test";
+  await draw(<Inbox />);
+  await pass(1_000);
+  await arrive("two");
+  let late = (_: unknown) => {};
+  read = () => new Promise((done) => { late = done; });
+  await pass(REST);
+  await draw(<Inbox on={false} />);
+  await act(async () => late(list("old")));
+  expect(shown).toBeUndefined();
 });
 
 test("without a rest it stays live through every change", async () => {
