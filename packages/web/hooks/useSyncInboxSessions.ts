@@ -15,7 +15,7 @@ import { INBOX_RECOVERY_STALE_MS, useRecoveryPoll } from "./useRecoveryPoll";
 import { useIsSyncHost } from "./useSyncRole";
 import { queryWithSignal } from "../lib/queryWithSignal";
 import { useEnsureDispatch } from "./useEnsureDispatch";
-import { useLiveInboxSessions, applyInboxListPayload, settleDisownClaims, INBOX_LIST_REST_MS, LIST_INBOX_SESSIONS_ARGS } from "./useLiveInboxSessions";
+import { useLiveInboxSessions, applyInboxListPayload, settleDisownClaims, LIST_INBOX_SESSIONS_ARGS } from "./useLiveInboxSessions";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { querySplitWhole, useSplitQueryNoThrow } from "./useSplitQuery";
 import { useFeederError } from "./useSyncCollection";
@@ -29,6 +29,9 @@ import { collectGhostSweepCandidates } from "./ghostSweep";
 import { applyEntityIds, emptyIdsByCollection } from "./useSyncChangeFeed";
 
 import { useMountEffect } from "./useMountEffect";
+
+const LIVE_STATUS_REST_MS = 1_000;
+
 // The completeness floor for the inbox session list. The live listInboxSessions
 // subscription returns only the ~200 most-recently-updated sessions, so idle ones
 // sink below that window and are absent from a cold cache. The floor pages EVERY
@@ -324,9 +327,9 @@ export function useSyncInboxSessions() {
   const favorites = useQueryNoThrow(api.conversations.listFavoriteSessions, isSyncHost ? { include_liveness: false } : "skip");
   useFeederError("conversations.listFavoriteSessions", favorites.error);
   const favoriteSessions = favorites.data;
-  // It rests between answers that come close together, as the list does (INBOX_LIST_REST_MS), for half as long: it says
-  // who is working and who asks. The largest account ran it back to back, 33 times a minute at 1.5 s each (2027-01-01).
-  const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness", { rest: INBOX_LIST_REST_MS / 2 });
+  // It rests between answers that come close together, as the list does (INBOX_LIST_REST_MS), but only for a second: it
+  // says who is working and who asks, and asking again takes the largest account 4 to 5 s on top. The largest account ran it back to back, 33 times a minute at 1.5 s each (2027-01-01).
+  const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness", { rest: LIVE_STATUS_REST_MS });
   useFeederError("conversations.sessionsLiveness", liveness.error);
   const sessionLiveness = liveness.data;
   const clientStateQ = useQueryNoThrow(api.client_state.get, {});
