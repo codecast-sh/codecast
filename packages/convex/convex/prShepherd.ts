@@ -247,7 +247,8 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 
 /**
  * Move the trigger to the session that now shepherds its pull request. Its text was built for the session it leaves, so it is
- * built again for the new one, with the reason of a wake still due. What another person's run reported stays behind.
+ * built again for the new one, with the reason of a wake still due. What a run reported stays with
+ * the session it ran in.
  */
 async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversationId: Id<"conversations">): Promise<void> {
   if (String(task.originating_conversation_id) === String(conversationId)) return;
@@ -258,7 +259,7 @@ async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversat
   const context = await gatherWakeContext(ctx, fresh, holdsUnread(fresh, task) ? fresh.shepherd_last_wake_at : undefined);
   await patchTask(ctx, moved, {
     prompt: buildWakePrompt({ pr: fresh, ...context, reason: (task.run_at != null && fresh.shepherd_last_wake_reason) || "bound" }),
-    ...(String(moved.user_id) !== String(task.user_id) ? { last_run_summary: undefined } : {}),
+    last_run_summary: undefined,
   });
 }
 

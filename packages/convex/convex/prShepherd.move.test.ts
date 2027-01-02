@@ -29,8 +29,21 @@ async function setup() {
   const task = async () => { const p: any = await w.t.run((c) => c.db.get(ids.pr)); return (await w.t.run((c) => c.db.get(p.shepherd_task_id))) as any; };
   await w.t.mutation(internal.prShepherd.wake, { pr_id: ids.pr, reason: "issue_comment_created" });
   const asBob = w.t.withIdentity({ subject: `${ids.bob}|session` });
+  // A session of the same owner that the whole team reads.
+  const open = await w.conv("moveopen", { message_count: 3, is_private: false, team_id: w.team });
+  const moveToOpen = () => w.t.withIdentity({ subject: `${w.user}|session` }).mutation(api.prShepherd.setShepherd, { pr_id: ids.pr, conversation_id: open, enabled: true });
   const move = () => asBob.mutation(api.prShepherd.setShepherd, { pr_id: ids.pr, conversation_id: ids.next, enabled: true });
-  return { ...w, ...ids, home, task, asBob, move };
+  return { ...w, ...ids, home, task, asBob, move, moveToOpen };
+}
+
+/** The daemon claims the trigger, sends its message and reports the run. */
+async function ranOnce(s: Awaited<ReturnType<typeof setup>>) {
+  const t = await s.task();
+  const claim: any = await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t._id, daemon_id: "d1", delivery_protocol: "claim-v1" });
+  setSystemTime(new Date(T + MIN));
+  await s.t.mutation(api.pendingMessages.sendMessageToSession, { api_token: TOKEN, conversation_id: s.home, origin: "scheduler", content: `<scheduled-task title="x" task-id="${t._id}">Look</scheduled-task>`, trigger_claim: { task_id: t._id, generation: claim.firing_generation, daemon_id: "d1" } });
+  expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t._id, daemon_id: "d1", firing_generation: claim.firing_generation, summary: "Renamed it" })).toBe(true);
+  return t;
 }
 
 test("moved with a wake still waiting: the new session gets that wake, built for its own owner", async () => {
@@ -46,11 +59,7 @@ test("moved with a wake still waiting: the new session gets that wake, built for
 
 test("moved after a run: the text starts over and the run's report stays behind", async () => {
   const s = await setup();
-  const t = await s.task();
-  const claim: any = await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t._id, daemon_id: "d1", delivery_protocol: "claim-v1" });
-  setSystemTime(new Date(T + MIN));
-  await s.t.mutation(api.pendingMessages.sendMessageToSession, { api_token: TOKEN, conversation_id: s.home, origin: "scheduler", content: `<scheduled-task title="x" task-id="${t._id}">Look</scheduled-task>`, trigger_claim: { task_id: t._id, generation: claim.firing_generation, daemon_id: "d1" } });
-  expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t._id, daemon_id: "d1", firing_generation: claim.firing_generation, summary: "Renamed it" })).toBe(true);
+  const t = await ranOnce(s);
   expect((await s.task()).last_run_summary).toBe("Renamed it");
   await s.move();
   const seen: any = await s.asBob.query(api.agentTasks.webGet, { id: t._id });
@@ -58,4 +67,33 @@ test("moved after a run: the text starts over and the run's report stays behind"
   expect(seen.prompt).not.toContain("Plan the week");
   expect(seen.last_run_summary).toBeUndefined();
   expect(seen.run_at).toBeUndefined();
+});
+
+test("moved to a session of the same owner that the team reads: the text and the report start over", async () => {
+  const s = await setup();
+  const t = await ranOnce(s);
+  expect(await s.asBob.query(api.agentTasks.webGet, { id: t._id })).toBeNull();
+  await s.moveToOpen();
+  const seen: any = await s.asBob.query(api.agentTasks.webGet, { id: t._id });
+  expect(seen.prompt).toContain("please rename this");
+  expect(seen.prompt).not.toContain("Plan the week");
+  expect(seen.last_run_summary).toBeUndefined();
+});
+
+test("a session the team reads: every wake names the team's task and leaves out the new owner's personal one", async () => {
+  const s = await setup();
+  await s.t.run(async (ctx) => {
+    const row = { status: "open", priority: "medium", task_type: "task", source: "human", created_at: T, updated_at: T, attempt_count: 0, retry_count: 0, max_retries: 3 };
+    const own = await ctx.db.insert("tasks", { ...row, user_id: s.bob, workspace: `user:${s.bob}`, short_id: "ct-9002", title: "Book the dentist" } as any);
+    const shared = await ctx.db.insert("tasks", { ...row, user_id: s.bob, team_id: s.team, workspace: `team:${s.team}`, short_id: "ct-9003", title: "Rename the helper" } as any);
+    await ctx.db.patch(s.pr, { task_ids: [own, shared] } as any);
+  });
+  await s.move();
+  const asAda = s.t.withIdentity({ subject: `${s.user}|session` });
+  const read = async () => ((await asAda.query(api.agentTasks.webGet, { id: (await s.task())._id })) as any).prompt as string;
+  expect(await read()).toContain("Rename the helper");
+  expect(await read()).not.toContain("Book the dentist");
+  await s.t.mutation(internal.prShepherd.wake, { pr_id: s.pr, reason: "issue_comment_created" });
+  expect(await read()).toContain("Rename the helper");
+  expect(await read()).not.toContain("Book the dentist");
 });
