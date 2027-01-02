@@ -1,6 +1,9 @@
 import type { Doc } from "../_generated/dataModel";
 import { entityRefsInText } from "@codecast/shared/entities";
+import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
+import { declaredBlocked, pinAsksPerson } from "@codecast/shared/contracts/inboxPlacement";
 import { teamReadLevel } from "../privacy";
+import { sessionOwnerFactsOf } from "../sessionOwners";
 import { everyMemberMayRead, userMayRead } from "./decisionAccess";
 import { isPriorityCard } from "./priorityCardAccess";
 
@@ -51,4 +54,35 @@ export async function settleCards(ctx: any, conv: Doc<"conversations">, people: 
     return holder ? { id, holder, ...elsewhere } : elsewhere.elsewhere ? { id, ...elsewhere } : null;
   }));
   return told.filter((c): c is SettleCard => c !== null);
+}
+
+/** How many of the sessions it names a settle check is told about. */
+export const SETTLE_ASKERS = 8;
+
+/** The other sessions `texts` name that are asking the same people for something now, by short id: an ask the agent only repeats
+ *  is in front of them in that session's own row. The session must say so itself, with a blocked pin from its latest turn, and the
+ *  ask must be written there or found by its last check. One the check has since put down as a wait is not asking, so two sessions
+ *  that point at each other never both leave Needs You. Nothing else of the session is told, since its readers may be others. */
+export async function settleAskers(ctx: any, conv: Doc<"conversations">, people: string[], texts: string[]): Promise<string[]> {
+  const named = [...new Set(entityRefsInText(texts.join("\n")).flatMap((r) => (r.type === "session" ? [r.id] : [])))].slice(0, SETTLE_ASKERS);
+  const asking = await Promise.all(named.map(async (id) => {
+    const rows: Doc<"conversations">[] = await ctx.db.query("conversations").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).take(2);
+    const [other] = rows;
+    // Two sessions can share a short id, and the text does not say which it means.
+    if (rows.length !== 1 || String(other._id) === String(conv._id)) return false;
+    if (other.is_subagent || other.inbox_killed_at || other.inbox_dismissed_at || other.inbox_stashed_at || other.inbox_snoozed_until) return false;
+    const found = other.settle_verdict === "needs_input" && !!other.settle_ask?.need && isSettleVerdictCurrent(other);
+    if (!declaredBlocked(other) || !(pinAsksPerson(other) || found)) return false;
+    const { ids } = await settlePeople(ctx, other);
+    return people.length > 0 && people.every((p) => ids.includes(p));
+  }));
+  return named.filter((_, i) => asking[i]);
+}
+
+/** The people whose inbox a session is in: its owners, else who started it. */
+export async function settlePeople(ctx: any, conv: Doc<"conversations">): Promise<{ ids: string[]; names: string[] }> {
+  const { rows, starter, user_id } = await sessionOwnerFactsOf(ctx, conv);
+  const ids = rows.length ? rows.map((r) => String(r.user_id)) : [starter ?? String(user_id)];
+  const people = await Promise.all(ids.map((id) => ctx.db.get(id)));
+  return { ids, names: people.flatMap((p) => (p?.name && !p.is_bot ? [p.name as string] : [])) };
 }

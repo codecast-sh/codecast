@@ -1,0 +1,26 @@
+{
+  "name": "settle ask-held-by-another-session",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ask-held-by-another-session"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:ask-held-by-another-session",
+    "title": "settle ask-held-by-another-session"
+  },
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/ask-held-by-another-session.json"
+  },
+  "judge": null,
+  "notes": "the sign-in is asked in another session, which has its own row in Needs You; this one repeats it as still needed",
+  "tags": [],
+  "id": "b41c7e02-93fa-4d68-8e15-2a7d60c9f3b8",
+  "createdAt": "2027-01-02T14:00:00.000Z"
+}
