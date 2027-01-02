@@ -223,7 +223,7 @@ test('after the restart, the stashed tap for this server is finished once signed
 
 test('a number pressed on a decision\'s push opens its card with that answer waiting; a plain tap only opens it', async () => {
   const { heldPushPick, takePushPick } = await import('@/lib/pushPick');
-  const { decisionPushAnswer } = await import('@codecast/shared/contracts');
+  const { decisionPushAnswer } = await import('@codecast/shared/contracts/decisionPush');
   const renderer = await mount();
   const answer = decisionPushAnswer({ id: 'sd-1', question: 'Ship it?', options: [{ label: 'Ship' }, { label: 'No' }] });
   const data = { type: 'decision_waiting', link: '/decisions/sd-1', answer, server: A_STAMP };

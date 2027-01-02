@@ -19,7 +19,7 @@ import {
 } from '@/lib/notificationCatchUp';
 import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from '@/lib/serverConfig';
 import { activeStamp } from '@/lib/pushServer';
-import { decisionPushCategory, parseDecisionPushAnswer } from '@codecast/shared/contracts';
+import { decisionPushCategory, parseDecisionPushAnswer } from '@codecast/shared/contracts/decisionPush';
 
 // Recovers the pushes that arrived while this phone was unreachable (ct-49553).
 // A push is not a message queue: the server ships it once and forgets it, so a

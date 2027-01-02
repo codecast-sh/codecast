@@ -1,5 +1,6 @@
 import { personNameFor } from "./lib/personNaming";
-import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, openDialogOf, parseDecisionPushAnswer, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, openDialogOf, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { parseDecisionPushAnswer } from "@codecast/shared/contracts/decisionPush";
 import { staysHiddenOnStall, isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";

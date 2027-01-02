@@ -28,12 +28,10 @@ import {
   CALL_PUSH_CATEGORY,
   CALL_PUSH_TYPE_MISSED,
   CALL_PUSH_TYPE_RING,
-  DECISION_PUSH_CATEGORIES,
-  decisionPushPick,
   parseCallRingPush,
-  parseDecisionPushAnswer,
   parseRecordingSummaryPush,
 } from '@codecast/shared/contracts';
+import { DECISION_PUSH_CATEGORIES, decisionPushPick, parseDecisionPushAnswer } from '@codecast/shared/contracts/decisionPush';
 
 // Dev-only, for simulator e2e harnesses driven over the Hermes inspector: this
 // device's Expo push token, without registering it anywhere (simulators never

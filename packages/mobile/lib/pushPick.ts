@@ -1,7 +1,7 @@
 // The number somebody pressed on a decision's push, on its way to the card the
 // press opens. It is held in memory and never travels in the route: a link can
 // open a card, and only a press on a notification may answer one.
-import type { DecisionPushAnswer } from '@codecast/shared/contracts';
+import type { DecisionPushAnswer } from '@codecast/shared/contracts/decisionPush';
 
 export type PushPick = DecisionPushAnswer & { index: number };
 
