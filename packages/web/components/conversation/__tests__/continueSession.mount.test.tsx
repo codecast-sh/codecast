@@ -102,6 +102,28 @@ test("a stopped session offers Continue beside resting words, whatever its trans
   }
 }, 60_000);
 
+test("a stalled session with no running process offers Continue, whatever its transcript ends on", async () => {
+  for (const agent_status of [null, "idle"]) for (const is_connected of [false, true]) for (const tail of [THINKING, ASKED, SAID]) {
+    const line = await statusLine({ agent_status, is_connected, agent_status_updated_at: Date.now() - HOURS_AGO, ...stalled() }, { tail });
+    expect([agent_status, is_connected, tail, line.offers, line.live]).toEqual([agent_status, is_connected, tail, true, false]);
+  }
+}, 60_000);
+
+test("a stalled session that runs again says so over a thinking or unanswered tail", async () => {
+  for (const tail of [THINKING, ASKED]) {
+    await statusLine({ agent_status: "idle", agent_status_updated_at: Date.now() - HOURS_AGO, ...stalled() }, { tail });
+    const line = await statusLine({ ...running("working"), ...stalled() }, { tail, placed: false });
+    expect([line.words.startsWith("Working"), line.offers]).toEqual([true, false]);
+  }
+}, 60_000);
+
+test("a message on its way to a stalled session shows as being delivered, without Continue", async () => {
+  const row = { agent_status: "idle", agent_status_updated_at: Date.now() - HOURS_AGO, ...stalled() };
+  useInboxStore.setState({ pendingMessages: { [CONV]: [{ _id: "p1", client_id: "p1", role: "user", content: "continue", timestamp: Date.now() }] } } as any);
+  try { expect((await statusLine(row, { tail: ASKED })).offers).toBe(false); }
+  finally { useInboxStore.setState({ pendingMessages: {} } as any); }
+}, 60_000);
+
 test("a running session whose heartbeat lapses never shows Continue beside Working, whichever clock reads it first", async () => {
   // Continue reads the row on the 30s clock, the status words on the 15s one. Hold both timers and tick only the first.
   const ticks: Array<() => void> = [];
