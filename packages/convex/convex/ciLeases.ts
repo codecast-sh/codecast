@@ -60,7 +60,7 @@ async function teamOf(ctx: any, args: { api_token?: string; team_id?: Id<"teams"
 }
 
 /** teamOf, for a machine that runs the repository's CI (lib/ciRunner.ts): what it says decides deploys and landings. */
-async function runnerOf(ctx: any, args: { api_token?: string; team_id?: Id<"teams">; repository: string }): Promise<{ team: Id<"teams">; repository: string; runner: RunnerCaller }> {
+export async function runnerOf(ctx: any, args: { api_token?: string; team_id?: Id<"teams">; repository: string }): Promise<{ team: Id<"teams">; repository: string; runner: RunnerCaller }> {
   const found = await teamOf(ctx, args);
   return { ...found, runner: await requireRunner(ctx, await requireUserOrToken(ctx, args.api_token), args.api_token, found.team, found.repository) };
 }

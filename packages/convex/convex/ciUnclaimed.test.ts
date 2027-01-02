@@ -62,6 +62,17 @@ async function world(roles: string[] = ["infra", "release"]) {
 }
 
 describe("a landing no host picks up", () => {
+  test("alerts for a repository with machines of its own too, with no word of codecast's pool controller", async () => {
+    const w = await world();
+    await w.t.run(async (ctx: any) => { const pool = await ctx.db.query("ci_pools").first(); await ctx.db.patch(pool._id, { repository: "acme/shop", last_host: "line-3" }); });
+    await w.lease("a", T0, { repository: "acme/shop" });
+    expect(await w.check(T0 + UNCLAIMED_ALERT_MS)).toBe("raised");
+    const [[, text]] = (await w.told()) as any;
+    expect(text).toContain("No CI host has picked up a acme/shop landing");
+    expect(text).toContain("line-3");
+    expect(text).not.toContain("On-demand hours");
+  });
+
   test("alerts both roles at five minutes, once for the outage however many wait, and once more when a host claims", async () => {
     const w = await world();
     await w.lease("a", T0);
