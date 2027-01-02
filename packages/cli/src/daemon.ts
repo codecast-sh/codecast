@@ -331,7 +331,7 @@ import {
   type ProcessOwnership,
   type ProcessSessionClaim,
 } from "./sessionProcessMatcher.js";
-import { codexSessionBusy, isSharedCodexServer, NO_SHARED_SERVER_FLAG, resumedOutsideSharedServer } from "./codexSharedServer.js";
+import { codexOpenElsewhere, codexSessionBusy, isSharedCodexServer } from "./codexSharedServer.js"; import { ownServerArgs, ownServerResumeArgs } from "./codexOwnServer.js";
 import { getPosition, setPosition } from "./positionTracker.js";
 import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
@@ -7777,7 +7777,7 @@ async function executeRemoteCommand(
             }
           }
         }
-        let binaryArgs = sanitizeBinaryArgs(beforePrompt(rawLaunchArgs, nm.args)); if (opencodeProfile) binaryArgs = opencodeProfile.args(binaryArgs);
+        let binaryArgs = sanitizeBinaryArgs(beforePrompt(rawLaunchArgs, [...nm.args, ...(await ownServerArgs(agentType, rawLaunchArgs, binary))])); if (opencodeProfile) binaryArgs = opencodeProfile.args(binaryArgs);
         // Export the per-session stable-context choice (and the conversation id,
         // so the SessionStart hook records against it directly with no lookup
         // race). Values are validated above / Convex ids — shell-safe tokens.
@@ -26881,12 +26881,13 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   if (agentType === "antigravity" && !resumeModel && !opts?.effort && jsonlPath) {
     try { resumeModel = antigravityLastModel(readFileTailSync(jsonlPath)) ?? antigravityLastModel(jsonlContent) ?? undefined; } catch {}
   }
+  const ownArgs = (getAgentArgs(config, agentType) ?? "").split(" ");
   const nonClaudeResumeCmd = buildNonClaudeResumeCommand(agentType, sessionId, {
     model: resumeModel,
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,
-    args: beforePrompt([getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath), agentType === "codex" && resumedOutsideSharedServer.has(requestedId) && NO_SHARED_SERVER_FLAG].filter(Boolean).join(" ").split(" "), agentType === "claude" ? [] : (await memoryRead).args).join(" "),
+    args: beforePrompt([getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath), ...(await (forkFromSessionId ? ownServerArgs(agentType, ownArgs, launchBinary(agentType, { warn: log })) : ownServerResumeArgs(agentType, ownArgs, launchBinary(agentType, { warn: log }), sessionId, logDelivery)))].filter(Boolean).join(" ").split(" "), agentType === "claude" ? [] : (await memoryRead).args).join(" "),
     permFlags: getPermissionFlags(agentType, config),
   });
   if (nonClaudeResumeCmd !== null) {
@@ -27084,17 +27085,19 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
           // Scan only output below the echoed launch command — shell rc noise
           // above it must not read as an agent crash (see paneContentAfterLaunchEcho).
           const agentPane = paneContentAfterLaunchEcho(paneContent);
+          // The transcript above this screen ends in a prompt glyph, so it must not read as ready.
+          if (agentType === "codex" && codexOpenElsewhere(paneContent)) {
+            logDelivery(`Auto-resume ${shortId}: Codex has this session open elsewhere; trying again later`);
+            try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
+            noteResumeCancelled(requestedId);
+            return false;
+          }
           if (heldFatal(fatalPaneSince, tmuxSession, fatalErrors.some(e => agentPane.includes(e)) ? "fatal" : "booting", Date.now()) === "fatal") {
             const fatalReason = agentType === "claude" ? classifyClaudeResumeFatalReason(agentPane) : null;
             if (fatalReason) resumeFatalReasons.set(requestedId, fatalReason);
             logDelivery(`Auto-resume FATAL for ${shortId}: agent crashed. Pane: ${agentPane.slice(0, 300)}`);
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             const busy = agentType === "codex" ? codexSessionBusy(agentPane) : null;
-            if (busy === "closing" && !resumedOutsideSharedServer.has(requestedId)) {
-              resumedOutsideSharedServer.add(requestedId);
-              logDelivery(`Codex's shared server will not let go of ${shortId}; resuming outside it`);
-              return await autoResumeSessionInner(requestedId, content, titleCache, cwdOverride, conversationId, agentTypeHint, opts);
-            }
             // The transcript is fine and may be open elsewhere: retry later, never rebuild it.
             if (busy) noteResumeCancelled(requestedId);
             return false;
@@ -27772,7 +27775,8 @@ async function launchBlankAgentPane(opts: {
   const sessionId = agentType === "claude" ? randomUUID() : undefined;
   // Default permission flags exactly like start_session and auto-resume: a bare
   // launch falls into the project's dontAsk default with every tool denied.
-  const args = sanitizeBinaryArgs(beforePrompt(buildBlankLaunchArgs(agentType, config, sessionId), memory.args));
+  const blankArgs = buildBlankLaunchArgs(agentType, config, sessionId);
+  const args = sanitizeBinaryArgs(beforePrompt(blankArgs, [...memory.args, ...(await ownServerArgs(agentType, blankArgs, binary))]));
   // Same account rule as every other Claude launch (blankLaunchAccount).
   const account: { prefix: string; account?: string; model?: string; launchArgs?: (args: string[]) => string[]; opencodeProfile?: string } = agentType === "claude"
     ? await blankLaunchAccount(conversationId)
