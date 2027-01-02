@@ -9,6 +9,9 @@
 # `restore_convex_env` puts them back; the caller owns the EXIT trap that calls
 # it. The admin key comes from the vault when the shell does not carry it:
 # prefix the CLI call with ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"}.
+# Run by itself (bash scripts/convex-prod-env.sh <command>...), it runs that
+# command with the key in its environment; packages/evals/org-comms/export.ts
+# reaches the vault this way, after it has asked convex-prod-key-rule.sh.
 CONVEX_ENV_HELD=()
 CONVEX_ENV_SUFFIX=""
 hold_convex_env() {
@@ -28,4 +31,8 @@ restore_convex_env() {
 export CONVEX_SELF_HOSTED_URL="${CONVEX_SELF_HOSTED_URL:-https://convex.codecast.sh}"
 CONVEX_WITH_KEY=()
 [ -z "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] && CONVEX_WITH_KEY=(cast vault run convex-admin-key --)
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    # A vault entry that fills another variable stops here, before the command.
+    exec ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} bash -c '[ -n "${CONVEX_SELF_HOSTED_ADMIN_KEY:-}" ] || { echo "convex-prod-env.sh: the vault gave no CONVEX_SELF_HOSTED_ADMIN_KEY, so nothing was run" >&2; exit 1; }; exec "$@"' convex-prod-env.sh "$@"
+fi
 true
