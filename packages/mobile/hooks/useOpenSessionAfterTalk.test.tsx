@@ -18,7 +18,7 @@ const item = { key: 'decide:d1', source: 'decide', decisionId: 'd1', conversatio
 const answered: unknown[] = [];
 const inInbox: string[] = [];
 let gone = false;
-const state = { sessionDecisions: { d1: row }, sessions: {}, currentUser: { _id: 'me' }, answerDecision: (_id: string, input: unknown) => answered.push(input), snoozeDecision: nothing };
+const state = { sessionDecisions: { d1: row }, decisionDetails: {}, drafts: {}, sessions: {}, currentUser: { _id: 'me' }, answerDecision: (_id: string, input: unknown) => answered.push(input), snoozeDecision: nothing };
 const useInboxStore = Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state });
 
 // The root stack, driven by the router the app runs.
@@ -63,7 +63,7 @@ mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore, rosterEsca
 mock.module('@codecast/web/store/orgSlice', () => ({ windowOrgTree: () => null }));
 mock.module('@codecast/web/lib/activeTeam', () => ({ teamMembersOf: () => [] }));
 mock.module('@codecast/web/lib/priorities', () => ({ wakesLabel: () => '' }));
-mock.module('@codecast/web/lib/decisionQueue', () => ({ decisionQueueItems: () => [item] }));
+mock.module('@codecast/web/lib/decisionQueue', () => ({ decisionDraftKey: (id: string) => `decision:${id}`, decisionQueueItems: () => [item] }));
 mock.module('@codecast/web/lib/putSessionInInbox', () => ({ putSessionInInbox: (id: string) => inInbox.push(id) }));
 mock.module('@codecast/web/hooks/useDecisionQueue', () => ({ useDecisionQueue: () => [item] }));
 mock.module('@codecast/web/hooks/useParkCandidates', () => ({ parkedOnOf: nothing, useParkCandidates: () => [] }));

@@ -112,7 +112,7 @@ export default function DecisionScreen() {
   const answer = useDecisionAnswer(source, decisionId, afterAnswer);
   // A number pressed on the push answers and stays: the card then reads "Answered: …", which is the receipt.
   const answerFromPush = useDecisionAnswer(source, decisionId);
-  usePushPickAnswer(fresh, !!item, answerFromPush);
+  usePushPickAnswer(fresh, decisionId, !!item, answerFromPush);
 
   const inSet = scope.kind === 'set' ? setPosition(scope.set, [id, row?.short_id, row?._id]) : null;
   // A set is flipped through both ways, settled decisions included, as web's ‹ › does.

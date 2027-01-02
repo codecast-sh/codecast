@@ -312,6 +312,7 @@
     "./contracts/priorityFocus": "./contracts/priorityFocus.ts",
     "./contracts/snooze": "./contracts/snooze.ts",
     "./contracts/decisionPark": "./contracts/decisionPark.ts",
+    "./contracts/decisionPush": "./contracts/decisionPush.ts",
     "./contracts/answeredWindow": "./contracts/answeredWindow.ts",
     "./contracts/decisionReexplain": "./contracts/decisionReexplain.ts",
     "./contracts/sessionTags": "./contracts/sessionTags.ts",

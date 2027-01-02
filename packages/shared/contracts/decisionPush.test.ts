@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DECISION_PUSH_CATEGORIES, decisionPushAnswer, decisionPushCategory, decisionPushMark, decisionPushPick, parseDecisionPushAnswer } from "./decisionPush";
+import { DECISION_PUSH_CATEGORIES, decisionPushAnswer, decisionPushCategory, decisionPushMark, decisionPushPick, parseDecisionPushAnswer, pushAnswersCard } from "./decisionPush";
 
 const card = { id: "sd-1", question: "Ship it?", options: [{ label: "Ship" }, { label: "No" }, { label: "Revise" }] };
 
@@ -20,6 +20,13 @@ test("the mark moves when the question, an option or their order does", () => {
   expect(decisionPushMark({ ...card, question: "Ship it now?" })).not.toBe(mark);
   expect(decisionPushMark({ ...card, options: [card.options[1], card.options[0], card.options[2]] })).not.toBe(mark);
   expect(decisionPushMark({ question: card.question, options: card.options.map((o) => ({ ...o, description: "said better" })) })).toBe(mark);
+});
+
+test("a card asked again, given a command or moved to a protected category no longer takes the push's number", () => {
+  const asked = { ...card, category: "approach", created_at: 1 };
+  const answer = decisionPushAnswer(asked);
+  expect(pushAnswersCard(answer, { ...asked, kind: "single" })).toBe(true);
+  for (const change of [{ run: { argv: [] } }, { category: "external" }, { category: "scope" }, { kind: "multi" }, { plan_review: {} }, { created_at: 2 }]) expect(pushAnswersCard(answer, { ...asked, ...change })).toBe(false);
 });
 
 test("push data is untrusted: anything but a whole answer is none", () => {

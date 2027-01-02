@@ -4,8 +4,7 @@
 import { parkedNow, type ParkFields } from "@codecast/shared/contracts/decisionPark";
 import type { Doc, Id } from "../_generated/dataModel";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
-import { DECISION_PUSH_MAX_OPTIONS, decisionPushAnswer, decisionPushCategory, decisionPushOn } from "@codecast/shared/contracts";
-import { answerableByNumber } from "./linqProtocol";
+import { decisionPushAnswer, decisionPushCategory, decisionPushOn, numberedCardWords } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 
@@ -143,29 +142,22 @@ export async function liveDecisionPush<R extends { user_id: any; title: string; 
   };
 }
 
-/** The longest question and option a numbered push carries: one that would be cut is answered in the app, where it is read whole. */
-const NUMBERED_QUESTION_MAX = 300;
-const NUMBERED_OPTION_MAX = 120;
-
 /**
  * A card push its person can answer with a number: the question and its
  * options as the card says them now, the category whose buttons are those
  * numbers, and the mark the phone checks before it answers. Null for a push
- * about several cards, and for a card that must be read in the app first: a
- * protected one (answerableByNumber), one that runs a command, a plan review,
- * or one too long to show whole.
+ * about several cards, and for a card that must be read in the app first
+ * (numberedCardWords).
  */
 export async function numberedDecisionPush(ctx: Ctx, row: { data?: any }): Promise<{ body: string; data: any; category_id: string } | null> {
   const ids: string[] = row.data?.decision_ids ?? [];
   if (ids.length !== 1) return null;
   const d: Doc<"session_decisions"> | null = await ctx.db.get(ids[0]);
-  if (!d || d.run || d.plan_review || !answerableByNumber(d)) return null;
-  const question = d.question.replace(/\s+/g, " ").trim();
-  const labels = d.options.map((o) => o.label.replace(/\s+/g, " ").trim());
-  if (labels.length > DECISION_PUSH_MAX_OPTIONS || question.length > NUMBERED_QUESTION_MAX || labels.some((l) => l.length > NUMBERED_OPTION_MAX)) return null;
+  const words = d && numberedCardWords(d);
+  if (!words) return null;
   return {
-    body: [question, ...labels.map((l, i) => `${i + 1}. ${l}`)].join("\n"),
-    data: { ...row.data, answer: decisionPushAnswer({ id: d.short_id ?? String(d._id), question: d.question, options: d.options }) },
-    category_id: decisionPushCategory(labels.length),
+    body: [words.question, ...words.labels.map((l, i) => `${i + 1}. ${l}`)].join("\n"),
+    data: { ...row.data, answer: decisionPushAnswer({ ...d, id: d.short_id ?? String(d._id) }) },
+    category_id: decisionPushCategory(words.labels.length),
   };
 }
