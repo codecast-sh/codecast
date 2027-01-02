@@ -24,7 +24,7 @@ import { machineAttention, repoBase } from "../../../lib/machineAttention";
 import { DeviceOpencodeLine } from "../../../components/settings/DeviceOpencodeLine";
 import { GhWatchCard } from "../../../components/settings/GhWatchCard";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
-import { useMountEffect } from "../../../hooks/useMountEffect";
+import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { useSettingsData } from "../../../hooks/useSyncSettings";
 import { Bot, Users } from "lucide-react";
 import { DeviceShareControl } from "../../../components/settings/DeviceShareControl";
@@ -425,7 +425,12 @@ function MachineSummaryRow({ d, distinction, waiting, inactive }: { d: Device; d
   const focused = useSearchParams().get("machine") === d.device_id;
   const [open, setOpen] = useState(focused);
   const rowRef = useRef<HTMLDivElement>(null);
-  useMountEffect(() => { if (focused) rowRef.current?.scrollIntoView?.({ block: "center" }); });
+  // On mount, and when the link changes under a row already there (another machine's mark pressed on this page).
+  useWatchEffect(() => {
+    if (!focused) return;
+    setOpen(true);
+    rowRef.current?.scrollIntoView?.({ block: "center" });
+  }, [focused]);
   const now = useCoarseNow(60_000);
   const sharedWith = useSharedWithLabel(d);
   return (
@@ -484,7 +489,10 @@ type RowNames = ReturnType<typeof listedDeviceNames>;
 export function MachinePoolRow({ pool, names }: { pool: MachinePool<Device>; names: RowNames }) {
   const t = useT();
   const focus = useSearchParams().get("machine");
-  const [open, setOpen] = useState(() => !!focus && pool.machines.some((d) => d.device_id === focus));
+  const holdsFocus = !!focus && pool.machines.some((d) => d.device_id === focus);
+  const [open, setOpen] = useState(holdsFocus);
+  // The linked machine may arrive after the pool (the roster fills in), or the link may change under it.
+  useWatchEffect(() => { if (holdsFocus) setOpen(true); }, [holdsFocus]);
   const online = pool.machines.filter((d) => d.online).length;
   // The machine autoscale copies: the one it is on for, else, in a team's pool, one it could copy.
   const scaling = pool.machines.find((d) => d.cloud_autoscale?.enabled);

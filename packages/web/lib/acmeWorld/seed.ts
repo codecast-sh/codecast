@@ -6,6 +6,7 @@
 
 import { placeInboxRows, sessionPlacement, useInboxStore } from "../../store/inboxStore";
 import { stampRoster } from "../activeTeam";
+import { watchedPrStatus } from "./machines";
 import { ACME_PARTS } from "./parts";
 import {
   API_TRANSCRIPT,
@@ -37,7 +38,9 @@ function write(label: string, fn: () => void) {
  *  session screen reads. */
 export function stampAcmeSessions(now: number) {
   const st = useInboxStore.getState();
-  const inbox = [...INBOX(now), ...ACME_PARTS.flatMap((p) => p.sessions?.(now) ?? [])];
+  // A pull request the laptop watches (?acme-gh=..., ./machines) is on the dashboard session, whose transcript is there to read.
+  const watched = watchedPrStatus(now);
+  const inbox = [...INBOX(now), ...ACME_PARTS.flatMap((p) => p.sessions?.(now) ?? [])].map((row) => (watched && row._id === SESSIONS.ui._id ? { ...row, pr_status: watched } : row));
   st.syncTable("sessions", inbox);
   for (const row of inbox) st.syncRecord("conversations", row._id, row);
 }

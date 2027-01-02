@@ -37,9 +37,17 @@ describe("when watching has stopped", () => {
     expect(watchStopped({ looked_at: 1 }, now)!.group).toBe("hover");
   });
   test("only a signed out gh or no access needs the person", () => {
-    expect(["signed_out", "no_access", "rate_limited", "not_found"].map((problem: any) => watchNeedsPerson({ looked_at: 1, problem }))).toEqual([true, true, false, false]);
+    expect(["signed_out", "no_access", "rate_limited", "not_found"].map((problem: any) => watchNeedsPerson({ looked_at: now, problem }, now))).toEqual([true, true, false, false]);
     expect(watchNeedsPerson({ looked_at: 1 })).toBe(false);
     expect(watchNeedsPerson(undefined)).toBe(false);
+  });
+  test("a problem nobody repeated for half an hour is a machine that is off: no mark, no need, and words that say so", () => {
+    const old = { looked_at: now - 5_000, problem: "signed_out" as const, problem_at: now - LOOK_STALE_MS - 1 };
+    expect(watchNeedsPerson(old, now)).toBe(false);
+    expect(watchStopped(old, now)).toEqual({ kind: "off", group: "hover", words: "Not checked lately: the machine that reads it may be off", short: "machine off" });
+    // Said again within the limit, it stands; a card written before problem_at existed is dated by its look.
+    expect(watchNeedsPerson({ ...old, problem_at: now - LOOK_STALE_MS }, now)).toBe(true);
+    expect(watchNeedsPerson({ looked_at: now - LOOK_STALE_MS - 1, problem: "no_access" }, now)).toBe(false);
   });
 });
 

@@ -31,12 +31,17 @@ const loginReport = (now: number) =>
 const STUDIO_ID = "acme-studio";
 
 /**
- * `?acme-gh=<state>` in the address: Alex's API session shepherds a pull request of a private repository that acme's
+ * `?acme-gh=<state>` in the address: Alex's dashboard session shepherds a pull request of a private repository that acme's
  * GitHub App does not serve, from the laptop's own gh (S7 of docs/architecture/pull-requests.md). `well` (looking),
  * `signed_out`, `no_access`, `rate_limited`, `not_found` or `off` (the laptop has not looked for 45 minutes). With none,
  * the session shepherds nothing of the kind.
  */
-export const GH_STATE = (): string | null => (typeof location !== "undefined" ? new URLSearchParams(location.search).get("acme-gh") : null);
+// Read once, at the first look: the address loses the flag when the page moves to a session, and the world is stamped again every 15 seconds.
+let held: string | null | undefined;
+export const GH_STATE = (): string | null => {
+  if (held === undefined) held = typeof location !== "undefined" ? new URLSearchParams(location.search).get("acme-gh") : null;
+  return held;
+};
 
 /** The card line of that pull request, as the server writes it on the session (lib/prCardStatus). */
 export const watchedPrStatus = (now: number) => {
@@ -50,7 +55,7 @@ export const watchedPrStatus = (now: number) => {
     title: "Rotate the billing signing keys",
     state: "review_pending",
     at: now,
-    watch: { looked_at: state === "off" ? now - 45 * MIN : now - 2 * MIN, ...(problem ? { problem } : {}), ...(problem === "signed_out" || problem === "no_access" ? { device_id: LAPTOP_ID } : {}) },
+    watch: { looked_at: state === "off" ? now - 45 * MIN : now - 2 * MIN, ...(problem ? { problem, problem_at: now - MIN } : {}), ...(problem === "signed_out" || problem === "no_access" ? { device_id: LAPTOP_ID } : {}) },
   };
 };
 

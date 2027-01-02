@@ -137,3 +137,19 @@ test("a link with ?machine=<id> lands on that machine's row, its pool and row op
   await again("/settings/devices");
   expect(document.querySelector("[data-gh-watch-card]")).toBeNull();
 });
+
+test("a machine that arrives after the pool was drawn still lands open, scrolled to: the roster fills in late", async () => {
+  const scrolled: string[] = [];
+  const realScroll = (dom.window as any).Element.prototype.scrollIntoView;
+  (dom.window as any).Element.prototype.scrollIntoView = function scrollIntoView(this: HTMLElement) { scrolled.push(this.getAttribute("data-machine-row") ?? "?"); };
+  try {
+    await show([worker(1)], undefined, "/settings/devices?machine=w2");
+    expect(document.querySelector("[data-machine-row]")).toBeNull();
+    await show([worker(1), worker(2, signedOut)], undefined, "/settings/devices?machine=w2");
+    expect(document.querySelector("[data-machine-row='w2']")).not.toBeNull();
+    expect(document.querySelector("[data-gh-watch-card]")).not.toBeNull();
+    expect(scrolled).toEqual(["w2"]);
+  } finally {
+    (dom.window as any).Element.prototype.scrollIntoView = realScroll;
+  }
+});

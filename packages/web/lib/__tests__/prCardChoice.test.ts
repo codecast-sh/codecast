@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { LOOK_STALE_MS } from "@codecast/shared/contracts/watchedPr";
 import { chooseCardPrs, prFaceKey, prNeed } from "../prCardChoice";
 import type { LinkedPr } from "../sessionPullRequests";
 
@@ -14,7 +15,7 @@ describe("which pull request a card draws", () => {
     expect(needs).toEqual([0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 4]);
   });
   test("a watched pull request gh cannot read until the person signs in leads over a red one, and a rate limit does not", () => {
-    const watched = (problem: any): LinkedPr => ({ ...linked(2, "open"), face: "review_pending", watch: { looked_at: 1, ...(problem ? { problem } : {}) } });
+    const watched = (problem: any): LinkedPr => ({ ...linked(2, "open"), face: "review_pending", watch: { looked_at: Date.now(), ...(problem ? { problem } : {}) } });
     const red = { ...linked(1), face: "ci_red" };
     for (const problem of ["signed_out", "no_access"]) {
       expect(prNeed(watched(problem))).toBe(-1);
@@ -24,6 +25,15 @@ describe("which pull request a card draws", () => {
       expect(prNeed(watched(problem))).toBe(1);
       expect(chooseCardPrs(null, [red, watched(problem)]).lead?.number).toBe(1);
     }
+  });
+  test("a problem nobody repeated for half an hour is a machine gone off: the pull request no longer leads the card over a red one", () => {
+    const at = Date.now();
+    const said = (ago: number): LinkedPr => ({ ...linked(2, "open"), face: "review_pending", watch: { looked_at: at - ago, problem: "signed_out", problem_at: at - ago } });
+    const red = { ...linked(1), face: "ci_red" };
+    expect(prNeed(said(60_000), at)).toBe(-1);
+    expect(prNeed(said(LOOK_STALE_MS + 60_000), at)).toBe(1);
+    expect(chooseCardPrs(null, [red, said(LOOK_STALE_MS + 60_000)]).lead?.number).toBe(1);
+    expect(chooseCardPrs(null, [red, said(60_000)]).lead?.number).toBe(2);
   });
   test("a word nobody knows is plain open", () => {
     expect(prNeed({ ...linked(1), face: "weird" })).toBe(2);

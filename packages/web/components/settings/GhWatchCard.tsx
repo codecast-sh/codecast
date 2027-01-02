@@ -14,7 +14,7 @@ export function GhWatchCard({ d, now }: { d: Device; now: number }) {
   if (!gh) return null;
   const hover = gh.problem === "signed_out"
     ? t("Signs gh in on this machine, so codecast can read the pull requests you shepherd from it. It picks up within a minute.")
-    : t("Signs gh in, on this machine, with an account that can read the repository. It picks up within a minute.");
+    : t("Signs gh in, on this machine, with an account that can read the repository. Check the repository name too. It picks up within a minute.");
   return (
     <div data-gh-watch-card className="mt-2 space-y-2 rounded-md bg-sol-yellow/[0.07] p-3" title={hover}>
       <div className="text-meta font-medium text-sol-yellow">

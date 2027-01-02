@@ -4,7 +4,7 @@
 // scanning, so its card wears a single chip: the one that most needs something,
 // then "+N", which opens the whole list in the same order. Pure: the card, the
 // map card and the thread panel all read it.
-import { shepherdNeed } from "@codecast/shared/contracts/shepherdNeed";
+import { watchedNeed } from "@codecast/shared/contracts/shepherdNeed";
 import { watchNeedsPerson } from "@codecast/shared/contracts/watchedPr";
 import { shepherdLines, type StatusOthers } from "./prStatusOthers";
 import { showsCi, type LinkedPr } from "./sessionPullRequests";
@@ -18,8 +18,11 @@ export function prFaceKey(pr: LinkedPr): string {
   return pr.state;
 }
 
-/** How much a pull request needs, 0 (breaks) to 4 (settled): the order the server picks the card's primary by (contracts shepherdNeed). */
-export const prNeed = (pr: LinkedPr): number => shepherdNeed(prFaceKey(pr), watchNeedsPerson(pr.watch));
+/**
+ * How much a pull request needs, 0 (breaks) to 4 (settled): the order the server picks the card's primary by (contracts shepherdNeed).
+ * A watched one whose problem nobody repeated for half an hour is a machine gone off, which needs nobody: `now` is read only for one that has a problem.
+ */
+export const prNeed = (pr: LinkedPr, now?: number): number => watchedNeed(prFaceKey(pr), pr.watch?.problem ? watchNeedsPerson(pr.watch, now) : false);
 
 export type CardPrs = {
   /** The one the card draws. */

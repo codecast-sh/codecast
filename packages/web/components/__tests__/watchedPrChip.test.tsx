@@ -59,6 +59,16 @@ test("a rate limit and a machine that is off draw nothing on the card, and say s
   expect(html({ ...base, watch: { looked_at: now - 29 * 60_000 } })).not.toContain("Not checked lately");
 });
 
+test("a problem nobody repeated for half an hour is a machine that is off, on the card and in the panel alike", () => {
+  const stale = { looked_at: now - 5_000, problem: "signed_out" as const, problem_at: now - 31 * 60_000 };
+  const card = html({ ...base, watch: stale });
+  expect(card).not.toContain("data-watch-mark");
+  expect(card).toMatch(/title="[^"]*Not checked lately/);
+  const panel = renderToStaticMarkup(<MemoryRouter><PrStack prs={{ lead: { ...lead(), watch: stale }, all: [{ ...lead(), watch: stale }], more: 0 }} /></MemoryRouter>);
+  expect(panel).toContain(">machine off<");
+  expect(panel).not.toContain("data-watch-mark");
+});
+
 test("a pull request gh cannot find is said nowhere on the card", () => {
   const out = html({ ...base, watch: watchOf("not_found") });
   expect(out).not.toContain("data-watch-mark");
@@ -90,8 +100,12 @@ test("the panel says every stop in a word or two, dim, and only what the person 
   expect(stack(undefined)).not.toContain("data-watch");
 });
 
-test("the words carry the whole sentence on hover", () => {
-  expect(stack("rate_limited")).toContain('title="Polling stopped: GitHub is rate limiting this machine"');
+test("the words and the mark use the app's own tooltip, not the browser's title", () => {
+  // The chip beside them still names the stop in its own hover; the mark and the words carry no title of their own.
+  expect(stack("rate_limited")).toMatch(/title="[^"]*Polling stopped: GitHub is rate limiting this machine/);
+  expect(stack("rate_limited")).not.toMatch(/<span data-watch-words[^>]*title=/);
+  expect(stack("signed_out")).not.toMatch(/<a[^>]*data-watch-mark[^>]*title=/);
+  expect(stack("signed_out")).toMatch(/data-watch-mark="signed_out"[^>]*aria-label="Polling stopped: gh is signed out or not installed\. Open this machine&#x27;s settings"/);
 });
 
 test("in a stack the mark stands beside the button, which cannot hold a link", () => {

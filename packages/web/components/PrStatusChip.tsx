@@ -223,43 +223,43 @@ export function PrStack({ prs }: { prs: CardPrs }) {
   const behind = prs.all.slice(1, 3);
   return (
     <span className="shrink-0 inline-flex items-center gap-1">
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          data-pr-stack={total}
-          aria-label={`${total} pull requests`}
-          title={`${total} pull requests`}
-          className="group/stack shrink-0 inline-flex items-center gap-1 rounded hover:brightness-110"
-        >
-          <span className="relative inline-flex">
-            {behind.map((pr, i) => {
-              const accent = prFace(prFaceKey(pr)).accent;
-              const step = (behind.length - i) * 2;
-              return (
-                <span
-                  key={pr.id}
-                  aria-hidden
-                  className="absolute inset-0 rounded border transition-transform duration-150 ease-out"
-                  style={{ transform: `translate(${step}px, -${step}px)`, borderColor: accentSoft(accent, 30), background: "var(--sol-bg)", zIndex: i }}
-                />
-              );
-            })}
-            <span className="relative" style={{ zIndex: behind.length }}>{lead}</span>
-          </span>
-          <span className="pl-1 text-meta tabular-nums text-sol-text-dim group-hover/stack:text-sol-text-muted">+{total - 1}</span>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-1">
-        <div className="max-h-[min(22rem,60vh)] overflow-y-auto" data-pr-stack-list>
-          {prs.all.map((pr) => (
-            <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} watch={pr.watch} words onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="card" plain />} />
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
-    {mark}
-    <WatchWords say={say} />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-pr-stack={total}
+            aria-label={`${total} pull requests`}
+            title={`${total} pull requests`}
+            className="group/stack shrink-0 inline-flex items-center gap-1 rounded hover:brightness-110"
+          >
+            <span className="relative inline-flex">
+              {behind.map((pr, i) => {
+                const accent = prFace(prFaceKey(pr)).accent;
+                const step = (behind.length - i) * 2;
+                return (
+                  <span
+                    key={pr.id}
+                    aria-hidden
+                    className="absolute inset-0 rounded border transition-transform duration-150 ease-out"
+                    style={{ transform: `translate(${step}px, -${step}px)`, borderColor: accentSoft(accent, 30), background: "var(--sol-bg)", zIndex: i }}
+                  />
+                );
+              })}
+              <span className="relative" style={{ zIndex: behind.length }}>{lead}</span>
+            </span>
+            <span className="pl-1 text-meta tabular-nums text-sol-text-dim group-hover/stack:text-sol-text-muted">+{total - 1}</span>
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-1">
+          <div className="max-h-[min(22rem,60vh)] overflow-y-auto" data-pr-stack-list>
+            {prs.all.map((pr) => (
+              <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} watch={pr.watch} words onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="card" plain />} />
+            ))}
+          </div>
+        </PopoverContent>
+      </Popover>
+      {mark}
+      <WatchWords say={say} />
     </span>
   );
 }
