@@ -138,7 +138,7 @@ test("a part opens only what the person still holds, and the version sent is the
   const { values, ...row } = own.rows.find((r: any) => r.name === "personal");
   const other: any = await t.action(secrets.redactionPlan, { api_token: BEN_TOKEN });
   const got: any = await t.action(secrets.redactionPart, { user_id: other.user_id, refs: [{ ...row, ...values[0] }] });
-  expect(got).toEqual({ text: "", read: 1 });
+  expect(got).toMatchObject({ text: "", read: 1 });
 });
 
 test("one part that fails fails the reply", async () => {
@@ -166,8 +166,8 @@ test("a reply past what the server sends is refused, never cut", async () => {
   const whole = await redactionReply(ctx, { api_token: "x" }, request, "values");
   const text = await (whole as Response).text();
   expect(JSON.parse(text).values).toHaveLength(2);
-  expect(await ((await redactionReply(ctx, { api_token: "x" }, request, "values", text.length)) as Response).text()).toBe(text);
-  await expect(redactionReply(ctx, { api_token: "x" }, request, "values", text.length - 1)).rejects.toThrow("too long to send");
+  expect(await ((await redactionReply(ctx, { api_token: "x" }, request, "values", { sentMax: text.length })) as Response).text()).toBe(text);
+  await expect(redactionReply(ctx, { api_token: "x" }, request, "values", { sentMax: text.length - 1 })).rejects.toThrow("too long to send");
 });
 
 test("a long file's kept versions send each value once, however they fall across parts", async () => {
@@ -257,5 +257,158 @@ describe("the feed as digests", () => {
       expect(text).not.toContain("invented");
       expect(((await (await post(t, "redaction-digests", ANA_TOKEN)).json()) as any).digests).toHaveLength(1);
     } finally { delete process.env.VAULT_VALUES_FEED; }
+  });
+});
+
+describe("the digests in pages", () => {
+  const gzipAsked = () => new Request("https://x.test", { method: "POST", headers: { "Accept-Encoding": "gzip" } });
+  const jsonOf = async (res: any) => {
+    if (!(res instanceof Response)) return res;
+    const raw = new Uint8Array(await res.arrayBuffer());
+    return { ...JSON.parse(text8(res.headers.get("content-encoding") === "gzip" ? gunzipSync(raw) : raw)), sent: raw.length };
+  };
+  /** One page of a person's digests from the real functions, cut after `pageMax` bytes. */
+  const pageOf = async (t: any, token: string, from?: unknown, pageMax = 1) => {
+    const { redactionReply } = await import("./lib/redactionPages");
+    const ctx = { runAction: (fn: any, args: any) => t.action(fn, args) };
+    return jsonOf(await redactionReply(ctx, { api_token: token, pages: true, from }, gzipAsked(), "digests", { pageMax }));
+  };
+  const key = (as: any, name: string, more: object) => as.action(api.secrets.create, { name, kind: "key", payload: { value: `invented-value-of-${name}` }, ...more });
+
+  test("the pages together are the list sent whole, each under a salt of its own", async () => {
+    const { t, as, ana, acme } = await seed();
+    const { DigestMatcher } = await import("../../cli/src/digestMatcher");
+    // More values than one part is offered (PART_REFS), so that a page of one part is not all.
+    const names = Array.from({ length: 300 }, (_, i) => `k${i}`);
+    for (const name of names) await key(as(ana), name, { team_id: acme });
+    const pages: any[] = [];
+    for (let from: unknown; ; from = pages.at(-1).next) {
+      pages.push(await pageOf(t, ANA_TOKEN, from));
+      if (pages.at(-1).next === null) break;
+    }
+    expect(pages.length).toBe(2);
+    expect(new Set(pages.map((p) => p.salt)).size).toBe(2);
+    expect(new Set(pages.map((p) => p.version)).size).toBe(1);
+    const found = pages.flatMap((p) => { const m = DigestMatcher.of(p); return names.filter((n) => m.find(`invented-value-of-${n}`).some((h) => h.name === n)); });
+    expect(found.sort()).toEqual([...names].sort());
+
+    // A daemon that knows no pages is answered as ever: the whole list, and no word of a next page.
+    const whole: any = await (await t.fetch("/cli/vault/redaction-digests", { method: "POST", body: JSON.stringify({ api_token: ANA_TOKEN }) })).json();
+    expect(Object.keys(whole).sort()).toEqual(["digests", "salt", "version"]);
+    expect(whole.digests.map((d: any) => d.name).sort()).toEqual(pages.flatMap((p) => p.digests.map((d: any) => d.name)).sort());
+  }, 60_000);
+
+  test("whatever changes between two pages, every value that stayed is in one of them, and a place opens nothing of someone else's", async () => {
+    const { t, as, ana, acme } = await seed();
+    const { DigestMatcher } = await import("../../cli/src/digestMatcher");
+    const names = Array.from({ length: 300 }, (_, i) => `k${i}`);
+    for (const name of names) await key(as(ana), name, { team_id: acme });
+    await as(ana).action(api.secrets.rotate, { ref: "k0", payload: { value: "invented-second-value-of-k0" } });
+    const first = await pageOf(t, ANA_TOKEN);
+    const read = new Set(first.digests.map((d: any) => d.name));
+    // Entries on both sides of the cut go, a kept value runs out (which moves no version), and new ones come.
+    const gone = [names.find((n) => n !== "k0" && read.has(n))!, names.find((n) => n !== "k0" && !read.has(n))!];
+    await t.run(async (ctx: any) => {
+      for (const row of await ctx.db.query("secrets").collect()) if (gone.includes(row.name)) await ctx.db.delete(row._id);
+      const kept = (await ctx.db.query("secret_versions").collect())[0];
+      await ctx.db.patch(kept._id, { expires_at: Date.now() - 1 });
+    });
+    for (const n of ["new1", "new2", "new3"]) await key(as(ana), n, { team_id: acme });
+    const second = await pageOf(t, ANA_TOKEN, first.next);
+    expect(second.next).toBe(null);
+    const matchers = [first, second].map((p) => DigestMatcher.of(p));
+    const held = (n: string, value = `invented-value-of-${n}`) => matchers.some((m) => m.find(value).some((h) => h.name === n));
+    for (const n of names) if (n !== "k0" && !gone.includes(n)) expect([n, held(n)]).toEqual([n, true]);
+    expect(held("k0", "invented-second-value-of-k0")).toBe(true);
+    // The page opens its own part only, and the version has moved on for the daemon's next poll.
+    expect(second.digests.length).toBeLessThan(60);
+    expect(second.version).not.toBe(first.version);
+
+    await key(as(ana), "mine", { personal: true });
+    for (const from of [first.next, "", "0"]) {
+      const bens = await pageOf(t, BEN_TOKEN, from, 1e9);
+      expect(bens.digests.map((d: any) => d.name)).not.toContain("mine");
+      expect(DigestMatcher.of(bens).find("invented-value-of-mine")).toEqual([]);
+    }
+    expect((await pageOf(t, ANA_TOKEN, { at: 1 })).error).toContain("place");
+  }, 60_000);
+
+  test("a list past what one reply may carry is refused whole and loads in pages", async () => {
+    const { redactionReply } = await import("./lib/redactionPages");
+    let refs = 14;
+    // Random, as digests are: about 2 MB of each part is left after compression.
+    const text = (n: number) => JSON.stringify({ name: `n${n}`, value: Buffer.from(crypto.getRandomValues(new Uint8Array(65_536))).toString("base64") });
+    const part = (n: string) => Array.from({ length: 32 }, () => text(Number(n))).join("\n");
+    const ctx = {
+      runAction: async (_: unknown, args: any) =>
+        args.refs ? { text: part(args.refs[0].value_enc), read: 1 } : { user_id: "u", version: "1", rows: Array.from({ length: refs }, (_, i) => ({ id: `s${10 + i}`, name: `n${i}`, kind: "file", workspace: "w", values: [{ value_enc: String(i) }] })) },
+    };
+    await expect(redactionReply(ctx, { api_token: "x" }, gzipAsked(), "digests")).rejects.toThrow("too long to send");
+    const pages: any[] = [];
+    for (let from: unknown; ; from = pages.at(-1).next) {
+      pages.push(await jsonOf(await redactionReply(ctx, { api_token: "x", pages: true, from }, gzipAsked(), "digests")));
+      if (pages.at(-1).next === null) break;
+    }
+    expect(pages.length).toBe(2);
+    for (const p of pages) expect(p.sent).toBeLessThan(20 * 1024 * 1024);
+    expect(pages.reduce((n, p) => n + p.sent, 0)).toBeGreaterThan(20 * 1024 * 1024);
+    expect(pages.flatMap((p) => p.digests.map((d: any) => d.name))).toEqual(Array.from({ length: refs * 32 }, (_, i) => `n${Math.floor(i / 32)}`));
+
+    // The list as it was on 2027-01-02, 15.6 MB, is still one page.
+    refs = 7;
+    const today = await jsonOf(await redactionReply(ctx, { api_token: "x", pages: true }, gzipAsked(), "digests"));
+    expect(today.sent).toBeGreaterThan(15_000_000);
+    expect([today.next, today.digests.length]).toEqual([null, refs * 32]);
+  }, 60_000);
+
+  test.each([["gzip", 7, 16], ["plain", 5, 12]] as const)("a %s page just short of its end leaves a part too large for it to the next page", async (how, before, pageEnd) => {
+    const { redactionReply } = await import("./lib/redactionPages");
+    const MIB = 1024 * 1024;
+    const wire = how === "gzip" ? 0.785 : 1; // what of random base64 is left to send
+    const line = (n: number, bytes: number) => JSON.stringify({ name: `n${n}`, value: Buffer.from(crypto.getRandomValues(new Uint8Array(Math.round((bytes / wire) * 0.75)))).toString("base64") });
+    // Filled to just under where a page asks for no more, then parts as large as a dense file's.
+    const sizes = [...Array(before).fill(((pageEnd - 0.3) * MIB) / before), 8.5 * MIB, 8.5 * MIB, 1000];
+    const ctx = {
+      runAction: async (_: unknown, args: any) =>
+        args.refs
+          ? { text: Array.from({ length: 64 }, () => line(Number(args.refs[0].value_enc), sizes[args.refs[0].value_enc]! / 64)).join("\n"), read: 1 }
+          : { user_id: "u", version: "1", rows: sizes.map((_, i) => ({ id: `s${10 + i}`, name: `n${i}`, kind: "file", workspace: "w", values: [{ value_enc: String(i) }] })) },
+    };
+    const request = () => (how === "gzip" ? gzipAsked() : new Request("https://x.test", { method: "POST" }));
+    const pages: any[] = [];
+    for (let from: unknown; ; from = pages.at(-1).next) {
+      pages.push(await jsonOf(await redactionReply(ctx, { api_token: "x", pages: true, from }, request(), "digests")));
+      if (pages.at(-1).next === null) break;
+    }
+    expect(pages[0].sent).toBeGreaterThan((pageEnd - 1) * MIB);
+    expect(pages[0].sent).toBeLessThan(pageEnd * MIB);
+    for (const p of pages) expect(p.sent).toBeLessThan(20 * MIB);
+    // Every value once, in order, none lost or repeated at a cut.
+    expect(pages.flatMap((p) => p.digests.map((d: any) => d.name))).toEqual(sizes.flatMap((_, i) => Array(64).fill(`n${i}`)));
+  }, 60_000);
+
+  test("a page filled to the last byte still has room for its end", async () => {
+    const { redactionReply } = await import("./lib/redactionPages");
+    const ctx = {
+      runAction: async (_: unknown, args: any) =>
+        args.refs ? { text: JSON.stringify({ name: "n", value: "x".repeat(40) }), read: 1 } : { user_id: "u", version: "1", rows: Array.from({ length: 30 }, (_, i) => ({ id: `s${10 + i}`, name: "n", kind: "file", workspace: "w", values: [{ value_enc: String(i) }] })) },
+    };
+    for (let sentMax = 1_000; sentMax < 1_070; sentMax++) {
+      let [from, count] = [undefined as string | undefined, 0];
+      do {
+        const page = await jsonOf(await redactionReply(ctx, { api_token: "x", pages: true, from }, new Request("https://x.test", { method: "POST" }), "digests", { sentMax }));
+        expect(page.sent).toBeLessThanOrEqual(sentMax);
+        count += page.digests.length;
+        from = page.next;
+      } while (from);
+      expect(count).toBe(30);
+    }
+  });
+
+  test("the reply's header names steps and times, never a secret", async () => {
+    const { t, as, ana, acme } = await seed();
+    await key(as(ana), "quite-a-name", { team_id: acme });
+    const res = await t.fetch("/cli/vault/redaction-digests", { method: "POST", body: JSON.stringify({ api_token: ANA_TOKEN }) });
+    expect(res.headers.get("server-timing")).toMatch(/^plan;dur=\d+, parts;dur=\d+;desc="1 of 1 refs", access;dur=\d+, load;dur=\d+, open;dur=\d+$/);
   });
 });

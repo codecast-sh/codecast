@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { digestKey, newDigestSalt, redactionDigests } from "@codecast/shared/contracts/valueDigest";
 import { vaultRedactionSource } from "./redactionSource.js";
 
 const SITE = "https://backend.test";
@@ -144,5 +145,64 @@ describe("vault redaction source", () => {
       expect(line).not.toContain(secret);
       expect(line).not.toContain("second-Value-889900");
     }
+  });
+});
+
+describe("the digests in pages", () => {
+  const valueOf = (n: number) => `made-up-Pw-${n}-xq7731`;
+  const page = (version: string, n: number, next?: unknown) => {
+    const salt = newDigestSalt();
+    return { version, salt, digests: [{ name: `s${n}`, value: redactionDigests(valueOf(n), digestKey(salt)) }], ...(next === undefined ? {} : { next }) };
+  };
+  /** A server that answers each ask for digests with the next of `answers`; `asked` holds what each ask said. */
+  const paged = (answers: Array<unknown>) => {
+    const asked: any[] = [];
+    const server = { version: "v1" };
+    const logs: string[] = [];
+    const fetch = (async (url: string, init: RequestInit) => {
+      if (url.endsWith("/redaction-version")) return Response.json({ version: server.version });
+      asked.push(JSON.parse(String(init.body)));
+      const answer = answers.shift();
+      if (answer instanceof Error) throw answer;
+      return Response.json(answer);
+    }) as unknown as typeof globalThis.fetch;
+    const src = vaultRedactionSource({ endpoint: () => ({ siteUrl: SITE, apiToken: "tok" }), log: (l) => logs.push(l), fetch });
+    const holds = (n: number) => !!src.digests()?.find(`see ${valueOf(n)}`).length;
+    return { src, asked, logs, holds, server };
+  };
+
+  test("each page is asked for where the last one ends, and the list holds them all", async () => {
+    const from = "place-7";
+    const { src, asked, holds } = paged([page("v1", 1, from), page("v1", 2, null)]);
+    expect(await src.refresh()).toBe(true);
+    expect(asked).toEqual([{ api_token: "tok", pages: true }, { api_token: "tok", pages: true, from }]);
+    expect([holds(1), holds(2), holds(3), src.settled()]).toEqual([true, true, false, true]);
+  });
+
+  test("a server from before the pages is believed whole, also when it takes over between two pages", async () => {
+    const old = paged([page("v1", 1)]);
+    expect(await old.src.refresh()).toBe(true);
+    expect([old.asked.length, old.holds(1)]).toEqual([1, true]);
+    const mid = paged([page("v1", 1, "a"), page("v1", 2)]);
+    expect(await mid.src.refresh()).toBe(true);
+    expect([mid.holds(1), mid.holds(2)]).toEqual([false, true]);
+  });
+
+  test("a page that fails leaves the list unread: nothing is settled, and the next poll asks again", async () => {
+    const t = paged([page("v1", 1, "a"), new TypeError("fetch failed"), page("v1", 1, "a"), page("v1", 2, null)]);
+    expect(await t.src.refresh()).toBe(false);
+    expect([t.src.settled(), t.src.digests()]).toEqual([false, null]);
+    expect(await t.src.refresh()).toBe(true);
+    expect([t.src.settled(), t.holds(1), t.holds(2)]).toEqual([true, true, true]);
+  });
+
+  test("a list that changed between its pages still completes, and the next poll reads it again", async () => {
+    const t = paged([page("v1", 1, "a"), page("v2", 2, null), page("v2", 3, null)]);
+    expect(await t.src.refresh()).toBe(true);
+    expect([t.src.settled(), t.holds(1), t.holds(2)]).toEqual([true, true, true]);
+    t.server.version = "v2";
+    expect(await t.src.refresh()).toBe(true);
+    expect([t.asked.length, t.holds(3)]).toEqual([3, true]);
+    expect(await t.src.refresh()).toBe(false);
   });
 });

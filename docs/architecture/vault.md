@@ -223,7 +223,16 @@ inherit this.
   length, two rolling hashes and a SHA-256 tag for each form of each value
   (`shared/contracts/valueDigest.ts`), and the daemon slides them over a text
   (`cli/src/digestMatcher.ts`). A value under 16 characters is hashed whole, so
-  no part of it can be tried alone. A daemon from before the digests still asks
+  no part of it can be tried alone. One HTTP reply carries at most 20 MiB, so the
+  daemon asks for the list in pages (`pages: true`, `lib/redactionPages.ts`).
+  Each page is a reply of its own: its own salt, and its own look at what the
+  user may hold, and it opens only its own part of the list. Pages go out in
+  an order no change moves (entry id, then value id) and each names the place
+  the next one continues from, so a change between two pages drops no other
+  value and never makes the daemon begin again. It uses none until it has all,
+  under the first page's version, so its next poll picks the change up. The
+  reply's `Server-Timing` header says how long each step took, in counts and
+  milliseconds only. A daemon from before the digests still asks
   `/cli/vault/redaction-values` for the values themselves; set
   `VAULT_VALUES_FEED=off` on the backend once no such daemon is left, and that
   route refuses (never with 404, which a daemon reads as "no Vault"). Each value is matched as written, JSON-escaped, base64 and
