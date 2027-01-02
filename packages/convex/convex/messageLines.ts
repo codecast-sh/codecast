@@ -1,7 +1,7 @@
 // A message named by its session and line (`jx72x09:3091`, the numbering
 // `cast read` prints) resolved to the message itself, for the web's message
 // pill and card. Lines count a session's non-empty messages from the start,
-// so finding one means scanning up to it; this action steps the scan
+// so finding one means scanning up to it from the nearest saved mark; this action steps the scan
 // (conversations.scanLinesForViewer) until every asked line is found. It is
 // its own small module so a call does not load conversations.ts.
 import { v } from "convex/values";
@@ -9,6 +9,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { action } from "./functions";
 import { internal } from "./_generated/api";
 import type { ScanCursor } from "./lib/conversationRead";
+import { MARK_AFTER_STEPS } from "./lib/lineMarks";
 
 /** Lines one call resolves at most; a page citing more asks again. */
 const MAX_LINES = 200;
@@ -39,7 +40,10 @@ export const resolve = action({
       if (res.error) return { conversation_id: null, ids: {} };
       conversationId = res.conversation_id;
       for (const f of res.found) ids[String(f.line)] = f.id;
-      if (!res.cursor) break;
+      if (!res.cursor) {
+        if (step + 1 >= MARK_AFTER_STEPS) await ctx.scheduler.runAfter(0, internal.lineMarks.extend, { conversation_id: res.conversation_id });
+        break;
+      }
       after = res.cursor;
       nextLine = res.next_line;
     }

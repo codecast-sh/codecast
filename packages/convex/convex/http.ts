@@ -615,6 +615,7 @@ http.route({
         {
           scan: (stepArgs) => ctx.runQuery(internal.conversations.scanConversationLines, stepArgs),
           fetch: (stepArgs) => ctx.runQuery(internal.conversations.readConversationLines, stepArgs),
+          mark: (id) => ctx.scheduler.runAfter(0, internal.lineMarks.extend, { conversation_id: id as any }),
         },
         { api_token, conversation_id, start_line, end_line, full_content, around_message_id, context, include_file_changes, tail: typeof tail === "number" ? tail : undefined, grep: typeof grep === "string" && grep.trim() ? grep : undefined },
       );

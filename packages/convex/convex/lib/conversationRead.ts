@@ -7,6 +7,9 @@ import { countMatches } from "@codecast/shared/search";
 import { isCompactionSummaryMessage } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
+import { approxMessageBytes } from "../userMessagesFilter";
+import { lineMarks, MARK_AFTER_STEPS, markBefore, type LineMark } from "./lineMarks";
 
 /**
  * A row a compaction writes: its boundary, its summary, and Claude Code's
@@ -123,6 +126,69 @@ export async function scanResumePosition(ctx: { db: any }, conversationId: Id<"c
   return { timestamp: row?.timestamp ?? after.creation_time, creation_time: after.creation_time };
 }
 
+/**
+ * Stream a conversation's message rows from a resume point, so only one row
+ * body is in the heap at a time, until READ_STEP_BYTES have been read or
+ * `visit` returns true. Returns where the next step resumes, or undefined once
+ * the last row is read.
+ */
+export async function streamMessageRows(
+  ctx: QueryCtx,
+  conversationId: Id<"conversations">,
+  after: ScanCursor | undefined,
+  order: "asc" | "desc",
+  visit: (m: Doc<"messages">) => boolean | void,
+): Promise<ScanCursor | undefined> {
+  const from = after && (await scanResumePosition(ctx, conversationId, after));
+  const asc = order === "asc";
+  const range = (bound: (q: any) => any) =>
+    ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => bound(q.eq("conversation_id", conversationId))).order(order);
+  // by_conversation_timestamp orders by (timestamp, _creationTime): a resume
+  // reads the rest of the cursor's timestamp from its creation time on, then
+  // every later (or, newest first, earlier) timestamp.
+  const segments = !from
+    ? [range((q) => q)]
+    : [
+        range((q) => {
+          const at = q.eq("timestamp", from.timestamp);
+          return asc ? at.gte("_creationTime", from.creation_time) : at.lte("_creationTime", from.creation_time);
+        }),
+        range((q) => (asc ? q.gt("timestamp", from.timestamp) : q.lt("timestamp", from.timestamp))),
+      ];
+  let bytes = 0;
+  let last: ScanPosition | undefined = from;
+  let samePosition = after?.skip ?? 0;
+  let toSkip = after?.skip ?? 0;
+  for (const rows of segments) {
+    for await (const m of rows) {
+      const at: ScanPosition = { timestamp: m.timestamp, creation_time: m._creationTime };
+      if (toSkip > 0 && from && comparePosition(at, from) === 0) {
+        toSkip--;
+        continue;
+      }
+      toSkip = 0;
+      samePosition = last && comparePosition(at, last) === 0 ? samePosition + 1 : 1;
+      last = at;
+      bytes += approxMessageBytes(m as any);
+      if (visit(m) === true || bytes >= READ_STEP_BYTES) return { ...at, skip: samePosition };
+    }
+  }
+  return undefined;
+}
+
+/** The saved mark a read from `from` can start at: before that line, or before the window around the anchor. */
+export async function markForRead(ctx: QueryCtx, conversationId: Id<"conversations">, from: number | "anchor", anchorId?: string): Promise<LineMark | undefined> {
+  const marks = await lineMarks(ctx, conversationId);
+  if (!marks.length) return undefined;
+  const id = anchorId === undefined ? null : ctx.db.normalizeId("messages", anchorId);
+  const anchor = id && (await ctx.db.get(id));
+  // The scan must still meet the anchor, so it starts before it.
+  const before = anchor?.conversation_id === conversationId ? anchor.timestamp : undefined;
+  if (from !== "anchor") return markBefore(marks, from - 1, before);
+  const nearest = before === undefined ? undefined : markBefore(marks, Infinity, before);
+  return nearest && markBefore(marks, nearest.line - READ_PAGE_SIZE, before);
+}
+
 type ReadSteps = {
   scan: (args: {
     api_token: string;
@@ -132,7 +198,10 @@ type ReadSteps = {
     around_message_id?: string;
     include_file_changes?: boolean;
     grep?: string;
+    from_line?: number | "anchor";
   }) => Promise<any>;
+  /** Save line marks along a conversation whose read took a long scan. */
+  mark?: (conversationId: string) => Promise<unknown>;
   fetch: (args: {
     api_token: string;
     conversation_id: string;
@@ -162,12 +231,15 @@ export function messageHasFindTerms(
 /**
  * Scan steps until `enough` says the ids cover what the read needs, or the
  * last row is read. The first step carries the header and the file changes.
+ * `offset` is how many lines a saved mark let the scan pass over: ids[0] is
+ * line offset + 1. A long scan asks for marks, so the next read starts nearer.
  */
 async function scanLines(
   steps: ReadSteps,
   args: ReadRangeArgs,
   newestFirst: boolean,
-  enough: (ids: string[], anchorIndex: number | undefined, matches: number[], compaction: number[]) => boolean,
+  enough: (ids: string[], anchorIndex: number | undefined, matches: number[], compaction: number[], offset: number) => boolean,
+  fromLine?: number | "anchor",
 ) {
   const ids: string[] = [];
   // Indexes into `ids` of the rows holding args.grep.
@@ -177,7 +249,8 @@ async function scanLines(
   let head: any;
   let anchorIndex: number | undefined;
   let after: ScanCursor | undefined;
-  for (;;) {
+  let offset = 0;
+  for (let taken = 1; ; taken++) {
     const step = await steps.scan({
       api_token: args.api_token,
       // Every step after the first names the conversation the first one
@@ -188,16 +261,20 @@ async function scanLines(
       around_message_id: anchorIndex === undefined ? args.around_message_id : undefined,
       include_file_changes: head ? undefined : args.include_file_changes,
       grep: args.grep,
+      from_line: head ? undefined : fromLine,
     });
     if (step?.error) return { error: step };
+    if (!head) offset = step.line_offset ?? 0;
     head ??= step;
     if (step.anchor_index !== undefined && anchorIndex === undefined) anchorIndex = ids.length + step.anchor_index;
     for (const i of step.matches ?? []) matches.push(ids.length + i);
     for (const i of step.compaction ?? []) compaction.push(ids.length + i);
     ids.push(...step.ids);
-    if (!step.cursor) return { ids, head, anchorIndex, matches, compaction, complete: true };
     after = step.cursor;
-    if (enough(ids, anchorIndex, matches, compaction)) return { ids, head, anchorIndex, matches, compaction, complete: false };
+    if (!after || enough(ids, anchorIndex, matches, compaction, offset)) {
+      if (!newestFirst && taken >= MARK_AFTER_STEPS) await steps.mark?.(head.conversation.id);
+      return { ids, head, anchorIndex, matches, compaction, offset, complete: !after };
+    }
   }
 }
 
@@ -233,9 +310,9 @@ function pinnedTo(args: ReadRangeArgs, head: any): ReadRangeArgs {
  * Read a range of a conversation in steps that each stay under a byte budget.
  *
  * Line numbers count only non-empty messages, so the lines cannot be found
- * without reading the rows before them. The scan steps return just the ids of
- * the non-empty rows, and stop as soon as the range (and the anchor) is
- * reached. The fetch steps then load only the rows in the range.
+ * without reading the rows before them, back to the nearest saved mark. The
+ * scan steps return just the ids of the non-empty rows, and stop as soon as
+ * the range (and the anchor) is reached. The fetch steps then load only the rows in the range.
  *
  * A tail read scans newest first and stops after N messages. When that scan
  * reaches the first row the lines carry their true numbers; otherwise the
@@ -269,34 +346,39 @@ export async function readConversationRange(steps: ReadSteps, args: ReadRangeArg
     // match past the page is found, so the reply can say more follow.
     const start = Math.max(1, args.start_line ?? 1);
     const end = args.end_line ?? Infinity;
-    const inRange = (matches: number[]) => matches.filter((i) => i + 1 >= start && i + 1 <= end);
-    const scan = await scanLines(steps, { ...args, around_message_id: undefined }, false, (ids, _a, matches) =>
-      ids.length >= end || inRange(matches).length > READ_GREP_MAX);
+    const inRange = (matches: number[], offset: number) => matches.filter((i) => offset + i + 1 >= start && offset + i + 1 <= end);
+    const scan = await scanLines(steps, { ...args, around_message_id: undefined }, false, (ids, _a, matches, _c, offset) =>
+      offset + ids.length >= end || inRange(matches, offset).length > READ_GREP_MAX, start > 1 ? start : undefined);
     if ("error" in scan) return scan.error;
-    const hits = inRange(scan.matches);
+    const { offset } = scan;
+    const scanned = offset + scan.ids.length;
+    const hits = inRange(scan.matches, offset);
     const shown = hits.slice(0, READ_GREP_MAX);
-    const fetched = await fetchLines(steps, pinnedTo(args, scan.head), shown.map((i) => scan.ids[i]), 0, shown.map((i) => i + 1));
+    const fetched = await fetchLines(steps, pinnedTo(args, scan.head), shown.map((i) => scan.ids[i]), 0, shown.map((i) => offset + i + 1));
     if ("error" in fetched) return fetched.error;
-    const count = scan.complete ? scan.ids.length : Math.max(scan.ids.length, scan.head.conversation.message_count ?? 0);
+    const count = scan.complete ? scanned : Math.max(scanned, scan.head.conversation.message_count ?? 0);
     return {
       conversation: { ...scan.head.conversation, message_count: count, message_count_exact: scan.complete },
       messages: fetched.messages,
-      grep: { matches: shown.length, searched: Math.max(0, Math.min(scan.ids.length, end) - start + 1), more: hits.length > shown.length },
+      grep: { matches: shown.length, searched: Math.max(0, Math.min(scanned, end) - start + 1), more: hits.length > shown.length },
     };
   }
 
   const anchorPending = (anchorIndex: number | undefined) => args.around_message_id !== undefined && anchorIndex === undefined;
-  const scan = await scanLines(steps, args, false, (ids, anchorIndex) =>
-    ids.length >= readRange(Infinity, args, anchorIndex === undefined ? undefined : anchorIndex + 1).lastLine && !anchorPending(anchorIndex));
+  const noRange = args.start_line === undefined && args.end_line === undefined;
+  const fromLine = args.start_line !== undefined && args.start_line > 1 ? args.start_line : noRange && args.around_message_id !== undefined ? "anchor" : undefined;
+  const scan = await scanLines(steps, args, false, (ids, anchorIndex, _m, _c, offset) =>
+    offset + ids.length >= readRange(Infinity, args, anchorIndex === undefined ? undefined : offset + anchorIndex + 1).lastLine && !anchorPending(anchorIndex), fromLine);
   if ("error" in scan) return scan.error;
-  const { ids, head, anchorIndex, complete } = scan;
+  const { ids, head, anchorIndex, offset, complete } = scan;
+  const scanned = offset + ids.length;
 
   // An anchor on an empty row snaps to the next visible line, or the last one.
-  const targetLine = anchorIndex === undefined || ids.length === 0 ? undefined : Math.min(anchorIndex, ids.length - 1) + 1;
+  const targetLine = anchorIndex === undefined || scanned === 0 ? undefined : Math.min(offset + anchorIndex + 1, scanned);
   // The stored count includes empty rows; it stands in only when the scan stopped early.
-  const count = complete ? ids.length : Math.max(ids.length, head.conversation.message_count ?? 0);
+  const count = complete ? scanned : Math.max(scanned, head.conversation.message_count ?? 0);
   const { startLine, lastLine } = readRange(count, args, targetLine);
-  const fetched = await fetchLines(steps, pinnedTo(args, head), ids.slice(startLine - 1, Math.min(lastLine, ids.length)), startLine);
+  const fetched = await fetchLines(steps, pinnedTo(args, head), ids.slice(startLine - 1 - offset, Math.max(0, Math.min(lastLine, scanned) - offset)), startLine);
   if ("error" in fetched) return fetched.error;
 
   const { file_changes, file_changes_truncated } = head;

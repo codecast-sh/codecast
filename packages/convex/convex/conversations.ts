@@ -174,7 +174,8 @@ import {
   type ParsedTerms,
 } from "./searchCore";
 import { MIRROR_WINDOW_MS } from "./searchMirror";
-import { READ_PAGE_SIZE, READ_STEP_BYTES, comparePosition, isCompactionRow, earlySummaryPlacer, messageHasFindTerms, scanCursorValidator, scanResumePosition, type ScanCursor, type ScanPosition } from "./lib/conversationRead";
+import { READ_PAGE_SIZE, READ_STEP_BYTES, isCompactionRow, earlySummaryPlacer, markForRead, messageHasFindTerms, scanCursorValidator, streamMessageRows, type ScanCursor } from "./lib/conversationRead";
+import { pastMark } from "./lib/lineMarks";
 import { addEvidence, emptyEvidence, parseSearchTerms as parseFindTerms, parseSessionQuery, relevanceTier, snippetAround, stripWrapperTags, type SessionQuery } from "@codecast/shared/search";
 import { narrowByOperators, type OperatorCandidate, type OperatorScope } from "./sessionQuerySearch";
 import { requireUser } from "./lib/auth";
@@ -5131,56 +5132,6 @@ export async function readableConversationAs(ctx: QueryCtx, authUserId: Id<"user
   return { conv, user };
 }
 
-/**
- * Stream a conversation's message rows from a resume point, so only one row
- * body is in the heap at a time, until READ_STEP_BYTES have been read or
- * `visit` returns true. Returns where the next step resumes, or undefined once
- * the last row is read.
- */
-export async function streamMessageRows(
-  ctx: QueryCtx,
-  conversationId: Id<"conversations">,
-  after: ScanCursor | undefined,
-  order: "asc" | "desc",
-  visit: (m: Doc<"messages">) => boolean | void,
-): Promise<ScanCursor | undefined> {
-  const from = after && (await scanResumePosition(ctx, conversationId, after));
-  const asc = order === "asc";
-  const range = (bound: (q: any) => any) =>
-    ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => bound(q.eq("conversation_id", conversationId))).order(order);
-  // by_conversation_timestamp orders by (timestamp, _creationTime): a resume
-  // reads the rest of the cursor's timestamp from its creation time on, then
-  // every later (or, newest first, earlier) timestamp.
-  const segments = !from
-    ? [range((q) => q)]
-    : [
-        range((q) => {
-          const at = q.eq("timestamp", from.timestamp);
-          return asc ? at.gte("_creationTime", from.creation_time) : at.lte("_creationTime", from.creation_time);
-        }),
-        range((q) => (asc ? q.gt("timestamp", from.timestamp) : q.lt("timestamp", from.timestamp))),
-      ];
-  let bytes = 0;
-  let last: ScanPosition | undefined = from;
-  let samePosition = after?.skip ?? 0;
-  let toSkip = after?.skip ?? 0;
-  for (const rows of segments) {
-    for await (const m of rows) {
-      const at: ScanPosition = { timestamp: m.timestamp, creation_time: m._creationTime };
-      if (toSkip > 0 && from && comparePosition(at, from) === 0) {
-        toSkip--;
-        continue;
-      }
-      toSkip = 0;
-      samePosition = last && comparePosition(at, last) === 0 ? samePosition + 1 : 1;
-      last = at;
-      bytes += approxMessageBytes(m as any);
-      if (visit(m) === true || bytes >= READ_STEP_BYTES) return { ...at, skip: samePosition };
-    }
-  }
-  return undefined;
-}
-
 /** The conversation among those sharing `ref`'s short id that holds
  *  `messageId`, when the caller can read it; otherwise `resolved` unchanged. */
 async function conversationHoldingMessage(
@@ -5233,6 +5184,10 @@ export const scanConversationLines = internalQuery({
     newest_first: v.optional(v.boolean()),
     // Anchor on a message (its Convex _id, as in the web's `#msg-<id>` links).
     around_message_id: v.optional(v.string()),
+    // The first line the read wants, or "anchor" for the window around
+    // around_message_id: the scan may start at a saved mark before it
+    // (lib/lineMarks.ts) and then says how many lines it passed over.
+    from_line: v.optional(v.union(v.number(), v.literal("anchor"))),
     // Also return the conversation's materialized file changes (Edit/Write
     // calls plus disk-observed Bash changes); `cast diff` folds them into its tree.
     include_file_changes: v.optional(v.boolean()),
@@ -5256,22 +5211,26 @@ export const scanConversationLines = internalQuery({
     // Which of `ids` a compaction wrote (a tail read skips a trailing one).
     const compaction: number[] = [];
     let anchorIndex: number | undefined;
-    let firstUserMessage = "";
-    let scanned = 0;
-    const cursor = await streamMessageRows(ctx, conv._id, after, args.newest_first ? "desc" : "asc", (m) => {
+    const mark = !after && !args.newest_first && args.from_line !== undefined
+      ? await markForRead(ctx, conv._id, args.from_line, args.around_message_id) : undefined;
+    const cursor = await streamMessageRows(ctx, conv._id, mark ? pastMark(mark) : after, args.newest_first ? "desc" : "asc", (m) => {
       if (m._id === args.around_message_id) anchorIndex = ids.length;
       if (isNonEmptyMessage(m)) {
         if (findTerms?.length && messageHasFindTerms(m, findTerms)) matches.push(ids.length);
         if (args.newest_first && isCompactionRow(m)) compaction.push(ids.length);
         ids.push(m._id);
       }
-      // The title falls back to the first user prompt among the first rows.
-      if (!after && !args.newest_first && !firstUserMessage && scanned < 10 && m.role === "user" && !m.tool_results?.length) {
-        const text = m.content?.trim();
-        if (text) firstUserMessage = text.length > 120 ? `${clipText(text, 120)}...` : text;
-      }
-      scanned++;
     });
+    // The title falls back to the first user prompt among the first rows.
+    let title = after ? undefined : conv.title;
+    if (!after && !args.newest_first && !title) {
+      let scanned = 0;
+      await streamMessageRows(ctx, conv._id, undefined, "asc", (m) => {
+        const text = m.role === "user" && !m.tool_results?.length ? m.content?.trim() : undefined;
+        if (text) title = text.length > 120 ? `${clipText(text, 120)}...` : text;
+        return !!text || ++scanned >= 10;
+      });
+    }
 
     return {
       ids,
@@ -5279,10 +5238,11 @@ export const scanConversationLines = internalQuery({
       ...(args.newest_first ? { compaction } : {}),
       anchor_index: anchorIndex,
       cursor,
+      ...(mark ? { line_offset: mark.line } : {}),
       ...(after ? {} : {
         conversation: {
           id: conv._id,
-          title: conv.title || firstUserMessage || (conv.slug ? formatSlugAsTitle(conv.slug) : null) || "New Session",
+          title: title || (conv.slug ? formatSlugAsTitle(conv.slug) : null) || "New Session",
           agent_type: conv.agent_type || "claude_code",
           project_path: conv.project_path || null,
           message_count: conv.message_count || 0,
@@ -5320,8 +5280,9 @@ export const scanLinesForViewer = internalQuery({
     const wanted = new Set(args.lines);
     const last = Math.max(0, ...args.lines);
     const found: { line: number; id: string }[] = [];
-    let line = args.next_line ?? 1;
-    const cursor = await streamMessageRows(ctx, access.conv._id, args.after, "asc", (m) => {
+    const mark = args.after ? undefined : await markForRead(ctx, access.conv._id, Math.min(...args.lines));
+    let line = mark ? mark.line + 1 : args.next_line ?? 1;
+    const cursor = await streamMessageRows(ctx, access.conv._id, mark ? pastMark(mark) : args.after, "asc", (m) => {
       if (!isNonEmptyMessage(m)) return;
       if (wanted.has(line)) found.push({ line, id: m._id });
       line++;
