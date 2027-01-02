@@ -4497,10 +4497,10 @@ const ConversationViewInner = (
           onConfirm={confirmGoal}
         />
       )}
-      {ownerComposerMounted && canAnswerSession && !guest && !decisionItem && (
-        <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
-      )}
     </div>
+  ) : null;
+  const continueAction = conversation && ownerComposerMounted && canAnswerSession && !guest && !decisionItem ? (
+    <ContinueSession id={conversation._id.toString()} send={handleSendInlineMessage} />
   ) : null;
   const threadStatePanel = conversation ? (
     <ThreadStatePanel
@@ -4531,7 +4531,7 @@ const ConversationViewInner = (
         )}
         <CollabRequestBanner conversationId={conversation._id.toString()} />
         {composerNode}
-      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
+      </>} composerPlaceholder={mate?.placeholder ?? newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder} skills={mate ? undefined : newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={mate || onSendOverride ? undefined : threadStatePanel} statusAction={mate || onSendOverride ? undefined : continueAction} goalNode={mate || onSendOverride ? undefined : goalPanel} branchControl={!mate && forkFamily && !newSessionPage && !onSendOverride ? (
         <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
       ) : undefined} branchMapNode={!mate && treePopoverOpen ? (
         <ForkMapBox
