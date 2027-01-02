@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatSendOrigin, commentSession, personEnv, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
+import { chatSendOrigin, commentSession, personEnv, RUN_CONVERSATION_ENV, runByPerson, SESSION_ID_KEYS, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
 
 describe("chatSendOrigin", () => {
   test.each([
@@ -92,4 +92,10 @@ describe("commentSession", () => {
     expect(commentSession("found", {})).toBe("found");
     expect(commentSession(null, { CODECAST_RUN_CONVERSATION_ID: "" })).toBeNull();
   });
+});
+
+test("runByPerson: a terminal, and never an agent's shell", () => {
+  expect(runByPerson({}, true)).toBe(true);
+  expect(runByPerson({}, false)).toBe(false);
+  for (const key of [...SESSION_ID_KEYS, RUN_CONVERSATION_ENV]) expect(runByPerson({ [key]: "s" }, true)).toBe(false);
 });

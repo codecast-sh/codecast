@@ -44,7 +44,7 @@ test("a person's kill names them, and one made from a session names that session
 test("a kill from the web and a close are recorded as the person's", async () => {
   const a = await station();
   await a.asUser.mutation(api.conversations.killSession, { conversation_id: a.hand, mark_completed: true });
-  expect((await a.read()).stopped).toMatchObject({ cause: "killSession", by: "Ada" });
+  expect((await a.read()).stopped).toMatchObject({ cause: "web:killSession", by: "Ada" });
 
   const b = await station();
   const at = Date.now();

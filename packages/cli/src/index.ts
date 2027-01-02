@@ -24,7 +24,7 @@ import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from
 import { READY_LIST_LIMIT, buildTaskClaimBody, buildTaskStartBody, foldStaleTasks, groupTasksByAssignee, listAssigneeFilter, readyCountLine, startedLines, taskHintBody, unboundStartLine, unclaimedLine, underTarget } from "./taskClaim.js";
 import { ASSIGNEE_MEANS } from "@codecast/shared/contracts/orgAssignee";
 import { usedOf } from "@codecast/shared/contracts/orgCapacity";
-import { chatSendOrigin, commentSession, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
+import { chatSendOrigin, commentSession, RUN_DECISION_ENV, runByPerson, sessionIdFromEnv, workOriginStamp } from "./sessionIdentity.js";
 import { AUTONOMY_LABEL, autonomyOn, autonomySentence, lineStartsOn, switchFromStageWord } from "@codecast/shared/contracts/roleAutonomy";
 import open from "open";
 import * as fs from "fs";
@@ -3226,7 +3226,9 @@ program
     "Bring a stashed or killed session back into the inbox\n\n" +
     "Clears the hide flags so the session shows in the active inbox again. A\n" +
     "killed session comes back as a card the human can restart; this does not\n" +
-    "relaunch the agent by itself.\n\n" +
+    "relaunch the agent by itself. One ended for good (Done in the app, or cast\n" +
+    "kill --final) comes back only when a person restores it in the app, or\n" +
+    "presses Run on a card that holds this command (cast decide --run).\n\n" +
     "Examples:\n" +
     "  cast restore jx7c6zk\n" +
     "  cast restore             # current session (resurface yourself for attention)"
@@ -3238,7 +3240,7 @@ program
       console.error("No session given and none detected: pass a short ID (e.g. cast restore jx7c6zk)");
       process.exit(1);
     }
-    const result = await cliPost("/cli/sessions/undismiss", { session: target });
+    const result = await cliPost("/cli/sessions/undismiss", { session: target, ...(process.env[RUN_DECISION_ENV] ? { approved_by: process.env[RUN_DECISION_ENV] } : {}) });
     if (result.outcome === "viewer_hide") {
       console.log(result.was_hidden
         ? `${c.green}ok${c.reset} restored ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, back on your team board${c.reset}`
@@ -3263,15 +3265,21 @@ program
     "to it, and files it under the Killed bucket. The transcript stays readable\n" +
     "and the session stays restartable. Deliberate action: the session ID is\n" +
     "required (killing your OWN session cuts you off mid-turn).\n\n" +
-    "Example:\n" +
-    "  cast kill jx7c6zk"
+    "Another session can still wake it (cast send --wake, cast restart). With\n" +
+    "--final none can: sends, triggers, restarts and restores are refused until a\n" +
+    "person reopens it, as with Done in the app. A kill a person types in their own\n" +
+    "terminal is always final. On a session already killed, --final locks it.\n\n" +
+    "Examples:\n" +
+    "  cast kill jx7c6zk\n" +
+    "  cast kill jx7c6zk --final"
   )
   .argument("<session>", "Session short ID (e.g. jx7c6zk)")
+  .option("--final", "End it for good: no session can wake it, only a person can reopen it")
   .option("--asked", ASKED_HELP)
-  .action(async (session: string, options: { asked?: boolean }) => {
+  .action(async (session: string, options: { asked?: boolean; final?: boolean }) => {
     // The calling session: a priority session's kill is guarded on the server.
     const from_session = callingSession();
-    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}) });
+    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}), ...(options.asked ? { asked: true } : {}), ...(options.final || runByPerson() ? { final: true } : {}) });
     if (result.outcome === "viewer_hide") {
       // Not the runner or an owner: nothing to tear down, only the caller's view changes.
       console.log(`${c.green}ok${c.reset} hid ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, hidden from your team board only; the agent was not touched (cast restore ${result.short_id} to bring back)${c.reset}`);
@@ -3288,14 +3296,15 @@ program
     const dropped = result.canceled_messages
       ? `, canceled ${result.canceled_messages} unsent message${result.canceled_messages === 1 ? "" : "s"} (their text: cast read ${result.short_id} --queued)`
       : "";
+    const locked = result.final ? ", ended for good: only a person can reopen it" : options.final ? ", but not locked: a standing session only goes to sleep" : "";
     // Kill is a desired state, not an event: an already-killed session gets its
     // teardown re-enqueued (the server forces past the hide-flag transition), so
     // say what happened instead of the old "nothing to tear down" dead end.
     const note = result.outcome === "reap"
       ? ` ${c.dim}(empty session, cleaned up entirely)${c.reset}`
       : result.was_hidden
-        ? `${c.dim}: ${result.teardown_enqueued ? "teardown re-enqueued" : "teardown already queued for the daemon"}${grouped}${canceled}${dropped}${c.reset}`
-        : `${c.dim}: agent torn down${grouped}${canceled}${dropped} (cast restore ${result.short_id} to resurface)${c.reset}`;
+        ? `${c.dim}: ${result.teardown_enqueued ? "teardown re-enqueued" : "teardown already queued for the daemon"}${grouped}${canceled}${dropped}${locked}${c.reset}`
+        : `${c.dim}: agent torn down${grouped}${canceled}${dropped}${locked || ` (cast restore ${result.short_id} to resurface)`}${c.reset}`;
     const verb = result.was_hidden && result.outcome !== "reap" ? "re-killed" : "killed";
     console.log(`${c.green}ok${c.reset} ${verb} ${c.cyan}${result.short_id}${c.reset}${note}`);
   });

@@ -52,6 +52,7 @@ import { startQueuedOn, startQueuedOnMove } from "./lib/startQueue";
 import { holdRowOf, leaveRefusal, requireMovable, takeRefusal } from "./lib/machineChange";
 import { outOfUsage } from "./lib/deviceUsage";
 import { ownDevice } from "./lib/startQueue";
+import { refuseReviveOfDone } from "./pendingMessageWrites";
 import { roleSeatMoved } from "./lib/seatPlace";
 import { rosterHealth } from "./lib/rosterHealth";
 
@@ -750,6 +751,9 @@ export const reparentSessionToDevice = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
+    // A move starts the agent again on the other machine.
+    const ended = args.api_token ? await findPullableConversation(ctx, userId, args.session_id) : null;
+    if (ended) refuseReviveOfDone(ended);
     return performReparentSessionToDevice(ctx, userId, {
       session_id: args.session_id,
       device_id: args.device_id,

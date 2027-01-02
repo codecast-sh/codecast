@@ -27,6 +27,14 @@ export function personEnv(env: NodeJS.ProcessEnv = process.env): Record<string, 
   return out;
 }
 
+/** The card whose Run a person pressed for this command, set by the daemon (run_cast). The server checks it. */
+export const RUN_DECISION_ENV = "CODECAST_RUN_DECISION";
+
+/** A person is typing this command: a terminal, and no agent session or station in its environment. */
+export function runByPerson(env: NodeJS.ProcessEnv = process.env, tty = !!process.stdin.isTTY && !!process.stdout.isTTY): boolean {
+  return !commentSession(null, env) && !env[TRIGGER_ENV] && tty;
+}
+
 /** The session stamp every `cast chat` send and read carries from inside a session: on a send it dresses the line and gives up waking the anchor; on a read it limits direct messages to the ones the session is part of. */
 export function chatSendOrigin(
   env: NodeJS.ProcessEnv = process.env,
