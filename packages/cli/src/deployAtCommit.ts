@@ -18,7 +18,7 @@ import type { Wait } from "./lineMerge.js";
 import { gitTry } from "./wipSnapshot.js";
 import { fetchRemote, waitAtMost, FETCH_LIMIT_MS } from "./gitFetch.js";
 import { gitRead } from "./gitRead.js";
-import { acquireFileLock } from "./lockFile.js";
+import { acquireFileLock, LockWaitError } from "./lockFile.js";
 import type { ScratchTree } from "./workflow/mergeScratch.js";
 import type { PersistedWorkspaceState } from "./workspace/contract.js";
 import type { WorkspaceManifest } from "./workspace/types.js";
@@ -203,7 +203,9 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
  * checkout's workspace manifest sets up differently from the one it was made with (a tree's setup runs the manifest it
  * was made with). After that a step resets it to its commit (ignored files and its install stay), copies the
  * checkout's env files over it again (a rotated key reaches the next send), and runs the setup again only when a
- * setup input differs from the commit it was last set up at, or that setup never finished. One step at a time holds it.
+ * setup input differs from the commit it was last set up at, or that setup never finished. One step at a time holds it:
+ * a step that still finds it held after `busyMs` takes the next name (`deploy-<target>-2`), as the CLI's next cut does
+ * while the Mac's step for the one before it waits for Linux to publish.
  *
  * Where the never-touch list covers the tree (treePolicy.ts), the step removes nothing: a tree it did not leave itself,
  * clean and at the commit it recorded, stays as it is and is named, and the step takes the next name
@@ -212,13 +214,19 @@ async function notLeftByUs(repo: string, at: KeptName, setup: WorkspaceManifest[
  * the manifest would stay for as long as the hold does. Another list of files to copy or folders to share takes the
  * next name.
  */
-export function keptTree(target: string, log: (line: string) => void = () => {}): (repo: string, at: string) => Promise<ScratchTree> {
+export function keptTree(target: string, log: (line: string) => void = () => {}, busyMs = 10_000): (repo: string, at: string) => Promise<ScratchTree> {
   return async (repo, at) => {
+    let strict = false;
     for (let n = 1; ; n++) {
       const name = keptName(target, n);
-      // Only a held name is left alone, and every name after it is judged as strictly.
-      const got = await takeKeptTree(repo, at, name, n > 1);
+      const got = await takeKeptTree(repo, at, name, strict, busyMs);
+      if ("busy" in got) {
+        log(`Another deploy step is in ${name}, so this one takes ${keptName(target, n + 1)}.`);
+        continue;
+      }
       if (!("left" in got)) return got;
+      // Only a held name is left alone, and every name after it is judged as strictly.
+      strict = true;
       log(`The deploy step left its kept tree ${name} alone: ${got.left}.`);
     }
   };
@@ -250,15 +258,18 @@ export async function warmKeptTrees(root: string, target: string, sha: string | 
   return trees;
 }
 
-/** The kept tree `name` at `at`, or why a held machine's step leaves it alone. `strict`: judge it as held in any case. */
-async function takeKeptTree(repo: string, at: string, name: string, strict: boolean): Promise<ScratchTree | { left: string }> {
+/** The kept tree `name` at `at`, why a held machine's step leaves it alone, or `busy` when another step is in it past
+ *  `busyMs`. `strict`: judge it as held in any case. */
+async function takeKeptTree(repo: string, at: string, name: string, strict: boolean, busyMs: number): Promise<ScratchTree | { left: string } | { busy: true }> {
   const branch = `codecast/${name}`;
   const common = (await gitTry(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))?.trim() || path.join(repo, ".git");
   const dir = path.join(common, "codecast");
   const setupMark = path.join(dir, `${name}.setup`);
   // The commit a step left the tree at, which setupMark is not: that one names the commit of the last setup.
   const headFile = path.join(dir, `${name}.head`);
-  const unlock = await acquireFileLock(path.join(dir, `${name}.lock`), { waitMs: 60_000, staleMs: KEPT_TREE_STALE_MS, signals: false, describe: `the ${name} tree`, what: `deploy step at ${at.slice(0, 7)}` });
+  const unlock = await acquireFileLock(path.join(dir, `${name}.lock`), { waitMs: busyMs, staleMs: KEPT_TREE_STALE_MS, signals: false, describe: `the ${name} tree`, what: `deploy step at ${at.slice(0, 7)}` })
+    .catch((err) => { if (err instanceof LockWaitError && err.state === "held") return null; throw err; });
+  if (!unlock) return { busy: true };
   const { readState, writeState } = await import("./workspace/contract.js");
   const { acquireWorkspace, healWorkspace, releaseWorkspace } = await import("./workspace/lifecycle.js");
   const { WORKTREES_DIR } = await import("./workspace/trash.js");
