@@ -16,6 +16,8 @@ import { finderWithin, rowsWithin } from "./commitRows";
 import { personNamer, type Namer } from "./personNaming";
 import { clipText } from "./wellFormed";
 
+export { isNonEmptyMessage } from "./lineMarks";
+
 export { NEUTRAL_PERSON, personNameForAccess, publicPersonLabel, publicPersonName, publicPreviewFields, publicTranscriptMessages, publicTranscriptOf, publicTranscriptText } from "../sendAttribution";
 
 export function generateShareToken(): string {
@@ -27,19 +29,6 @@ export function formatSlugAsTitle(slug: string): string {
     .split('-')
     .map(word => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
-}
-
-type MessageLike = {
-  content?: string | null;
-  tool_calls?: unknown[] | null;
-  tool_results?: unknown[] | null;
-};
-
-export function isNonEmptyMessage(m: MessageLike): boolean {
-  const hasContent = m.content && m.content.trim();
-  const hasToolCalls = m.tool_calls && m.tool_calls.length > 0;
-  const hasToolResults = m.tool_results && m.tool_results.length > 0;
-  return !!(hasContent || hasToolCalls || hasToolResults);
 }
 
 /** The session author as the viewer may see them. A share-link viewer gets the

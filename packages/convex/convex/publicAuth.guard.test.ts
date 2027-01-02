@@ -76,6 +76,9 @@ const OPEN_ROUTES: Record<string, { proof: string; runs?: string[] }> = {
   'http.ts CAST_MODEL_PROXY_PATH + "/"': {
     proof: "the machine's own model key, looked up by its hash", runs: ["castMachines.machineForProxyKey"],
   },
+  'http.ts "/cli/read"': {
+    proof: "the api_token, checked by every step of the read; the marks are laid on the conversation those steps opened", runs: ["lineMarks.extend"],
+  },
   "http.ts CAST_ENV_PATH": {
     proof: "the api_token, checked by castCloudEnv.callerMachine",
   },

@@ -26,6 +26,7 @@ import { makeLifecycleEventDb } from "./lifecycleEvents";
 import { makeSessionStartsDb } from "./lib/sessionStarts";
 import { makeParkedWakeDb } from "./lib/parkedWake";
 import { makeQueueWaitDb } from "./lib/queueWait";
+import { makeLineMarksDb } from "./lib/lineMarks";
 import { makeWellFormedDb } from "./lib/wellFormed";
 import { makeRemoteAddressDb } from "./lib/remoteAddressDb";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
@@ -42,7 +43,8 @@ function withChangeLog(ctx: any): any {
   attachSyncOutbox(ctx, collector);
   // The lifecycle trail (lifecycleEvents.ts) is outermost: it sees each write
   // as the mutation asked for it, and records through the raw db.
-  const tracked = makePrincipalViewTrackedDb(makeChangeTrackedDb(ctx.db, collector));
+  // A line number saved along a conversation goes when a message before it comes or goes (lib/lineMarks.ts).
+  const tracked = makeLineMarksDb(makePrincipalViewTrackedDb(makeChangeTrackedDb(ctx.db, collector)), ctx.db);
   // session_starts follows conversation writes beneath it (lib/sessionStarts.ts),
   // and parked_wake_kind follows run, task and binding writes (lib/parkedWake.ts).
   // How long a session's queue has waited follows its messages (lib/queueWait.ts).

@@ -8,7 +8,7 @@ import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { ActionCtx } from "./_generated/server";
-import { streamMessageRows } from "./conversations";
+import { streamMessageRows } from "./lib/conversationRead";
 import { callModelMetered, estimatedUsage, type SurfaceRequest } from "./lib/anthropic";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { scanCursorValidator, type ScanCursor } from "./lib/conversationRead";

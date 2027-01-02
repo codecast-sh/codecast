@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import { hashToken } from "@platform/auth/convex";
 import { api } from "./_generated/api";
 import schema from "./schema";
-import { streamMessageRows } from "./conversations";
+import { streamMessageRows } from "./lib/conversationRead";
 
 // streamMessageRows scans messages.by_conversation_timestamp and resumes on a
 // (timestamp, _creationTime) cursor. A row synced late (inserted after rows

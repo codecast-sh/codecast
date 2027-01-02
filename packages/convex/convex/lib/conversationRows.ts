@@ -14,6 +14,7 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["conversation_images", "by_conversation_id"],
   ["closed_pictures", "by_conversation"],
   ["conversation_pages", "by_conversation_slug"],
+  ["line_marks", "by_conversation"],
   ["conversation_summaries", "by_conversation_id"],
   // What a silent state correction replaced, kept so it can be undone (idleSummary.correctSettle).
   ["settle_corrections", "by_conversation"],
