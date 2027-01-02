@@ -2,7 +2,7 @@
 // report, a goal's outcome). A leaf, so the modules that pin (agentTasks,
 // sessionGoals, orgRoles) do not load conversations.ts.
 import type { MutationCtx } from "../functions";
-import type { Doc, Id } from "../_generated/dataModel";
+import type { Doc } from "../_generated/dataModel";
 import { type ThreadStateStatus, closeReturnsOnDone, pinHideFields, threadStateAskRow, threadStateCardLine, threadStateRows } from "@codecast/shared/contracts";
 import { type WaitingOnTarget, writeWaitingOn } from "./waitingOn";
 import { askClassifier } from "./priorityClassifierHook";
@@ -11,6 +11,8 @@ import { scheduleClearOnSettle } from "./prClearSettle";
 import { scheduleLiveActivityRefresh } from "./liveActivityRefresh";
 import { internal } from "../_generated/api";
 import { focusHolds } from "./priorityFocus";
+import { blockedPersonOf, settleBlockedAsk } from "./blockedAsk";
+import { announceBlocked } from "./blockedPush";
 import { stageTextAlert } from "./textRail";
 import { outcomeOfDeclaration, subagentEnded } from "../subagentFleet";
 
@@ -36,6 +38,7 @@ export async function performSetThreadState(
 ): Promise<{ at: number; resurfaced: boolean }> {
   const at = Date.now();
   await writeWaitingOn(ctx, conv, waitingOn);
+  if (status !== "blocked") await settleBlockedAsk(ctx, conv);
   await ctx.db.patch(conv._id, {
     thread_state: text,
     thread_state_at: at,
@@ -91,22 +94,22 @@ export async function performSetThreadState(
   if ((conv.org_role_id || conv.standing_role_id) && status === "blocked") {
     await ctx.scheduler?.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   }
-  // A person's own session newly declaring blocked texts them, if they paired
-  // a phone with blocked sessions on (lib/textRail). It carries the ask, not
-  // the note, and the flush drops an ask already texted (channels/textRail). A role's sessions
+  // A person's own session newly declaring blocked reaches their phone: by
+  // text if they paired one with blocked sessions on (lib/textRail), by push
+  // otherwise (lib/blockedPush). Either carries the ask, not the note, and
+  // says the same ask once. A role's sessions
   // reach the role first, as above, and a worker reaches its parent, so
-  // neither texts anybody from here.
+  // neither rings anybody from here.
   else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
-    const personId = (conv.owner_user_id ?? conv.user_id) as Id<"users">;
+    const personId = blockedPersonOf(conv);
     const person = await ctx.db.get(personId);
-    // "Only my top priorities" holds the text of a session outside the set.
-    if (person && !(await focusHolds(ctx, person, conv))) {
-      await stageTextAlert(ctx, personId, {
-        kind: "blocked",
-        // The ask whole: a card gives a command that ends it a line of its own, a text has none.
-        body: threadStateAskRow(threadStateRows(text))?.text.replace(/`/g, "") ?? threadStateCardLine(text),
-        conversation_id: conv._id,
-      });
+    if (person) {
+      // The ask whole: a card gives a command that ends it a line of its own, an alert has none.
+      const ask = threadStateAskRow(threadStateRows(text))?.text.replace(/`/g, "") ?? threadStateCardLine(text);
+      // "Only my top priorities" keeps a session outside the set in the bell.
+      const held = await focusHolds(ctx, person, conv);
+      const texted = !held && !!(await stageTextAlert(ctx, personId, { kind: "blocked", body: ask, conversation_id: conv._id }));
+      await announceBlocked(ctx, person, conv, ask, held || texted);
     }
   }
   // A worker declaring done or blocked frees its fleet slot and settles its

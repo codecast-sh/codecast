@@ -74,7 +74,7 @@ const BANNER_FRESH_MS = 3 * 60_000;
 // page, and the walkie pulls the media stack in with it.
 let walkie: typeof import("../lib/calls/walkie") | null = null;
 
-const SESSION_BANNER_TYPES = new Set(["session_idle", "permission_request", "session_error"]);
+const SESSION_BANNER_TYPES = new Set(["session_idle", "session_blocked", "permission_request", "session_error"]);
 
 /** A session row's banner names the session, from the row's conversation or the
  *  local store, so rows written before the server titled them read right too.

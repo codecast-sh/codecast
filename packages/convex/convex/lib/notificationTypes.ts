@@ -115,6 +115,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("decision_assigned"),
   // A card waiting on the recipient: every card one session asked in one turn (lib/decisionPush.ts).
   v.literal("decision_waiting"),
+  // A session of the recipient's pinned itself blocked on them (lib/blockedPush.ts).
+  v.literal("session_blocked"),
   // A comment in a decision's thread the recipient owns or takes part in.
   v.literal("decision_comment"),
   // A card in the person's queue must now be answered sooner (lib/cardUntil.ts).

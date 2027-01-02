@@ -4,7 +4,7 @@
 import type { Id } from "../_generated/dataModel";
 
 /** The alerts that ask a person to act on the session. */
-const NEEDS_INPUT_TYPES = new Set(["session_idle", "permission_request", "session_error"]);
+const NEEDS_INPUT_TYPES = new Set(["session_idle", "session_blocked", "permission_request", "session_error"]);
 // A person's newest alerts for one session: an unanswered one is among them.
 const ALERT_SCAN_CAP = 20;
 

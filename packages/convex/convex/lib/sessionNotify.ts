@@ -12,6 +12,7 @@ import { enqueuePush } from "../pushRouter";
 import { listSessionPartyIds } from "../sessionOwners";
 import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
 import { cardRangFor } from "./decisionRing";
+import { blockedAskRang } from "./blockedAsk";
 import { sessionNotifyLevel } from "./sessionWatch";
 import { focusHolds } from "./priorityFocus";
 
@@ -75,6 +76,8 @@ export async function deliverSessionNotification(
   // "waiting for you" would be the same news again, without the question.
   // Someone the card did not ring still hears the session wait.
   if (type === "session_idle" && !opts?.dialog && (await cardRangFor(ctx, conversationId, user))) return false;
+  // So would one pinned blocked that already put its ask to them (lib/blockedPush.ts).
+  if (type === "session_idle" && !opts?.dialog && (await blockedAskRang(ctx, await ctx.db.get(conversationId), recipientId))) return false;
   // "Only my top priorities": a session outside the person's focus set still
   // writes its row, quiet: in the bell, no push and no banner.
   let quiet = false;

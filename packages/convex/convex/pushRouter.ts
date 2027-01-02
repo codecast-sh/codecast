@@ -39,6 +39,7 @@ import type { Id } from "./_generated/dataModel";
 import { PUSH_TYPE_LABELS } from "./lib/pushPrivacy";
 import { serverStamp } from "./lib/expoPushMessage";
 import { DECISION_PUSH_TYPE, liveDecisionPush, numberedDecisionPush, settleDecisionWaiting } from "./lib/decisionRing";
+import { BLOCKED_PUSH_TYPE, blockedPushVerdict } from "./lib/blockedAsk";
 
 // Client heartbeats every ~30s while visible; background browser tabs get
 // throttled to ~1/min, so "fresh" tolerates two missed beats. Sleeping the
@@ -447,6 +448,16 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
         Object.assign(row, { title: live.title, body: live.body, data: live.data });
       }
     }
+    // A blocked session's push goes only while it still waits, and gives way
+    // to its own card asking the same thing. The bell row goes with it.
+    const blocked = row.type === BLOCKED_PUSH_TYPE ? await blockedPushVerdict(ctx, row, user!) : "send";
+    if (blocked === "drop") {
+      await ctx.db.delete(row._id);
+      gone.add(row._id);
+      if (row.notification_id) await ctx.db.delete(row.notification_id);
+      continue;
+    }
+    const cardMayCome = blocked === "hold" && now - row.created_at < MAX_MACHINE_HOLD_MS;
     // Hold this round if either: the user is at the computer with machine-wide
     // presence on (keeps re-deferring, so the push waits until they actually
     // walk away instead of escalating on a timer), or the user came back to the
@@ -457,7 +468,7 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
     // 3-minute client hold, then the phone, instead of waiting until they
     // walk away.
     const holdForThis =
-      (holdForMachine && !ADDRESSED_CHAT.has(row.type)) || (!row.deferred && clientActive);
+      cardMayCome || (holdForMachine && !ADDRESSED_CHAT.has(row.type)) || (!row.deferred && clientActive);
     if (holdForThis) {
       await ctx.db.patch(row._id, {
         deferred: true,
@@ -513,13 +524,14 @@ const CHAT_TYPES = new Set(["chat_mention", "chat_reply", "chat_here", "chat_dm"
 // of theirs that stopped and is waiting on them. Those ride the
 // time-sensitive interruption level so they break through a Focus mode; an
 // agent that has stopped is the one thing the human cannot afford to miss.
-const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE]);
+const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE, BLOCKED_PUSH_TYPE]);
 
 // Pushes that ask the person something. The newest three go out on their own;
 // older overflow folds into the aggregate so a burst cannot buzz without bound.
 export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
   "permission_request",
   DECISION_PUSH_TYPE,
+  BLOCKED_PUSH_TYPE,
   "decision_passed",
   "decision_escalated",
   "decision_assigned",

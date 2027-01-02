@@ -22,6 +22,7 @@ import { commandExpansionName } from "../../../web/lib/conversationProcessor";
 import { isFlowPressMessage } from "../../../web/lib/line/flowMessages";
 import { isClientCommand } from "../../../web/lib/builtinCommands";
 import { countSessionSend } from "./sessionSendDaily";
+import { settleBlockedAsk } from "./blockedAsk";
 
 // Human-send detection + the per-day counters behind the "Typed" and "Words"
 // chart metrics. A send is a user-role message a person typed as their own
@@ -331,6 +332,13 @@ export function personTurnAnswersPinPatch(
   const pinnedAt = conversation.thread_state_at;
   if (personTurnAt == null || pinnedAt == null || personTurnAt <= pinnedAt + PIN_TURN_SLACK_MS) return {};
   return answeredThreadStateFields();
+}
+
+/** personTurnAnswersPinPatch, with what the pin told its person settled when it comes down (lib/blockedAsk). */
+export async function answerPinByTurn(ctx: { db: any }, conversation: Doc<"conversations">, personTurnAt: number | null): Promise<ReturnType<typeof personTurnAnswersPinPatch>> {
+  const patch = personTurnAnswersPinPatch(conversation, personTurnAt);
+  if (Object.keys(patch).length > 0) await settleBlockedAsk(ctx, conversation);
+  return patch;
 }
 
 // last_person_turn_at moves forward to a person's message (pinTurnKind), never

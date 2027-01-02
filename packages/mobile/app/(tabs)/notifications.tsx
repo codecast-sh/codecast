@@ -81,6 +81,7 @@ function notificationIcon(type: string): { name: React.ComponentProps<typeof Fon
     case "conversation_comment": return { name: "comment", color: Theme.accent };
     case "team_invite": return { name: "users", color: Theme.greenBright };
     case "session_idle": return { name: "check", color: Theme.green };
+    case "session_blocked": return { name: "hand-paper-o", color: Theme.orange };
     case "sessions_need_input": return { name: "bell", color: Theme.green };
     case "session_activity": return { name: "commenting", color: Theme.blue };
     case "permission_request": return { name: "shield", color: Theme.orange };
