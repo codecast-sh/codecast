@@ -30,7 +30,7 @@ import { normalizeRepository } from "./lib/gitRefs";
 import { deployWorkspaceFor, findDeployTeam } from "./changesDeploy";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { LIVE_READER_SOURCE, recordDeployMarker } from "./deploys";
-import { lineDeployTargets } from "./deployCarries";
+import { lineDeployTargets, sameSha } from "./deployCarries";
 import { forcePublishedRelease } from "./teamCliFloor";
 import {
   DEPLOY_TARGET_NAME_RE,
@@ -59,6 +59,7 @@ import { fillPastHoles, missingFromMain, placedOf } from "./mainReadback";
 import { targetValidator } from "./deploySchema";
 
 // Where a published target runs, and which machines take a send it cannot.
+import { liveOf, MARKER_SCAN } from "./lib/deployRows";
 import { heldPlace, placeStandby, placeTarget, sendersOf } from "./deploySenders";
 import { isTeamAdmin } from "./privacy";
 import { publishedCommitAt, publishRefusal, requirePublishingDevice } from "./lib/targetPublish";
@@ -510,6 +511,23 @@ export const jsonReaderTargets = internalQuery({
   },
 });
 
+/** How long after a deploy goes live a machine of the release before it may still answer the target's url. */
+const ROLLING_MS = 5 * 60_000;
+
+/**
+ * Whether a read names the release a deploy has just replaced: one of several machines behind the url still to be
+ * restarted. Recorded as what runs now, it put the new commit back among the waiting ones, so the same commit was sent
+ * twice and the next release waited four minutes for it (dp-11354, 2027-01-02). A rollback made outside codecast still
+ * reads so after ROLLING_MS and is recorded then. A deploy only the reader reported has no rollout codecast knows of:
+ * there the newest read stands.
+ */
+async function readsReplaced(ctx: any, t: Doc<"deploy_targets">, read: string, now: number): Promise<boolean> {
+  const recent: Doc<"deploys">[] = await targetDeploys(ctx, t.workspace, t.name, MARKER_SCAN);
+  const live = liveOf(recent, t.name, t.repository);
+  if (!live?.live_at || live.source === LIVE_READER_SOURCE || now - live.live_at >= ROLLING_MS || sameSha(live.sha, read)) return false;
+  return sameSha(liveOf(recent.filter((d) => d !== live), t.name, t.repository)?.sha, read);
+}
+
 /** What a json reader read: a changed sha records the deploy that put it there, and a new release of codecast's CLI moves its team's floor. */
 export const recordLiveRead = internalMutation({
   args: { target_id: v.id("deploy_targets"), sha: v.optional(v.string()), version: v.optional(v.string()), error: v.optional(v.string()) },
@@ -521,6 +539,7 @@ export const recordLiveRead = internalMutation({
       await ctx.db.patch(t._id, { last_read: { ...(t.last_read ?? {}), at: now, error: args.error ?? "the document names no commit" } });
       return null;
     }
+    if (await readsReplaced(ctx, t, args.sha, now)) return null;
     const changed = t.last_read?.sha !== args.sha || (args.version && t.last_read?.version !== args.version);
     await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now, sha_at: now } });
     if (!changed) return null;
