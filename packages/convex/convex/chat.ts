@@ -3814,7 +3814,7 @@ async function maybeRelayToOriginSession(
   if (!conversation) return no("session_not_found");
   if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id))) return no("session_ended");
   const asked = conversation;
-  const seat = mentionReply ? await seatForAgentLine(ctx, opts.channel, asked, opts.message.origin_session_id, root) : null;
+  const seat = mentionReply ? await seatForAgentLine(ctx, opts.channel, asked, opts.message.origin_session_id, opts.senderId, root) : null;
   if (seat) conversation = seat;
   const sentTo = seat ? await distinctShortRef(ctx, asked) : undefined;
   // Done refuses the session that would hear this: an earlier seat's Done says nothing of the role's current one.
@@ -3942,9 +3942,10 @@ async function seatForAgentLine(
   channel: Doc<"chat_channels">,
   conversation: Doc<"conversations">,
   writtenBy: string | null | undefined,
+  senderId: Id<"users">,
   root: Doc<"chat_messages"> | null,
 ): Promise<Doc<"conversations"> | null> {
-  const seat: Doc<"conversations"> | null = await successorSeatOf(ctx, conversation, await sessionRow(ctx, writtenBy), root);
+  const seat: Doc<"conversations"> | null = await successorSeatOf(ctx, conversation, await sessionRow(ctx, writtenBy), senderId, root);
   if (!seat || String(seat._id) === writtenBy) return null;
   const letIn = String(seat.user_id) === String(conversation.user_id) || await canAccessChannel(ctx, seat.user_id, channel);
   return letIn ? seat : null;
@@ -4394,7 +4395,7 @@ export async function wakeMentionedParties(
   const reached = new Set<string>();
   for (const named of opts.sessions) {
     if (selfSession && String(named._id) === selfSession) continue;
-    const seat = personLine ? null : await seatForAgentLine(ctx, opts.channel, named, selfSession, opts.root);
+    const seat = personLine ? null : await seatForAgentLine(ctx, opts.channel, named, selfSession, opts.senderId, opts.root);
     const conversation = seat ?? named;
     const namedRef = seat ? await distinctShortRef(ctx, named) : null;
     if (seat && namedRef) {
@@ -4582,12 +4583,12 @@ async function mentioningSessionIn(
   // current one's answer to it goes back the same way.
   const isSeat = !!(await sessionRow(ctx, self))?.standing_role_id;
   const mine = new Map<string, boolean>();
-  const namesSelf = async (id: string, asker: string): Promise<boolean> => {
+  const namesSelf = async (id: string, asker: string, askerUser: Id<"users">): Promise<boolean> => {
     if (id === self) return true;
     const key = `${id}|${asker}`;
     if (!mine.has(key)) {
       const named = isSeat ? await sessionRow(ctx, id) : null;
-      mine.set(key, !!named && String((await successorSeatOf(ctx, named, await sessionRow(ctx, asker), root))?._id) === self);
+      mine.set(key, !!named && String((await successorSeatOf(ctx, named, await sessionRow(ctx, asker), askerUser, root))?._id) === self);
     }
     return mine.get(key)!;
   };
@@ -4595,7 +4596,7 @@ async function mentioningSessionIn(
     if (row._id.toString() === message._id.toString() || row.deleted_at) continue;
     if (!row.origin_session_id || row.origin_session_id === self) continue;
     for (const m of mentionSessions(row.mentions as any)) {
-      if (await namesSelf(m.conversation_id, row.origin_session_id)) return row.origin_session_id;
+      if (await namesSelf(m.conversation_id, row.origin_session_id, row.user_id)) return row.origin_session_id;
     }
   }
   return null;

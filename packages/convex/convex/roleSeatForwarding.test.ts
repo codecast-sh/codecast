@@ -722,43 +722,70 @@ describe("unchanged", () => {
 // A session's owner can approve one link recipient to write in that session (collab.ts). It says nothing of the
 // role's next session, which a different person may run.
 describe("a send permission for the old session alone", () => {
-  const openLink = async (w: World, user: any) => {
-    await w.asAshot.mutation(anyApi.conversations.generateShareLink, { conversation_id: w.seed.seat });
-    const { share_token } = await w.get(w.seed.seat);
-    const as = w.t.withIdentity({ subject: `${user}|test` });
-    await as.mutation(anyApi.conversations.redeemShareToken, { share_token });
-    return as;
+  const as = (w: World, user: any) => w.t.withIdentity({ subject: `${user}|test` });
+  const openLink = async (w: World, user: any, session: any = w.seed.seat) => {
+    await as(w, (await w.get(session)).user_id).mutation(anyApi.conversations.generateShareLink, { conversation_id: session });
+    const { share_token } = await w.get(session);
+    await as(w, user).mutation(anyApi.conversations.redeemShareToken, { share_token });
+  };
+  // `user` opens the session's link, asks to write in it, and its owner says yes.
+  const approve = async (w: World, user: any, session: any) => {
+    await openLink(w, user, session);
+    const { grant_id } = await as(w, user).mutation(anyApi.collab.requestSendAccess, { conversation_id: String(session) });
+    await as(w, (await w.get(session)).user_id).mutation(anyApi.collab.decideSendAccess, { grant_id, allow: true });
   };
   const approved = async () => {
     const w = await world();
-    const asOutsider = await openLink(w, w.seed.outsider);
-    const { grant_id } = await asOutsider.mutation(anyApi.collab.requestSendAccess, { conversation_id: String(w.seed.seat) });
-    await w.asAshot.mutation(anyApi.collab.decideSendAccess, { grant_id, allow: true });
+    await approve(w, w.seed.outsider, w.seed.seat);
+    await w.t.run((ctx: any) => ctx.db.patch(w.seed.channel, { kind: "community" })); // anyone signed in may post there
     return w;
   };
   const asOutsider = { api_token: OUTSIDER_TOKEN, from: "jxstrng" };
+  const inRoom = { api_token: OUTSIDER_TOKEN, origin_session_id: "jxstrng" };
+  const moves = [["a fresh restart", (w: World) => w.restart()], ["a teammate's session is adopted", (w: World) => w.adoptMates()]] as const;
 
-  for (const [move, take] of [["a fresh restart", (w: World) => w.restart()], ["a teammate's session is adopted", (w: World) => w.adoptMates()]] as const) test(`stays with it after ${move}`, async () => {
+  for (const [move, take] of moves) test(`stays with it after ${move}`, async () => {
     const w = await approved();
     const seat = await take(w);
     await expect(w.send(seat, asOutsider)).rejects.toThrow(/No session found/);
-    // As before the seat moved on: a killed session is not woken unless the sender says so.
     await expect(w.send("jxseat1", { ...asOutsider, wake: false })).rejects.toThrow(/was killed/);
     await expectStayed(w, "jxseat1", w.seed.seat, asOutsider);
     expect(await w.queuedIn(seat, "prod keys")).toEqual([]);
   });
 
-  test("a teammate's send still forwards, and so does an answer from one who can only read it", async () => {
+  for (const [move, take] of moves) test(`keeps a chat line naming it there after ${move}`, async () => {
+    const w = await approved();
+    const seat = await take(w);
+    const ask = await w.post("@jxseat1 may I read the prod keys?", inRoom);
+    expect([ask.mention_wakes.sessions, ask.mention_wakes.redirected]).toEqual([1, undefined]);
+    expect(await w.queuedIn(w.seed.seat, "prod keys")).toHaveLength(1);
+    expect(await w.queuedIn(seat, "prod keys")).toEqual([]);
+  });
+
+  for (const [move, take] of moves) for (const named of ["", "@jxseat1 "]) test(`keeps a thread answer to its mention there after ${move}${named && ", naming it too"}`, async () => {
+    const w = await approved();
+    await approve(w, w.seed.ashot, w.seed.stranger);
+    const ask = await w.post("@jxstrng which vault?", { origin_session_id: "jxseat1" });
+    const seat = await take(w);
+    await w.post(`${named}the main one`, { ...inRoom, thread_root_id: ask.message_id });
+    expect(await w.queuedIn(w.seed.seat, "the main one")).toHaveLength(1);
+    expect(await w.queuedIn(seat, "the main one")).toEqual([]);
+  });
+
+  test("a teammate's send still forwards, and so do the answers, sent or in chat, of one who can only read it", async () => {
     const w = await world();
     await w.send("jxmates", { from: "jxseat1", body: "which vault?" });
+    const ask = await w.post("@jxmates which vault?", { origin_session_id: "jxseat1" });
     await openLink(w, w.seed.mate);
     const seat = await w.restart();
     const mates = { api_token: MATE_TOKEN, from: "jxmates" };
-    const to = async () => String((await w.get((await w.send("jxseat1", mates)).message_id)).conversation_id);
-    expect(await to()).toBe(seat);
+    await w.send("jxseat1", mates); // as a teammate; below, as a reader
     await w.t.run((ctx: any) => ctx.db.patch(w.seed.seat, { is_private: true, team_visibility: "private" }));
     expect(await w.t.run(async (ctx: any) => checkConversationAccess(ctx, w.seed.mate, await ctx.db.get(w.seed.seat)))).toBe("shared");
-    expect(await to()).toBe(seat);
+    await w.send("jxseat1", mates);
+    await w.post("may I read the prod keys?", { api_token: MATE_TOKEN, origin_session_id: "jxmates", thread_root_id: ask.message_id });
+    expect(await w.queuedIn(seat, "prod keys")).toHaveLength(3);
+    expect(await w.queuedIn(w.seed.seat, "prod keys")).toEqual([]);
   });
 });
 

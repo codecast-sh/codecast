@@ -1,4 +1,5 @@
 import { reachableRole } from "../pendingMessages";
+import { hasGrantedSendAccess } from "../collab";
 import { checkConversationAccess } from "../privacy";
 
 // A role's earlier standing sessions, read from the org log. Each seat change
@@ -73,17 +74,26 @@ async function spokeSince(ctx: any, old: any, writer: any, root: any, leftAt: nu
     .filter((q: any) => q.eq(q.field("origin_session_id"), String(old._id))).first());
 }
 
+// Whether `senderId` may write in `conversation` by a send grant (collab.ts): its owner's yes to one person for the one
+// session, never for whoever holds the role next. "shared" alone does not say so: it is also a teammate who can only read
+// the session (privacy.ts checkConversationAccess) and answers it because it wrote to them, as anyone it wrote to may.
+// The grant row alone does not either: one left from before its person joined the team or became an owner decides nothing.
+async function writesByGrant(ctx: any, senderId: any, conversation: any): Promise<boolean> {
+  return (await checkConversationAccess(ctx, senderId, conversation)) === "shared" && await hasGrantedSendAccess(ctx, conversation._id, senderId);
+}
+
 // The session that speaks for a role now, when `writer` (a session) addresses
 // an earlier seat of it; null when the line is for `conversation` itself.
 // Agents write to the id they have in their threads and docs, and the message
 // must not wake the retired session to answer as the role (ct-122299). Only
 // for a send from an agent: what a person writes to the old session is meant
 // for it, and so is an answer to what that session started or said since
-// (`root`: the chat thread the line is in).
-export async function successorSeatOf(ctx: any, conversation: any, writer: any, root?: any): Promise<any | null> {
+// (`root`: the chat thread the line is in), and a line its sender (`senderId`,
+// whose account wrote it) may write by a grant for that session.
+export async function successorSeatOf(ctx: any, conversation: any, writer: any, senderId: any, root?: any): Promise<any | null> {
   const past = await stepDownOf(ctx, conversation);
   if (!past || (writer && await workSince(ctx, conversation, writer, past.left_at)) || await spokeSince(ctx, conversation, writer, root, past.left_at)) return null;
-  return past.seat;
+  return await writesByGrant(ctx, senderId, conversation) ? null : past.seat;
 }
 
 /** Whether `lead` leads `worker`: the session that started it, or the seat that took over from that one since.
