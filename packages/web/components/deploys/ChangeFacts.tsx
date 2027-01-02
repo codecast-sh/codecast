@@ -6,7 +6,7 @@ import { useContext, useId, useState } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import type { ShippingRun } from "@codecast/shared/contracts/deployTargets";
-import type { DeployReach, ReachState, TargetReach } from "@codecast/shared/contracts/deployReach";
+import { reachName, type DeployReach, type ReachState, type TargetReach } from "@codecast/shared/contracts/deployReach";
 import type { ShipPulseRun } from "@codecast/shared/contracts/shipStatus";
 import { ago } from "../../lib/deploys/board";
 import { holdWords, stationTimes, type ChangeStatus, type Owner, type ProofState } from "../../lib/deploys/status";
@@ -113,7 +113,7 @@ function ServiceRow({ t, repository, now }: { t: TargetReach; repository: string
   const w = proved ?? REACH[t.state];
   return (
     <li data-tone={w.tone} data-reach-target={t.target} data-reach-state={t.state}>
-      <b>{t.target}</b>
+      <b>{reachName(t)}</b>
       <span className="dpp-reach-word">{w.word}</span>
       <span className="dpp-reach-proof">
         {t.deploy ? <><EntityIdPill type="deploy" id={t.deploy.short_id} compact /><time title={new Date(t.deploy.at).toLocaleString()}>{ago(now, t.deploy.at)}</time></>

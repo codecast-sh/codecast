@@ -421,6 +421,9 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
   for (const c of waiting.slice(-QUEUE_SHOWN).reverse()) shown.push(await queueCommitOf(ctx, t.workspace, c, convCache, taskCache, reader, t.ci_workflow));
   return {
     name: t.name,
+    label: t.label ?? null,
+    about: t.about ?? null,
+    internal: !!t.internal,
     repository: t.repository,
     runs: t.runs,
     policy: t.policy,

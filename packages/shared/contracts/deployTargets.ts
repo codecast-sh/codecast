@@ -130,7 +130,28 @@ export type DeployTarget = {
    * `workflow`. A publish without the key keeps the server's; `fallback_workflow = ""` clears it.
    */
   fallback_workflow?: string;
+  /**
+   * How people see it on the Deploys pages (convex/deployTargets.ts publish keeps each when an older cast's publish
+   * leaves it out; `""` and `false` clear them). `label` is shown in place of `name`, which every record, link and
+   * command keeps. `about` says in one short line what goes live there. `internal` marks plumbing the team runs for
+   * itself: the pages fold those targets into one.
+   */
+  label?: string;
+  about?: string;
+  internal?: boolean;
 };
+
+/** How long a target's shown words may be: each stays on one line. */
+export const TARGET_WORDS_MAX = { label: 24, about: 90 } as const;
+
+/** Why a target's shown words cannot be taken, or null. */
+export function targetWordsRefusal(t: Pick<DeployTarget, "label" | "about">): string | null {
+  for (const key of ["label", "about"] as const) {
+    const v = t[key];
+    if (v !== undefined && (v.length > TARGET_WORDS_MAX[key] || /[\r\n]/.test(v))) return `${key} is one line of at most ${TARGET_WORDS_MAX[key]} characters`;
+  }
+  return null;
+}
 
 /** The keys a target holds that only the CLI reads: the server stores the rest. */
 export const CLI_ONLY_TARGET_KEYS = ["after", "ci", "gate", "rollout", "finish"] as const;
@@ -225,7 +246,7 @@ export function readJsonLive(r: Extract<DeployLiveReader, { kind: "json" }>, doc
 /** A `[[ship.deploy]]` step of .codecast/workspace.toml, as far as a target needs it. */
 export type ShipStepRef = { name: string; when: string[]; run: string; stage: "before_push" | "after_push" };
 
-const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "start", "workflow", "rollback_inputs", "ci_workflow", "machine", "standby", "fallback_workflow"] as const;
+const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "start", "workflow", "rollback_inputs", "ci_workflow", "machine", "standby", "fallback_workflow", "label", "about", "internal"] as const;
 /** The step commands a target may give its deploy (DP13), each run like `run`. */
 const STEP_KEYS = ["ci", "gate", "rollout", "finish"] as const;
 
@@ -311,7 +332,7 @@ export function releaseOrder<T extends Pick<DeployTarget, "name" | "after">>(tar
 function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget {
   if (!e || typeof e !== "object" || Array.isArray(e)) throw new DeployTargetError("must be a table");
   const r = e as Record<string, unknown>;
-  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "start", "workflow", "ci_workflow", "machine", "fallback_workflow"]) {
+  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "start", "workflow", "ci_workflow", "machine", "fallback_workflow", "label", "about"]) {
     if (r[key] !== undefined && typeof r[key] !== "string") throw new DeployTargetError(`'${key}' must be a string`);
   }
   const name = String(r["name"] ?? "").trim().toLowerCase();
@@ -367,6 +388,10 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     throw new DeployTargetError(`target ${name}: rollback_inputs must be a table of strings ({ components = "backend-web" })`);
   }
   if (rollbackInputs !== undefined && !workflow) throw new DeployTargetError(`target ${name}: rollback_inputs are inputs of its workflow, and it names none`);
+  const words = { ...(r["label"] !== undefined ? { label: (r["label"] as string).trim() } : {}), ...(r["about"] !== undefined ? { about: (r["about"] as string).trim() } : {}) };
+  const wordsRefusal = targetWordsRefusal(words);
+  if (wordsRefusal) throw new DeployTargetError(`target ${name}: ${wordsRefusal}`);
+  if (r["internal"] !== undefined && typeof r["internal"] !== "boolean") throw new DeployTargetError(`target ${name}: 'internal' must be true or false`);
   return {
     name,
     ...(command ? { command } : {}),
@@ -389,6 +414,9 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     ...(r["standby"] !== undefined ? { standby } : {}),
     // Sent even empty: `fallback_workflow = ""` clears the server's, where a file without the key keeps it.
     ...(r["fallback_workflow"] !== undefined ? { fallback_workflow: fallbackWorkflow } : {}),
+    // Sent even empty, for the same reason.
+    ...words,
+    ...(r["internal"] !== undefined ? { internal: r["internal"] as boolean } : {}),
   };
 }
 

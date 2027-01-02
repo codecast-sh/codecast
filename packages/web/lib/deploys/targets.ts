@@ -15,6 +15,11 @@ export type DeployTargetRow = {
   workspace: string;
   team_id: string;
   name: string;
+  /** What people see in place of `name` (targetName), one line on what goes live there, and whether it is plumbing the
+   *  pages fold away (splitInternal). Absent from a server or cache that predates them. */
+  label?: string | null;
+  about?: string | null;
+  internal?: boolean;
   repository: string;
   runs: "here" | "push";
   policy: DeployTargetPolicy;
@@ -313,13 +318,27 @@ export function sessionTargets(conversationId: string, targets: ReadonlyArray<De
 }
 
 
+/** A target's name as people see it. Records, links and lookups keep `name`. */
+export const targetName = (t: Pick<DeployTargetRow, "name" | "label">): string => t.label || t.name;
+
+/** What a record calls a target (`repository#name`), as people see it. */
+export function targetNames(targets: ReadonlyArray<DeployTargetRow>): ReadonlyMap<string, string> {
+  return new Map(targets.map((t) => [`${t.repository}#${t.name}`, targetName(t)]));
+}
+
+/** The targets people follow, and the team's own plumbing, which the pages fold into one. Each keeps its order, so the
+ *  first internal one is the one most in need of a look. */
+export function splitInternal<T extends Pick<DeployTargetRow, "internal">>(targets: ReadonlyArray<T>): { main: T[]; internal: T[] } {
+  return { main: targets.filter((t) => !t.internal), internal: targets.filter((t) => t.internal) };
+}
+
 /** A target's display order: going out, failed, waiting (most commits first), then the rest by name. */
 export function orderTargets(targets: ReadonlyArray<DeployTargetRow>, deploys: ReadonlyArray<TeamDeployRow>): DeployTargetRow[] {
   const rank: Record<TargetTone, number> = { going: 0, failed: 1, waiting: 2, current: 3, unknown: 4 };
   return [...targets].sort((a, b) => {
     const ta = targetTone(a, targetNow(a, deploys));
     const tb = targetTone(b, targetNow(b, deploys));
-    return rank[ta] - rank[tb] || b.queue.commits - a.queue.commits || a.name.localeCompare(b.name);
+    return rank[ta] - rank[tb] || b.queue.commits - a.queue.commits || targetName(a).localeCompare(targetName(b));
   });
 }
 

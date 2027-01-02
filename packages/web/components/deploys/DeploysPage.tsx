@@ -5,7 +5,7 @@
 // the ones on together. This shell reads the store and the queries and hands the board plain data; a press paints at
 // once and the confirm flow (components/consequential) carries its weight.
 import { useEffect, useMemo, useState } from "react";
-import { Check, CircleDashed, GitCommitVertical, Loader2, Pause, TrainTrack, X } from "lucide-react";
+import { GitCommitVertical, TrainTrack } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useStoredQuery } from "../../hooks/useStoredQuery";
@@ -17,9 +17,9 @@ import { useDeployLines, useSyncDeployLines } from "../../hooks/useDeployLines";
 import { useShipping } from "../../hooks/useSyncShipping";
 import { useMergeQueues } from "../../hooks/useMergeQueues";
 import { useShipPulse } from "../../hooks/useShipPulse";
-import { serviceProof, type ProofState } from "../../lib/deploys/status";
+import { serviceProof } from "../../lib/deploys/status";
 import { ServiceProofs } from "../../lib/deploys/serviceProofs";
-import { isGoing, orderTargets, productionOf, recordTargets, targetNow, targetTone, type DeployTargetRow, type TargetTone } from "../../lib/deploys/targets";
+import { orderTargets, productionOf, recordTargets, targetNow, type DeployTargetRow } from "../../lib/deploys/targets";
 import { projectsOf, projectsOn, toggleProject, type ProjectTone } from "../../lib/deploys/projects";
 import { useSyncRepoIcons } from "../../hooks/useSyncRepoIcons";
 import type { BoardView } from "../../lib/deploys/board";
@@ -33,6 +33,7 @@ import { useT } from "../../hooks/useI18n";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { rememberFilters } from "../../lib/rememberedFilters";
 import { CommitLine } from "./CommitLine";
+import { TargetChips, ToneMark } from "./TargetChips";
 import { TrackView } from "./TrackView";
 import { DeploysBoard } from "./DeploysBoard";
 import { RepoFace } from "./RepoFace";
@@ -240,23 +241,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
             <button type="button" aria-pressed={list && view === "list"} onClick={() => openEvery("list")} data-deploy-list><GitCommitVertical aria-hidden />{t("List")}</button>
             <button type="button" aria-pressed={list && view === "track"} onClick={() => openEvery("track")} data-deploy-track><TrainTrack aria-hidden />{t("Track")}</button>
           </li>
-          {ordered.map((t) => {
-            const n = targetNow(t, deploys);
-            const tone = targetTone(t, n);
-            const waiting = t.queue.known && !t.queue.reading ? t.queue.commits : 0;
-            const pause = productionOf(productions, t)?.pause;
-            const proof = proofs.get(`${t.repository}#${t.name}`) ?? null;
-            return (
-              <li key={t._id}>
-                <button type="button" className="dpp-target" aria-current={!list && picked?._id === t._id ? "true" : undefined} data-tone={tone} data-paused={pause ? "" : undefined} data-focus-on={onFocus.has(t.name) ? "" : undefined} data-focus-off={onFocus.size && !onFocus.has(t.name) ? "" : undefined} onClick={() => openTarget(t)} title={pause ? `paused by ${pause.by}` : targetWords(t, n, tone)} data-deploy-target={t.name}>
-                  {pause ? <Pause className="dpp-mark" aria-label="Paused" /> : <ToneMark tone={tone} asked={!!n.open && !isGoing(n.open)} />}
-                  <span className="dpp-target-name">{t.name}{repos.size > 1 ? <span className="dpp-repo">{t.repository.split("/").pop()}</span> : null}</span>
-                  {waiting ? <span className="dpp-target-n" title={`${waiting} waiting on main`} data-deploy-target-waiting={waiting}>{waiting}<span className="sr-only"> waiting</span></span> : null}
-                  {proof ? <span className="dpp-target-proof" data-proof={proof.state} data-target-proof={t.name}><code>{proof.sha?.slice(0, 7) ?? "no version"}</code>{PROOF_WORDS[proof.state]}</span> : null}
-                </button>
-              </li>
-            );
-          })}
+          <TargetChips targets={ordered} deploys={deploys} productions={productions} proofs={proofs} picked={list ? null : picked?._id ?? null} onFocus={onFocus} named={repos.size > 1} onTarget={openTarget} />
         </ul>
       </nav>
       {list ? (
@@ -278,9 +263,6 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   );
 }
 
-/** What proves a service's version, beside it on its chip; the target's head says the rest. */
-const PROOF_WORDS: Record<ProofState, string> = { confirmed: "one process confirmed", differs: "differs", unread: "not confirmed", recorded: "from its record", unknown: "" };
-
 /** Feeds one project's open pull requests into the store (hooks/useSyncTimeline) and says when its answer is in. */
 function OpenPrsFeed({ repository, onState }: { repository: string; onState: (repository: string, st: { live: boolean; failed: boolean } | null) => void }) {
   const { live, failed } = useSyncOpenPullRequests(repository);
@@ -299,20 +281,3 @@ function LinesFeed({ deployId }: { deployId: string }) {
 
 const PROJECT_WORDS: Record<ProjectTone, string> = { going: "going out", failed: "last deploy failed", current: "live", unknown: "nothing live known" };
 
-function targetWords(t: DeployTargetRow, n: ReturnType<typeof targetNow>, tone: TargetTone): string {
-  if (tone === "going") return n.open && isGoing(n.open) ? "going out" : "asked for";
-  if (tone === "failed") return "last deploy failed";
-  if (tone === "unknown") return n.live ? "live" : "not tracked yet";
-  if (tone === "current") return "up to date";
-  return `${t.queue.commits} ${t.queue.commits === 1 ? "commit" : "commits"} waiting`;
-}
-
-function ToneMark({ tone, asked = false }: { tone: TargetTone; asked?: boolean }) {
-  // A deploy asked for with no commit yet sends nothing anyone can name: a still mark, never the spinner of one going out.
-  if (tone === "going" && asked) return <i className="dpp-mark dpp-mark-dot" aria-hidden />;
-  if (tone === "going") return <Loader2 className="dpp-mark animate-spin" aria-hidden />;
-  if (tone === "failed") return <X className="dpp-mark" strokeWidth={3} aria-hidden />;
-  if (tone === "current") return <Check className="dpp-mark" strokeWidth={3} aria-hidden />;
-  if (tone === "unknown") return <CircleDashed className="dpp-mark" aria-hidden />;
-  return <i className="dpp-mark dpp-mark-dot" aria-hidden />;
-}

@@ -11,7 +11,7 @@ import { entityRoute } from "../../lib/entityLinks";
 import { REACH_LOOK, deployAgo } from "../../lib/deploys/deployPill";
 import { FAILED_ICON, REACH_ICON, TONE_ACCENT, TONE_TEXT } from "../../lib/deploys/deployLook";
 import { CI_WORDS, deployLabel, prRowParts, type PrDeployRow } from "../../lib/deploys/prDeploy";
-import type { DeployTargetRow } from "../../lib/deploys/targets";
+import { targetName, type DeployTargetRow } from "../../lib/deploys/targets";
 import { deploysFocusHref } from "../../lib/deploys/focus";
 import type { ExternalEventAccent } from "../../lib/externalEvents";
 import type { ReachState } from "@codecast/shared/contracts/deployReach";
@@ -57,7 +57,7 @@ export function PRShipsTo({ model }: { model: PrDeployModel }) {
           {xs.map((x, i) => (
             <span key={x.target._id}>
               {i > 0 && <span className="text-sol-text-dim">, </span>}
-              <Link href={deploysHrefOf(model, x.target.name)} className="text-sol-text no-underline hover:underline">{x.target.name}</Link>
+              <Link href={deploysHrefOf(model, x.target.name)} className="text-sol-text no-underline hover:underline" title={x.target.about ?? undefined}>{targetName(x.target)}</Link>
             </span>
           ))}
           <span className="ml-1 text-sol-text-dim">{how}</span>
@@ -134,8 +134,8 @@ export function PRDeployBand({ model }: { model: PrDeployModel }) {
       <ul className="pr-deploy-rows">
         {rows.map((row, i) => (
           <li key={`${row.target}#${i}`} className="pr-deploy-row" data-pr-deploy-target={row.target} data-state={row.state}>
-            <Link href={deploysHrefOf(model, row.target)} className="pr-deploy-name" title={`Open ${row.target} on the Deploys page`}>
-              {row.target}
+            <Link href={deploysHrefOf(model, row.target)} className="pr-deploy-name" title={`Open ${row.name} on the Deploys page`}>
+              {row.name}
             </Link>
             <StateWord state={row.state} />
             <RowDetail row={row} now={now} mergedAt={model.mergedAt} />
@@ -148,7 +148,7 @@ export function PRDeployBand({ model }: { model: PrDeployModel }) {
               ) : row.blocked ? (
                 <span className="text-sol-text-dim" data-pr-deploy-blocked>{row.blocked}</span>
               ) : null}
-              <Link href={deploysHrefOf(model, row.target)} className="pr-deploy-open" aria-label={`Open ${row.target} on the Deploys page`} title="Open on the Deploys page">
+              <Link href={deploysHrefOf(model, row.target)} className="pr-deploy-open" aria-label={`Open ${row.name} on the Deploys page`} title="Open on the Deploys page">
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </Link>
             </span>
@@ -156,7 +156,7 @@ export function PRDeployBand({ model }: { model: PrDeployModel }) {
         ))}
         {dormant.map((t, i) => (
           <li key={`${t.target}#idle${i}`} className="pr-deploy-row pr-deploy-row--idle" data-pr-deploy-target={t.target} data-state="idle" title="Shipped nothing this week: it does not hold the change back from live">
-            <Link href={deploysHrefOf(model, t.target)} className="pr-deploy-name">{t.target}</Link>
+            <Link href={deploysHrefOf(model, t.target)} className="pr-deploy-name">{t.name}</Link>
             <span className="pr-deploy-state text-sol-text-dim"><CircleDashed aria-hidden className="w-3.5 h-3.5 shrink-0" />idle</span>
             <span className="pr-deploy-detail text-sol-text-dim">{t.at ? `last deploy ${deployAgo(t.at, now)}` : "no deploy known"}</span>
             <span />

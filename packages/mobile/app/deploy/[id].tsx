@@ -15,7 +15,7 @@ import { useLandedChanges, useSyncLandedAs } from '@codecast/web/hooks/useChange
 import { useDeployTargets } from '@codecast/web/hooks/useSyncDeployTargets';
 import { teamWorkspaceKey } from '@codecast/web/lib/workspaceScope';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { deploysOf, productionOf, rebuiltOnly, sessionWords, sessionsOf, sourceWord, startedByWords, targetNow, teamRowOfView, type TeamDeployRow } from '@codecast/web/lib/deploys/targets';
+import { deploysOf, productionOf, rebuiltOnly, sessionWords, sessionsOf, sourceWord, startedByWords, targetName, targetNow, teamRowOfView, type TeamDeployRow } from '@codecast/web/lib/deploys/targets';
 import { fmtClock, fmtDuration } from '@codecast/web/components/triggerCadence';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { changeGroups, hasChangeNames, originWords, shownNames, type ChangeGroup } from '@codecast/web/components/deploys/deployRecord';
@@ -49,10 +49,10 @@ const agoWords = (ms: number) => { const a = compactAge(Math.max(0, ms)); return
 const STEP_WORD: Record<string, string> = { completed: 'Done', failed: 'Failed', running: 'Running', pending: 'Waiting' };
 const STEP_ICON: Record<string, IconName> = { completed: 'check', failed: 'times', running: 'circle-o-notch', pending: 'circle-thin' };
 
-function actionWords(d: TeamDeployRow): string {
-  if (d.action === 'rollback') return `Rolled back ${d.target}`;
-  if (d.action === 'redeploy') return `Redeployed ${d.target}`;
-  return d.status === 'live' || d.status === 'failed' || d.status === 'cancelled' ? `Deployed to ${d.target}` : `Deploying to ${d.target}`;
+function actionWords(d: TeamDeployRow, target: string): string {
+  if (d.action === 'rollback') return `Rolled back ${target}`;
+  if (d.action === 'redeploy') return `Redeployed ${target}`;
+  return d.status === 'live' || d.status === 'failed' || d.status === 'cancelled' ? `Deployed to ${target}` : `Deploying to ${target}`;
 }
 
 export default function DeployScreen() {
@@ -103,6 +103,7 @@ export default function DeployScreen() {
   const status = isLiveNow ? { icon: 'bolt' as IconName, label: 'Live now', color: Theme.green } : replaced ? { icon: 'check-circle' as IconName, label: 'Went live', color: Theme.textMuted } : statusVisual(d.status, Theme);
   const by = startedByWords(d);
   const target = targets.find((t) => t.name === d.target && t.repository === d.repository);
+  const shown = target ? targetName(target) : d.target;
   const back = rollBackHere(d, target, deploys);
   // Sending this sha live again changes what everyone on the target runs: it asks with the web's ledger first.
   const rollBack = () => {
@@ -145,7 +146,7 @@ export default function DeployScreen() {
       <ObjectHeader
         type="deploy"
         shortId={d.short_id}
-        title={actionWords(d)}
+        title={actionWords(d, shown)}
         menu={[
           ...(d.url ? [{ label: `Open ${logLabel}`, onPress: () => void WebBrowser.openBrowserAsync(d.url!) }] : []),
           ...(compareUrl ? [{ label: 'Compare on GitHub', onPress: () => void WebBrowser.openBrowserAsync(compareUrl) }] : []),
@@ -154,7 +155,7 @@ export default function DeployScreen() {
       />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID="deploy-screen">
         <RNText style={styles.repo} numberOfLines={1}>{d.repository}</RNText>
-        <RNText style={objectStyles.title}>{actionWords(d)}</RNText>
+        <RNText style={objectStyles.title}>{actionWords(d, shown)}</RNText>
         <RNView style={objectStyles.chips}>
           <FactChip icon={status.icon} label={status.label} color={status.color} testID={`deploy-status-${d.status}`} />
           {replaced && live?.short_id ? <FactChip icon="bolt" label={`${live.short_id} is live`} color={Theme.green} onPress={() => router.push(`/deploy/${live.short_id}` as never)} link testID="deploy-live-now" /> : null}
@@ -231,7 +232,7 @@ export default function DeployScreen() {
           <SectionLabel>{d.commits ? `Carried · ${d.commits} ${d.commits === 1 ? 'commit' : 'commits'}` : 'Carried'}</SectionLabel>
           {ordered.length === 0 && otherSessions.length === 0 && !(compareUrl && d.action === 'deploy') ? (
             <RNText style={objectStyles.empty}>
-              {d.action !== 'deploy' ? `Back to ${d.rollback_of ?? short(d.sha)}` : rebuiltOnly(d) ? 'Rebuilt, nothing new' : d.commits ? `${d.commits} commits, none named` : `No ${d.target} commits recorded`}
+              {d.action !== 'deploy' ? `Back to ${d.rollback_of ?? short(d.sha)}` : rebuiltOnly(d) ? 'Rebuilt, nothing new' : d.commits ? `${d.commits} commits, none named` : `No ${shown} commits recorded`}
             </RNText>
           ) : null}
           {compareUrl && !d.commit_rows?.length && d.action === 'deploy' ? (
@@ -300,7 +301,7 @@ export default function DeployScreen() {
 
         {nearby.length > 1 && (
           <RNView style={objectStyles.section}>
-            <SectionLabel>{index < 0 ? `Latest ${d.target} deploys` : `${d.target} deploys`}</SectionLabel>
+            <SectionLabel>{index < 0 ? `Latest ${shown} deploys` : `${shown} deploys`}</SectionLabel>
             <RNView style={objectStyles.list}>
               {nearby.map((x) => {
                 const v = statusVisual(x.status, Theme);

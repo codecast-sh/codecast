@@ -11,7 +11,7 @@ import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import type { ProductionPaint } from "../../store/lineSlice";
 import { deployTargetLedger } from "../../components/consequential/ledgers";
 import type { SwitchLedger, SwitchRow } from "../../components/consequential/ConsequentialSwitch";
-import { rollbackTarget, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "./targets";
+import { rollbackTarget, targetName, targetNames, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "./targets";
 
 export type Press = { target: DeployTargetRow; action: "deploy" | "redeploy" | "rollback"; of: TeamDeployRow | null };
 
@@ -28,7 +28,7 @@ export function pressLedger(p: Press, deploys: ReadonlyArray<TeamDeployRow>, pro
   const sessions = p.action === "deploy" ? p.target.queue.groups.flatMap((g) => (g.session ? [g.session.title || g.session.short_id || "Untitled session"] : [])) : [];
   const unlinked = p.action === "deploy" ? p.target.queue.groups.filter((g) => !g.session).reduce((n, g) => n + g.commits.length, 0) : 0;
   return deployTargetLedger({
-    target: p.target.name,
+    target: targetName(p.target),
     repository: p.target.repository,
     action: p.action,
     fromSha: n.live?.sha ?? null,
@@ -94,7 +94,7 @@ const goingOut = (deploys: ReadonlyArray<TeamDeployRow>, t: DeployTargetRow) => 
 /** Pausing a repository's production, as its confirm shows it: what stops, what it cancels, and how it ends. */
 export function pauseLedger(t: DeployTargetRow, targets: ReadonlyArray<DeployTargetRow>, deploys: ReadonlyArray<TeamDeployRow>, reason: string): SwitchLedger {
   const stops = sameRepo(targets, t);
-  const going = goingOut(deploys, t);
+  const going = goingOut(deploys, t), names = targetNames(stops);
   return {
     name: "Pause production",
     subject: t.repository,
@@ -104,8 +104,8 @@ export function pauseLedger(t: DeployTargetRow, targets: ReadonlyArray<DeployTar
       { value: String(going.length), label: going.length === 1 ? "deploy cancelled" : "deploys cancelled", ...(going.length ? { tone: "warn" as const } : {}) },
     ],
     rows: [
-      { k: "Stops", v: stops.length === 1 ? stops[0].name : `${stops.length} targets`, ...(stops.length > 1 ? { list: stops.map((x) => x.name) } : {}) },
-      ...(going.length ? [{ k: "Cancels", v: "Queued, or before rollout", tone: "warn" as const, list: going.map((d) => `${d.short_id} to ${d.target}`) }] : []),
+      { k: "Stops", v: stops.length === 1 ? targetName(stops[0]) : `${stops.length} targets`, ...(stops.length > 1 ? { list: stops.map(targetName) } : {}) },
+      ...(going.length ? [{ k: "Cancels", v: "Queued, or before rollout", tone: "warn" as const, list: going.map((d) => `${d.short_id} to ${names.get(`${d.repository}#${d.target}`) ?? d.target}`) }] : []),
       { k: "Lets through", v: "A rollback" },
     ],
     stop: "Lift: only you",
@@ -127,7 +127,7 @@ export function rollbackLedger(p: RollbackPress, deploys: ReadonlyArray<TeamDepl
     { k: "Goes live", v: "For everyone on it", tone: "warn" },
   ];
   return {
-    name: `Roll back ${t.name}`,
+    name: `Roll back ${targetName(t)}`,
     subject: t.repository,
     shift: [short(n.live?.sha), short(p.of.sha)],
     figures: [{ value: short(p.of.sha), label: `goes back live${p.of.short_id ? ` (${p.of.short_id})` : ""}` }],

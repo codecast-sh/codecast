@@ -3,6 +3,7 @@
 // it still going, since when, and which deploy each target runs.
 import React, { useContext, useMemo } from "react";
 import Link from "next/link";
+import { reachName } from "@codecast/shared/contracts/deployReach";
 import { ArrowUpRight } from "lucide-react";
 import { actionsRunKey } from "@codecast/shared/contracts/deploys";
 import { deployNoteHeadline } from "@codecast/shared/contracts/lineDeploy";
@@ -171,7 +172,7 @@ export function ProductionReach({ refId }: { refId: string }) {
           const time = reachTime(t);
           return (
             <React.Fragment key={t.target}>
-              {link ? <Link href={deploysFocusHref({ repository: link.repository, target: t.target, focus: link.focus })} className="text-sol-text-secondary font-medium whitespace-nowrap hover:underline" data-reach-target={t.target}>{t.target}</Link> : <span className="text-sol-text-secondary font-medium whitespace-nowrap">{t.target}</span>}
+              {link ? <Link href={deploysFocusHref({ repository: link.repository, target: t.target, focus: link.focus })} className="text-sol-text-secondary font-medium whitespace-nowrap hover:underline" data-reach-target={t.target}>{reachName(t)}</Link> : <span className="text-sol-text-secondary font-medium whitespace-nowrap">{reachName(t)}</span>}
               <span className={`inline-flex items-baseline gap-1 whitespace-nowrap ${TONE_TEXT[look.tone]}`}>
                 <Icon aria-hidden className={`w-3 h-3 shrink-0 self-center ${t.state === "failed" ? FAILED_ICON : ""}`} />
                 {look.word}

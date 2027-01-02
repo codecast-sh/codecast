@@ -74,7 +74,7 @@ export function CommitLine(p: EveryChangeProps) {
         {main.next.map((c) => <CommitRow key={c.key} c={c} tagIn={tagIn} now={now} when={null} />)}
         {main.unlisted ? <li className="cln-none">{t("{count, plural, one {# older commit} other {# older commits}} not listed", { count: main.unlisted })}</li> : null}
         {main.unread.map((u) => (
-          <li key={`${u.repository} ${u.target}`} className="cln-none" role="status" data-commit-unread={u.target}>{tagIn ? <RepoTag workspace={tagIn} repository={u.repository} /> : null} {u.reading ? t("Reading what waits for {target}…", { target: u.target }) : t("What waits for {target} can't be read", { target: u.target })}</li>
+          <li key={`${u.repository} ${u.target}`} className="cln-none" role="status" data-commit-unread={u.target}>{tagIn ? <RepoTag workspace={tagIn} repository={u.repository} /> : null} {u.reading ? t("Reading what waits for {target}…", { target: u.name }) : t("What waits for {target} can't be read", { target: u.name })}</li>
         ))}
         {!owed && !main.unread.length ? <li className="cln-none">{t("Everything on main is live")}</li> : null}
       </Group>
@@ -162,10 +162,10 @@ function CommitRow({ c, tagIn, now, when }: { c: MainCommit; tagIn: string | nul
   const eta = liveIn(c);
   const held = c.stops.find((s) => s.held)?.held ?? null;
   const live = c.stops.every((s) => s.state === "live");
-  const words = live ? (c.unread.length ? t("Live on {targets}, not known for {unread}", { targets: c.stops.map((s) => s.target).join(", "), unread: c.unread.join(", ") }) : null)
-    : failed.length ? t("Deploy to {targets} failed", { targets: failed.map((s) => s.target).join(", ") })
+  const words = live ? (c.unread.length ? t("Live on {targets}, not known for {unread}", { targets: c.stops.map((s) => s.name).join(", "), unread: c.unread.join(", ") }) : null)
+    : failed.length ? t("Deploy to {targets} failed", { targets: failed.map((s) => s.name).join(", ") })
     : held === "paused" ? t("Production is paused") : held === "ci" ? t("CI failed on main") : held === "press" && !going.length ? t("Waits for Deploy")
-    : going.length ? t("Going out to {targets}", { targets: going.map((s) => s.target).join(", ") }) : t("Waiting for the next deploy");
+    : going.length ? t("Going out to {targets}", { targets: going.map((s) => s.name).join(", ") }) : t("Waiting for the next deploy");
   return (
     <Row
       when={when ?? (eta ? <span title={t("In {span}", { span: spanWords(eta) })}>~{soon(now + eta.mid)}</span> : null)}
@@ -177,7 +177,7 @@ function CommitRow({ c, tagIn, now, when }: { c: MainCommit; tagIn: string | nul
         <code>{c.sha.slice(0, 7)}</code>
         {c.insertions != null || c.deletions != null ? <span className="cln-lines"><b>+{(c.insertions ?? 0).toLocaleString()}</b> <s>−{(c.deletions ?? 0).toLocaleString()}</s></span> : null}
       </>}
-      steps={<Stepper track={c.stops.map((s) => ({ word: s.target, stations: [] }))} steps={c.stops.map((s) => STOP_STEP[s.state])} />}
+      steps={<Stepper track={c.stops.map((s) => ({ word: s.name, stations: [] }))} steps={c.stops.map((s) => STOP_STEP[s.state])} />}
       words={words}
       attrs={{ "data-commit-row": c.sha.slice(0, 7) }}
     >

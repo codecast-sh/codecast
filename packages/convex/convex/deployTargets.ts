@@ -39,6 +39,7 @@ import {
   commitTouchesTarget,
   isLiveVersionBump,
   MAX_DEPLOY_DEADLINE_MS,
+  targetWordsRefusal,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
@@ -123,6 +124,8 @@ export const publish = mutation({
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
       if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
+      const wordsRefusal = targetWordsRefusal(t);
+      if (wordsRefusal) throw new Error(`target ${name}: ${wordsRefusal}`);
       const row = existing.find((r) => r.name === name);
       const from = { device_id: args.device_id, root: args.root };
       const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, await heldPlace(ctx, workspace, row), from) : from;
@@ -146,6 +149,10 @@ export const publish = mutation({
         fallback_workflow: t.runs !== "here" ? undefined : t.fallback_workflow === undefined ? row?.fallback_workflow : t.fallback_workflow || undefined,
         deadline: t.deadline,
         start: t.start,
+        // Kept the same way when a publish leaves them out; `""` and `false` clear them.
+        label: t.label === undefined ? row?.label : t.label || undefined,
+        about: t.about === undefined ? row?.about : t.about || undefined,
+        internal: t.internal === undefined ? row?.internal : t.internal || undefined,
       };
       if (row) {
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;

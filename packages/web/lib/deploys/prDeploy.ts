@@ -2,14 +2,16 @@
 // (deploys.md DP16): a merged one's reach on each target it touches, joined
 // with that target's waiting queue and press, and an open one's targets, the
 // places it will go once it merges. Pure: no store, no React.
-import { DORMANT_TARGET_MS, type DeployReach, type ReachDeployRef, type ReachState, type TargetReach } from "@codecast/shared/contracts/deployReach";
+import { DORMANT_TARGET_MS, reachName, type DeployReach, type ReachDeployRef, type ReachState, type TargetReach } from "@codecast/shared/contracts/deployReach";
 import { commitTouchesTarget, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 import { REACH_LOOK, deployAgo } from "./deployPill";
-import { deploysOf, openWords, targetNow, type DeployTargetRow, type TeamDeployRow } from "./targets";
+import { deploysOf, openWords, targetName, targetNow, type DeployTargetRow, type TeamDeployRow } from "./targets";
 
 /** One target a merged pull request goes to: its reach, and what a reader can do about it there. */
 export type PrDeployRow = {
   target: string;
+  /** The target as people see it. */
+  name: string;
   state: ReachState;
   /** live: the deploy that took it out; going_out / queued: the one taking it; failed: the one that failed; rolled_back: the one it was live in. */
   deploy: ReachDeployRef | null;
@@ -78,13 +80,14 @@ export function prDeployRows(
   deploys: ReadonlyArray<TeamDeployRow>,
   repository: string,
   now: number,
-): { rows: PrDeployRow[]; dormant: Array<{ target: string; at: number | null }> } {
+): { rows: PrDeployRow[]; dormant: Array<{ target: string; name: string; at: number | null }> } {
   if (!reach) return { rows: [], dormant: [] };
   const rows: PrDeployRow[] = [];
-  const dormant: Array<{ target: string; at: number | null }> = [];
+  const dormant: Array<{ target: string; name: string; at: number | null }> = [];
   for (const t of reach.targets) {
     const row = targets.find((x) => x.name === t.target && sameRepo(x.repository, repository));
-    if (isDormant(t, row, deploys, now)) { dormant.push({ target: t.target, at: (t.deploy ?? t.now)?.at ?? null }); continue; }
+    const name = reachName(t);
+    if (isDormant(t, row, deploys, now)) { dormant.push({ target: t.target, name, at: (t.deploy ?? t.now)?.at ?? null }); continue; }
     const waiting = t.state === "waiting" || t.state === "failed";
     let queue: PrDeployRow["queue"] = null;
     if (row && waiting && row.queue.known && !row.queue.reading) {
@@ -99,6 +102,7 @@ export function prDeployRows(
     const note = t.state === "failed" && t.deploy ? deploys.find((d) => d.short_id === t.deploy!.short_id)?.note ?? null : null;
     rows.push({
       target: t.target,
+      name,
       state: t.state,
       deploy: t.deploy,
       now: t.now,
@@ -107,7 +111,7 @@ export function prDeployRows(
       ...(waiting ? pressOf(row, deploys) : { press: null, pressWords: null, blocked: null }),
     });
   }
-  rows.sort((a, b) => ATTENTION[a.state] - ATTENTION[b.state] || a.target.localeCompare(b.target));
+  rows.sort((a, b) => ATTENTION[a.state] - ATTENTION[b.state] || a.name.localeCompare(b.name));
   return { rows, dormant };
 }
 
@@ -120,9 +124,9 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
  */
 export function prReachHeadline(state: ReachState | null | undefined, rows: ReadonlyArray<PrDeployRow>): { state: ReachState; words: string } | null {
   if (!state) return null;
-  const names = rows.filter((r) => r.state === "live").map((r) => r.target);
+  const names = rows.filter((r) => r.state === "live").map((r) => r.name);
   if (state === "live") return { state, words: names.length === 0 ? "Live" : names.length <= 2 ? `Live on ${names.join(" and ")}` : `Live on all ${names.length} targets` };
-  const these = rows.filter((r) => r.state === state).map((r) => r.target);
+  const these = rows.filter((r) => r.state === state).map((r) => r.name);
   const where = these.length === 1 ? these[0] : null;
   const live = rows.filter((r) => r.state === "live").length;
   const word = state === "queued" ? "deploy queued" : REACH_LOOK[state].word;
@@ -151,7 +155,7 @@ export function prShipsTo(
   return mine
     .filter((t) => !(someNamePaths && t.paths.length === 0) && commitTouchesTarget(t, files))
     .map((target) => ({ target, idle: idleByHistory(target, deploys, now) }))
-    .sort((a, b) => Number(a.idle) - Number(b.idle) || a.target.name.localeCompare(b.target.name));
+    .sort((a, b) => Number(a.idle) - Number(b.idle) || targetName(a.target).localeCompare(targetName(b.target)));
 }
 
 /** A deploy as a row names it: its short sha, else its dp-N. */

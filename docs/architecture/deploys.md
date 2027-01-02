@@ -343,6 +343,13 @@ person sends it and the run waits. They are declared once, in the checkout:
   and `when` (unless it gives its own), and the ship records a deploy of it.
   A target with no `ship` step is never sent by a ship: only a deploy from
   codecast or a release script sends it.
+  `label`, `about` and `internal` say how people see it. `label` is drawn in
+  place of `name` (Union's `production` reads "backend"), while records,
+  addresses and lookups keep `name`. `about` is one short line on what goes
+  live there, and `internal = true` marks plumbing the team runs for itself,
+  which the pages fold into one (DP12, DP23). A publish without a key keeps
+  what the server holds, since an older cast reads past it; an empty value, or
+  `false`, clears it.
 - A line profile's `[line.deploy]` (Union) is one more target, read the same
   way (`contracts/deployTargets targetFromLineDeploy`).
 
@@ -1283,5 +1290,6 @@ stuck above the rail, moving on it under its session, on hold below. Not sent
 holds open changes and pull requests that no Ship run carries. A count on top
 dims everything else. A press opens a change beside the rail, and a target
 opens its board (DP12). A merge line folds past the next eight to land (ten in the
-list). Below 1080px of room the stations stack in the same
+list). Internal targets (DP10) end on one line, named for the one that most
+needs a look, and a press shows each. Below 1080px of room the stations stack in the same
 order.

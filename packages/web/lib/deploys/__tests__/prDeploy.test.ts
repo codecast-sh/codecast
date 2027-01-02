@@ -104,7 +104,7 @@ describe("prDeployRows", () => {
       NOW,
     );
     expect(rows.map((r) => r.target)).toEqual(["production"]);
-    expect(dormant).toEqual([{ target: "aivery-operator", at: NOW - 16 * DAY }]);
+    expect(dormant).toEqual([{ target: "aivery-operator", name: "aivery-operator", at: NOW - 16 * DAY }]);
   });
 });
 
@@ -126,7 +126,12 @@ describe("isDormant", () => {
 });
 
 describe("prReachHeadline", () => {
-  const row = (target: string, state: TargetReach["state"]) => ({ target, state, deploy: null, now: null, note: null, queue: null, press: null, pressWords: null, blocked: null });
+  test("says a target as people see it", () => {
+    const { rows } = prDeployRows({ state: "waiting", sha: null, targets: [{ target: "production", label: "backend", state: "waiting", deploy: null, now: null }] }, [], [], "o/r", NOW);
+    expect(rows.map((r) => [r.target, r.name])).toEqual([["production", "backend"]]);
+    expect(prReachHeadline("waiting", rows)?.words).toBe("Not live yet on backend");
+  });
+  const row = (target: string, state: TargetReach["state"]) => ({ target, name: target, state, deploy: null, now: null, note: null, queue: null, press: null, pressWords: null, blocked: null });
   test("names the target when it is one, counts when they are many", () => {
     expect(prReachHeadline("waiting", [row("production", "waiting")])?.words).toBe("Not live yet on production");
     expect(prReachHeadline("going_out", [row("production", "going_out")])?.words).toBe("Deploying to production");

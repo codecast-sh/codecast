@@ -4,6 +4,7 @@ import { View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
 import Feather from '@/components/glyphs/Feather';
 import { useT } from '@codecast/web/hooks/useI18n';
+import { reachName } from '@codecast/shared/contracts/deployReach';
 import { targetNow } from '@codecast/web/lib/changes/page';
 import type { CodeChangeView } from '@codecast/web/lib/changes/record';
 import { Text as RNText } from '@/components/Themed';
@@ -34,7 +35,7 @@ export function Targets({ change }: { change: CodeChangeView }) {
           <StageLine
             key={x.target}
             mark={glyph ? <Feather name={glyph} size={13} color={tint} /> : null}
-            title={x.target}
+            title={reachName(x)}
             // A deploy that failed says why; one that waits, why it cannot be sent from here.
             under={x.deploy?.note ?? waits.find((w) => w.name === x.target)?.why}
             says={t(n.word)}
@@ -61,11 +62,11 @@ export function RunningNow({ rows }: { rows: ReturnType<typeof runningRows> }) {
   const router = useRouter();
   return (
     <>
-      {rows.map(({ target, back, stale, at }) => (
+      {rows.map(({ target, name, back, stale, at }) => (
         <StageLine
           key={target}
           mark={<Feather name={back ? 'corner-down-left' : stale ? 'clock' : 'check'} size={13} color={back ? Theme.orange : stale ? Theme.textMuted : Theme.green} />}
-          title={target}
+          title={name}
           says={spoken(back ? t('back on') : stale ? t('still on') : null, at.sha && shortSha(at.sha))}
           at={at.at}
           meta={(
