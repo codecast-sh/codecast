@@ -4,6 +4,7 @@ import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
 import { declaredBlocked, pinAsksPerson } from "@codecast/shared/contracts/inboxPlacement";
 import { teamReadLevel } from "../privacy";
 import { sessionOwnerFactsOf } from "../sessionOwners";
+import { agentOwnerFor } from "./agentOwnerWaits";
 import { everyMemberMayRead, userMayRead } from "./decisionAccess";
 import { isPriorityCard } from "./priorityCardAccess";
 
@@ -73,6 +74,9 @@ export async function settleAskers(ctx: any, conv: Doc<"conversations">, people:
     if (other.is_subagent || other.inbox_killed_at || other.inbox_dismissed_at || other.inbox_stashed_at || other.inbox_snoozed_until) return false;
     const found = other.settle_verdict === "needs_input" && !!other.settle_ask?.need && isSettleVerdictCurrent(other);
     if (!declaredBlocked(other) || !(pinAsksPerson(other) || found)) return false;
+    // Its role or its lead answers for it: that wait is in no one's Needs You until it reaches its people.
+    const owner = await agentOwnerFor(ctx, other);
+    if (owner?.agent && !owner.reachedPeople) return false;
     const { ids } = await settlePeople(ctx, other);
     return people.length > 0 && people.every((p) => ids.includes(p));
   }));

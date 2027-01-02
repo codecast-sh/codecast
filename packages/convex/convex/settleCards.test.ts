@@ -21,20 +21,25 @@ function filed(reply: string, pin: { status?: string; text?: string }, wake?: "o
 const reply = (verdict: string, need = "none") => `VERDICT: ${verdict}\nNEED: ${need}\nSUMMARY: Say what happens next.`;
 
 /** Which of the sessions Theo's session names the check is told are asking, with jx7bank as `bank` has it. */
-async function askers(bank: Record<string, unknown>, opts: { owner?: "mara"; twin?: boolean; text?: string } = {}) {
+async function askers(bank: Record<string, unknown>, opts: { owner?: "mara"; under?: "role" | "lead"; twin?: boolean; text?: string } = {}) {
   const t = convexTest(schema, allModules);
   return await t.run(async (ctx) => {
     const add = (table: string, row: Record<string, unknown>) => ctx.db.insert(table as any, row as any);
     const theo = await add("users", { name: "Theo" });
     const mara = await add("users", { name: "Mara" });
-    const conv = (short_id: string, extra: Record<string, unknown> = {}) => add("conversations", { user_id: theo, agent_type: "claude_code", session_id: short_id, short_id, started_at: S0, updated_at: S0, message_count: 1, is_private: true, status: "active", ...extra });
+    const team_id = await add("teams", { name: "Fixture", created_at: S0, invite_code: "x", features: { org: true, session_owners: true } });
+    await add("team_memberships", { user_id: theo, team_id, role: "member", joined_at: S0, visibility: "full" });
+    const conv = (short_id: string, extra: Record<string, unknown> = {}) => add("conversations", { user_id: theo, team_id, agent_type: "claude_code", session_id: short_id, short_id, started_at: S0, updated_at: S0, message_count: 1, is_private: true, status: "active", ...extra });
     const id = await conv("jx7till", ASKS);
-    await conv("jx7bank", { ...(opts.owner ? { user_id: mara } : {}), ...bank });
+    const under = opts.under === "lead" ? { parent_conversation_id: await conv("jx7lead") }
+      : opts.under === "role" ? { org_role_id: await add("org_roles", ROLE(team_id, theo)) } : {};
+    await conv("jx7bank", { ...(opts.owner ? { user_id: mara } : {}), ...under, ...bank });
     if (opts.twin) await conv("jx7bank");
     return await settleAskers(ctx, (await ctx.db.get(id as any)) as any, [String(theo)], [opts.text ?? "The sign-in is asked in jx7bank, and jx7till is this one."]);
   });
 }
 const ASKS = { thread_state: "Two disks are full\nYou: sign in at the card company", thread_state_status: "blocked", thread_state_at: S0, last_turn_at: S0 - 10 };
+const ROLE = (team_id: unknown, person: unknown) => ({ short_id: "or-1", scope_type: "team", team_id, host_user_id: person, name: "Cards lead", handle: "cards", status: "active", reports_to: { kind: "user", user_id: person }, created_at: S0, updated_at: S0 });
 
 test("the check is told which sessions it names are asking the same person", async () => {
   expect(await askers(ASKS)).toEqual(["jx7bank"]);
@@ -55,6 +60,15 @@ test("a named session that is not in the person's Needs You is never told as ask
   expect(await askers({ ...ASKS, is_subagent: true })).toEqual([]);
   expect(await askers(ASKS, { owner: "mara" })).toEqual([]);
   expect(await askers(ASKS, { twin: true })).toEqual([]);
+});
+
+test("a session whose role or lead answers for it is told as asking only once its wait has reached its people", async () => {
+  for (const under of ["role", "lead"] as const) {
+    expect(await askers(ASKS, { under })).toEqual([]);
+    expect(await askers({ ...ASKS, wait_up_at: S0, wait_up_count: 1 }, { under })).toEqual(["jx7bank"]);
+    // Passed up before its latest turn: that wait is over, and its owner has this one.
+    expect(await askers({ ...ASKS, wait_up_at: S0, wait_up_count: 1, message_count: 2 }, { under })).toEqual([]);
+  }
 });
 
 /** Theo's session in a team, which asked sd-1 and names sd-2 and the answered sd-3 of another session, and what the check is told of them. */
