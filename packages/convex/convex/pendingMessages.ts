@@ -141,6 +141,7 @@ export async function getAuthenticatedActor(
 
 type PendingStatus = "pending" | "injected" | "delivered" | "failed" | "undeliverable" | "cancelled" | "held";
 const TERMINAL_STATUSES = new Set<PendingStatus>(["delivered", "cancelled"]);
+const UNDELIVERED_STATUSES = ["pending", "injected", "failed", "undeliverable", "held"] as const;
 
 export function isTerminalPendingStatus(status: string): boolean {
   return TERMINAL_STATUSES.has(status as PendingStatus);
@@ -1508,9 +1509,7 @@ export async function reorderQueuedForUser(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return "not_found";
   if (!(await canSendProductMessage(ctx, userId, conversation))) throw new Error("Only people who can send into this session can reorder its queue");
-  const rows = (await ctx.db.query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect())
+  const rows = (await rowsInStatus(ctx, conversationId, UNDELIVERED_STATUSES))
     .filter((m: any) => SHOWN_PENDING_STATUSES.has(m.status) || (m.status === "held" && m.queued))
     .sort(byQueueOrder);
   const moving = rows.find((m: any) => String(m._id) === ref.messageId);
@@ -1685,15 +1684,12 @@ export async function resetConversationPendingMessages(
   ctx: { db: any },
   conversationId: Id<"conversations">
 ) {
-  const messages = await ctx.db
-    .query("pending_messages")
-    .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conversationId))
-    .collect();
+  const messages = await rowsInStatus(ctx, conversationId, ["injected", "failed", "undeliverable"]);
 
   let resetCount = 0;
   for (const msg of messages) {
     // An unconfirmed row may already have reached the agent: a resume must not type it again.
-    if ((msg.status === "failed" || msg.status === "undeliverable" || msg.status === "injected") && !isUnconfirmedRow(msg)) {
+    if (!isUnconfirmedRow(msg)) {
       if (await rependPendingMessage(ctx, msg, 0)) resetCount++;
     }
   }
@@ -1900,6 +1896,18 @@ const RECENT_DELIVERY_ROWS = 10;
 // How many messages a kill (or a person) cancelled `cast read --queued` still shows, newest first.
 const QUEUE_CANCELLED_SHOWN = 20;
 
+// The newest settled rows of each kind a viewer's queue is read from: past RECENT_DELIVERY_ROWS, for a message that
+// waited behind later ones and for a viewer shown only their own.
+const SETTLED_ROWS_READ = 50;
+
+// A session's rows by status, never all of them: a long-lived session keeps every message ever sent to it (9,030 rows
+// and 30 MB on 2027-01-02, read on every change to its queue). `newest` bounds a settled status, which only grows.
+const rowsInStatus = async (ctx: { db: any }, conversationId: Id<"conversations">, statuses: readonly PendingStatus[], newest?: number): Promise<Doc<"pending_messages">[]> =>
+  (await Promise.all(statuses.map((status) => {
+    const rows = ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status));
+    return newest === undefined ? rows.collect() : rows.order("desc").take(newest);
+  }))).flat();
+
 // `cast read <session> --queued`: every message waiting to go into a session,
 // in the order the session will take them, with its whole text, plus the most
 // recent cancelled ones. A kill cancels the queue, and the daemon log keeps
@@ -1913,10 +1921,7 @@ export const cliQueue = query({
     const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c) =>
       (await checkConversationAccess(ctx, userId, c as any)) !== "denied", callerFirst(userId));
     if (!conv) throw new Error(`No session found for "${args.session}" (you can only read sessions you can see)`);
-    const rows = await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
-      .collect();
+    const rows = (await Promise.all([rowsInStatus(ctx, conv._id, UNDELIVERED_STATUSES), rowsInStatus(ctx, conv._id, ["cancelled"], QUEUE_CANCELLED_SHOWN)])).flat();
     const level = await checkConversationAccess(ctx, userId, conv as any);
     const names = await pendingAuthors(ctx, rows, level, userId);
     const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
@@ -1942,10 +1947,10 @@ export const getConversationPendingMessage = query({
     const authUserId = await getAuthUserId(ctx);
     if (!authUserId) return null;
 
-    const msgs = await ctx.db
-      .query("pending_messages")
-      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", args.conversation_id))
-      .collect();
+    const msgs = (await Promise.all([
+      rowsInStatus(ctx, args.conversation_id, UNDELIVERED_STATUSES),
+      rowsInStatus(ctx, args.conversation_id, ["delivered", "cancelled"], SETTLED_ROWS_READ),
+    ])).flat();
 
     // The owner of this conversation sees the "delivering…" indicator for ANY in-flight message
     // on it (including one a teammate sent them); the sender also sees their own outgoing one.
