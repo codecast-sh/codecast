@@ -33,7 +33,7 @@ const BUDGETS: Record<string, number> = {
   "cloud.ts": 130, // 2026-12-29: main sat at 126, and opening a stored GitHub token where it is sent (lib/sealed, lib/sealedPlaces, lib/keyService, leaves that reach no app module) are the three more. 2026-12-24: main sat at 125, and peer-browser handlers (lib/peerBrowser, a leaf over apiTokens + deviceRouting) are the one more
   "capabilities.ts": 60,
   "harnessChanges.ts": 110,
-  "devices.ts": 150, // 2027-01-01: main sat at the end of its room, and the request to read a session (lib/readAccess, which loads nothing devices.ts did not load already) is the one more. 2026-12-29: main sat at 147, and whether a repository is the person's own (lib/ownRemote), asked before a moved session clones it, is the one more. 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
+  "devices.ts": 151, // 2027-01-01: which session speaks for a role now (lib/roleSeats, which loads nothing devices.ts did not load already), asked before a send reaches an earlier seat, is one more. 2027-01-01: main sat at the end of its room, and the request to read a session (lib/readAccess, which loads nothing devices.ts did not load already) is the one more. 2026-12-29: main sat at 147, and whether a repository is the person's own (lib/ownRemote), asked before a moved session clones it, is the one more. 2026-12-29: main sat at 146, and removing a machine kept for its records releases its stopped sessions (lib/recordsHold, which loads nothing devices.ts did not load already) is the one more
   "machineResources.ts": 80,
   "pendingMessages.ts": 110,
 };
