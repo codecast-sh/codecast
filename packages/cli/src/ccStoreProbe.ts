@@ -130,3 +130,21 @@ export async function probeSecureStorageSupport(
   } catch {}
   return verdict;
 }
+
+/** Why a sign-in meant for a store of its own must not open a browser, or null
+ *  when it may. A Claude Code proved to ignore the store has that credential
+ *  deleted on the next beat, so a real sign-in would be spent on nothing. No
+ *  answer refuses only when `needsProof`: an added account, or a binary
+ *  remembered as ignoring the store. There the sign-in would replace the
+ *  machine's own login, under its live sessions. The usual cause is the slow
+ *  first run after an update, so a retry answers. */
+export function storeSignInRefusal(verdict: SecureStorageVerdict, needsProof: boolean): string | null {
+  if (verdict === "unsupported") {
+    return "This machine's Claude Code ignores per-account credential stores, so a sign-in here would be discarded — " +
+      "update Claude Code, or run `claude auth login` in a terminal to change the machine's own login";
+  }
+  if (verdict === "unknown" && needsProof) {
+    return "Claude Code on this machine did not answer in time to confirm it keeps saved logins apart — try again in a minute";
+  }
+  return null;
+}
