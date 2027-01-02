@@ -1896,10 +1896,6 @@ const RECENT_DELIVERY_ROWS = 10;
 // How many messages a kill (or a person) cancelled `cast read --queued` still shows, newest first.
 const QUEUE_CANCELLED_SHOWN = 20;
 
-// The newest settled rows of each kind a viewer's queue is read from: past RECENT_DELIVERY_ROWS, for a message that
-// waited behind later ones and for a viewer shown only their own.
-const SETTLED_ROWS_READ = 50;
-
 // A session's rows by status, never all of them: a long-lived session keeps every message ever sent to it (9,030 rows
 // and 30 MB on 2027-01-02, read on every change to its queue). `newest` bounds a settled status, which only grows.
 const rowsInStatus = async (ctx: { db: any }, conversationId: Id<"conversations">, statuses: readonly PendingStatus[], newest?: number): Promise<Doc<"pending_messages">[]> =>
@@ -1907,6 +1903,26 @@ const rowsInStatus = async (ctx: { db: any }, conversationId: Id<"conversations"
     const rows = ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status));
     return newest === undefined ? rows.collect() : rows.order("desc").take(newest);
   }))).flat();
+
+/**
+ * The settled rows getConversationPendingMessage answers from: the viewer's newest of each status, and the last
+ * deliveries, whoever sent them. Those are read by when they went in, since a held or retried message goes in after
+ * later ones, and by when they were sent, which stands in for a row that carries no delivery time. A viewer who may not
+ * read the session is answered from their own sends alone, so those are read whole.
+ */
+async function settledRowsFor(ctx: { db: any }, conversationId: Id<"conversations">, viewerId: Id<"users">, sees: { all: boolean; queue: boolean }): Promise<Doc<"pending_messages">[]> {
+  const own = (status: PendingStatus) => ctx.db.query("pending_messages")
+    .withIndex("by_conversation_sender_status", (q: any) => q.eq("conversation_id", conversationId).eq("from_user_id", viewerId).eq("status", status)).order("desc");
+  const settled = [...TERMINAL_STATUSES];
+  const rows: Doc<"pending_messages">[] = (await Promise.all(!sees.queue ? settled.map((status) => own(status).collect()) : [
+    rowsInStatus(ctx, conversationId, sees.all ? settled : ["delivered"], RECENT_DELIVERY_ROWS),
+    ctx.db.query("pending_messages")
+      .withIndex("by_conversation_status_delivered", (q: any) => q.eq("conversation_id", conversationId).eq("status", "delivered"))
+      .order("desc").take(RECENT_DELIVERY_ROWS),
+    ...(sees.all ? [] : settled.map((status) => own(status).take(RECENT_DELIVERY_ROWS))),
+  ])).flat();
+  return [...new Map(rows.map((m) => [String(m._id), m])).values()];
+}
 
 // `cast read <session> --queued`: every message waiting to go into a session,
 // in the order the session will take them, with its whole text, plus the most
@@ -1947,24 +1963,23 @@ export const getConversationPendingMessage = query({
     const authUserId = await getAuthUserId(ctx);
     if (!authUserId) return null;
 
-    const msgs = (await Promise.all([
-      rowsInStatus(ctx, args.conversation_id, UNDELIVERED_STATUSES),
-      rowsInStatus(ctx, args.conversation_id, ["delivered", "cancelled"], SETTLED_ROWS_READ),
-    ])).flat();
-
     // The owner of this conversation sees the "delivering…" indicator for ANY in-flight message
     // on it (including one a teammate sent them); the sender also sees their own outgoing one.
     const conversation = await ctx.db.get(args.conversation_id);
     const isOwner = conversation?.user_id?.toString() === authUserId.toString();
-    const visible = msgs.filter(
-      (m) => isOwner || m.from_user_id.toString() === authUserId.toString()
-    );
     // The queue is everyone's: anyone who can read the session sees every
     // message waiting to go into it, whoever sent it, with their face. Each
     // is about to land in the transcript they already read, and a shared
     // session's people steer it together (reorder, merge).
     const level = conversation ? await checkConversationAccess(ctx, authUserId, conversation) : "denied";
     const sharedQueue = isOwner || level !== "denied";
+    const msgs = (await Promise.all([
+      rowsInStatus(ctx, args.conversation_id, UNDELIVERED_STATUSES),
+      settledRowsFor(ctx, args.conversation_id, authUserId, { all: isOwner, queue: sharedQueue }),
+    ])).flat();
+    const visible = msgs.filter(
+      (m) => isOwner || m.from_user_id.toString() === authUserId.toString()
+    );
     // The oldest undelivered message, whatever its current status. Every
     // delivery attempt flips a row to "injected" and a hold flips it back, so
     // preferring "pending" hopped the card between queued messages on each
