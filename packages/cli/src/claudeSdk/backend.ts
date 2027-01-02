@@ -15,7 +15,6 @@ import { stopLaunchdJob } from "../launchdJob.js";
 import { attachSdkHost, cleanupDeadHost, hostProcessAlive, launchSdkHost, readHostState, type SdkHostClient } from "./client.js";
 import type { SdkLaunchSpec } from "./options.js";
 import { sdkHostDir, sdkHostPaths, writeFileAtomic } from "./paths.js";
-import type { MemoryNews } from "../memoryScope.js";
 import { resumePin, type AccountPinBy } from "./resumePin.js";
 import { keepInSlices, keepRecordText, keepSecondNames } from "../workspace/recordHold.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
@@ -73,7 +72,7 @@ export interface ClaudeSdkBackendDeps {
    * the card; `opened` records the card's id on the host.
    */
   permission: (conversationId: string, sessionId: string, request: SdkPermissionRequest, settled: AbortSignal, opened: (cardId: string) => void) => Promise<SdkPermissionAnswer | null>;
-  memoryError?: (conversationId: string, ...news: MemoryNews) => void;
+  memoryError?: (conversationId: string, ...news: import("../memoryScope.js").MemoryNews) => void;
   turnError: (conversationId: string, sessionId: string, error: SdkTurnError) => void;
   /** The host is gone: Claude exited, or the host died. The binding stays, so the next delivery resumes. `abandonedCards` are cards it left open that nothing can answer now. */
   stopped: (conversationId: string, sessionId: string, reason: string, abandonedCards?: string[]) => void;
