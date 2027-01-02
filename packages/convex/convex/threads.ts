@@ -17,6 +17,7 @@
 import { mutation, query } from "./functions";
 import type { ListMinePayload, ThreadInboxEntry, ThreadRead } from "./threadsTypes";
 import { v } from "convex/values";
+import { hash64 } from "@codecast/shared/changes";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -449,6 +450,22 @@ export const listMineRows = query({
   handler: async (ctx, args) => {
     const { entries, has_more, older_unread } = await listThreads(ctx, args, false);
     return { entries, has_more, older_unread };
+  },
+});
+
+/**
+ * A mark that moves when one of the caller's own thread rows does: a reply lands (touchThread files it for every
+ * participant), or a thread is read, dismissed or dropped anywhere. A client holds this live and reads listMineRows once
+ * per change of it, and on a slow clock for what moves no row (an edited reply, a renamed task, a room closed to them).
+ * Held live itself, that list re-ran on every write to the 3,600 documents behind it (2027-01-02: 7,680 runs an hour).
+ */
+export const mineStamp = query({
+  args: { api_token: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<string> => {
+    const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
+    if (!userId) return "";
+    const rows = await inboxQuery(ctx, userId).take(THREAD_BADGE_SCAN);
+    return hash64(rows.map((r) => `${r._id}|${r.last_activity_at}|${r.last_read_at}|${r.updated_at}`));
   },
 });
 

@@ -71,8 +71,11 @@ const ORIGIN_BADGE_CHUNK = 150;
  *  session re-runs their query, mostly to the same answer (2027-01-01: 160 runs and 40 s of database time a minute). */
 export const ACTIVE_AGENTS_EVERY_MS = 20_000;
 
-/** `activeEvery` reads the working agents on a clock; a page that draws the task list holds them live. */
-export function useSyncTasksWithArgs(wsArgs: WorkspaceArgs, { activeEvery }: { activeEvery?: number } = {}) {
+/** The same on a page that draws the task list. */
+export const TASK_PAGE_AGENTS_EVERY_MS = 5_000;
+
+/** `activeEvery`: how often the working agents are read. */
+export function useSyncTasksWithArgs(wsArgs: WorkspaceArgs, { activeEvery = TASK_PAGE_AGENTS_EVERY_MS }: { activeEvery?: number } = {}) {
   const syncTable = useInboxStore((s) => s.syncTable);
   const convex = useConvex();
 

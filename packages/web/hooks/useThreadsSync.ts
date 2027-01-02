@@ -3,7 +3,7 @@
 //
 // Two feeders of the same rows: useThreadRowsSync (rows only, mounted
 // app-wide by the sync host) and useThreadsInboxSync (rows plus what the page
-// draws, mounted by the Threads page). Neither is chat-gated: comment and
+// draws, held live by the Threads page). Neither is chat-gated: comment and
 // task threads exist whether or not a team has chat on. Neither is scoped to
 // the workspace on screen: Threads is one list of every workspace's threads,
 // like the decisions in the inbox, and each card names its own. One list (useThreadsCards)
@@ -24,6 +24,7 @@ import {
 } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
 import { useConvexSync } from "./useConvexSync";
+import { useClockedQuery } from "./useClockedQuery";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { commentsFromReviewOn } from "../lib/commentSource";
 import { ingestTaskDetail } from "./useSyncTasks";
@@ -96,12 +97,19 @@ function ingestThreadRows(data: any, firstPage: boolean): void {
   );
 }
 
-/** The rows of the viewer's newest threads, live, without the payload the
- *  page draws (threads.listMineRows). The sync host mounts it app-wide
- *  (DashboardLayout's HostFeeders), so the sidebar badge counts live rows on
- *  every page. */
+/** How often the badge's rows are read with no thread row changed: an edited reply or a renamed task moves none. */
+export const THREAD_ROWS_EVERY_MS = 60_000;
+/** How long the rows wait for their stamp before they are read without it. */
+export const THREAD_STAMP_WAIT_MS = 10_000;
+
+/** The rows of the viewer's newest threads, without the payload the page
+ *  draws (threads.listMineRows). The sync host mounts it app-wide
+ *  (DashboardLayout's HostFeeders), so the sidebar badge counts them on
+ *  every page. Live is only their stamp (threads.mineStamp); the rows are
+ *  read once per change of it and every THREAD_ROWS_EVERY_MS. */
 export function useThreadRowsSync(): void {
-  const { data } = useQueryNoThrow(api.threads.listMineRows, {});
+  const { data: stamp, error } = useClockedQuery(api.threads.mineStamp, {}, { breakAfterMs: THREAD_STAMP_WAIT_MS }) as { data: string | undefined; error?: Error };
+  const { data } = useClockedQuery(api.threads.listMineRows, stamp === undefined && !error ? "skip" : {}, { every: THREAD_ROWS_EVERY_MS, stamp });
   useConvexSync(data, useCallback((d: any) => { if (d) ingestThreadRows(d, true); }, []));
 }
 
