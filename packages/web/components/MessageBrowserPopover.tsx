@@ -252,7 +252,7 @@ function NavDropdown({
               <button
                 onClick={(e) => { e.stopPropagation(); setShowMachine(v => !v); }}
                 aria-pressed={showMachine}
-                title={`${showMachine ? "Hide" : "Show"} ${machineCount} message${machineCount !== 1 ? "s" : ""} delivered by triggers, other sessions, or teammates, plus bare "continue" messages`}
+                title={`${showMachine ? "Hide" : "Show"} ${machineCount} message${machineCount !== 1 ? "s" : ""} delivered by triggers, other sessions, teammates or task updates, plus bare "continue" messages`}
                 className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-meta tabular-nums transition-colors flex-shrink-0 ${
                   showMachine
                     ? "bg-sol-violet/15 border-sol-violet/40 text-sol-violet hover:bg-sol-violet/20"

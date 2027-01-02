@@ -1255,6 +1255,8 @@ export type UserMessage = {
   role: "user";
   content: string;
   timestamp: number;
+  /** "program": something other than a person sent it. */
+  queued?: string;
 };
 
 export type PaginationState = {
@@ -14184,7 +14186,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       const next = msgs[index];
       return message._id === next._id && message.content === next.content &&
         message.timestamp === next.timestamp && message.message_uuid === next.message_uuid &&
-        message.from_user_id === next.from_user_id &&
+        message.from_user_id === next.from_user_id && message.queued === next.queued &&
         JSON.stringify(message.images) === JSON.stringify(next.images);
     })) return;
     this.userMessages[convId] = msgs;

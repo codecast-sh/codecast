@@ -4409,7 +4409,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         if (kind.frame === 'user request') return <FoldedPromptRow icon="corner-down-right" label="Request" detail={kind.body.split('\n')[0]} body={kind.body} timestamp={item.timestamp} />;
         return <AutomationBlock label="Workflow task" body={kind.body} timestamp={item.timestamp} />;
       case 'task_wait':
-        return <AutomationBlock label="Automatic task update" body={kind.body} timestamp={item.timestamp} />;
+        return <AutomationBlock label="Automatic update" body={kind.body} timestamp={item.timestamp} />;
       case 'goal_round': {
         const line = goalFrameLine(kind.frame);
         return <FoldedPromptRow icon="target" label={line.label} detail={line.detail} body={goalMessageBody(item.content || '')} timestamp={item.timestamp} />;

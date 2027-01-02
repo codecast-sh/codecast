@@ -16,7 +16,7 @@
 // No Convex functions here: tests, the action and the prompt lab load this leaf.
 
 import { parseJsonBlock } from "@codecast/shared/contracts/modelCall";
-import { isAgentMessage, isCompactionSummaryMessage, isScheduledTaskMessage, isSessionMessage, isTaskNotificationMessage, parseSlashCommand } from "@codecast/shared/contracts";
+import { isAgentMessage, isCompactionSummaryMessage, isProgramSent, isScheduledTaskMessage, isSessionMessage, isTaskNotificationMessage, parseSlashCommand } from "@codecast/shared/contracts";
 import { STRONG_MODEL, type SurfaceRequest } from "./anthropic";
 import { NARRATIVE_MODEL } from "./sessionNarrativeModel";
 import { typedWords, ownText, stripMessageTags } from "./userSend";
@@ -53,6 +53,7 @@ type MessageRow = {
   tool_results?: unknown[] | null;
   /** "program": something other than a person put this in the session's queue. */
   queued?: string;
+  client_id?: string;
   from_user_id?: string;
   is_encrypted?: boolean;
   encrypted_content?: string;
@@ -109,7 +110,7 @@ export function lineOf(m: MessageRow, n: number, launched = false): RecordLine |
   if (m.tool_results?.length || !content.trim()) return null;
   const sent = senderOf(content);
   if (!sent) return null;
-  const from = sent.from === "person" && ((n === 1 && launched) || m.queued === "program") ? "session" : sent.from;
+  const from = sent.from === "person" && ((n === 1 && launched) || isProgramSent(m)) ? "session" : sent.from;
   const text = clipMiddle(sent.text.replace(/<pasted_content[\s\S]*?<\/pasted_content[^>]*>/g, "[pasted text]").trim(), n === 1 ? OPENING_CHARS : LINE_CHARS[from]);
   return text ? { ...base, from, text, ...(from === "person" && m.from_user_id ? { by: m.from_user_id } : {}) } : null;
 }

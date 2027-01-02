@@ -1,6 +1,6 @@
 import { parseGoalMessage } from "@codecast/shared/contracts/sessionGoal";
 import { isCommandMessage, isStrippedCommand, isSkillExpansion, isBackgroundAgentStoppedNotice, backgroundAgentStoppedName, parseBashInput, parseBashOutput, commandExpansionName, isCodexTurnAbortedMessage, isInterruptNotice } from "../../lib/conversationProcessor";
-import { hasAgentSetupMarker, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
+import { hasAgentSetupMarker, isAutomaticWakeId, isBootstrapPrompt, isPollResponsePayload, parseScreenRecordingMessage, parseWorkflowHarnessFrame, sessionMessageIntentOf } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner, isNoResponseStub, CLIENT_ERROR_BANNER_PREFIX, parseDecisionAnswer, parseVaultReady, isSessionEscalationMessage, parseSessionEscalation, isAgentSwitchNotice, parseAgentSwitchNotice, isMachineSwitchNotice, parseMachineSwitchNotice, isModelSwitchCommandName, isModelSwitchStdout, modelSwitchStdoutLabel } from "@codecast/shared/contracts";
 import { isPassReply, isPassRow, noteBeforePass } from "@codecast/shared/contracts/passReply";
 import { isAskTool, isExitPlanTool, isPlanWriteToolCall, isShellTool } from "@codecast/shared/render";
@@ -356,8 +356,7 @@ export function classifyUserMessage(
   const t = stripPastedContent(content).trim();
   const tNoReminders = t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').replace(/<task-reminder>[\s\S]*?<\/task-reminder>/g, '').trim();
   const tStripped = stripSystemTags(t).trim();
-  // waitSetters.wakeSession stamps automatic task updates on the user rail.
-  if (msg.client_id?.startsWith("task-wait:")) return { kind: 'task_wait', body: tNoReminders };
+  if (isAutomaticWakeId(msg.client_id)) return { kind: 'task_wait', body: tNoReminders };
   const handoff = parseSessionHandoff(tNoReminders);
   if (handoff) return { kind: 'session_handoff', handoff };
   const recovery = parseContextRecovery(tNoReminders);
