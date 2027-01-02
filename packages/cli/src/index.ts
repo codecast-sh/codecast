@@ -7830,10 +7830,11 @@ program
     }
 
     // -w change stream via Convex LIVE QUERY: subscribe to the reactive inbox (solo)
-    // or feed (team); the server PUSHES on any change. Diff each push for state
-    // transitions and emit one line per change — no polling. First push is the silent
+    // or feed (team), rested between answers (restingWatch). Diff each answer for state
+    // transitions and emit one line per change. The first answer is the silent
     // baseline; a "watching…" header (stderr under --json) gives proof-of-life.
     const { ConvexClient } = await import("convex/browser");
+    const { restingWatch } = await import("./restingWatch.js");
     const stateClient = new ConvexClient(config.convex_url!);
     process.on("SIGINT", () => { try { stateClient.close(); } catch {} process.exit(0); });
     // A watch belongs to whoever started it. When that process dies we are
@@ -7913,12 +7914,12 @@ program
     };
 
     if (!teamMode) {
-      stateClient.onUpdate("conversations:inboxForCLI" as any,
+      restingWatch(stateClient, "conversations:inboxForCLI",
         { api_token: config.auth_token, state: options.state, show_all: showAll, label: options.label, project_path: labelProjectPath, limit, session_ids: requestedIds },
         (result: any) => { if (result && !result.error) onSessions(result.sessions || []); });
     } else {
       const projectPath = options.global ? undefined : getRealCwd();
-      stateClient.onUpdate("conversations:feedForCLI" as any,
+      restingWatch(stateClient, "conversations:feedForCLI",
         { api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member, mine_only: options.mine || undefined, state: options.state, label: options.label, limit, ...(options.global ? { all_teams: true } : {}), ...(ids.length === 0 ? { inbox_cards: true, ...(showAll ? { show_all: true } : {}) } : {}) },
         (feed: any) => { if (feed && !feed.error) onSessions(feedToSessions(feed).sessions); });
     }
