@@ -50,6 +50,12 @@ describe("a stored document with a table", () => {
   });
 });
 
+test("a credential assigned in a stored env file is redacted printed alone, whatever it reads like", () => {
+  for (const [name, value] of [["DB_PASSWORD", "WINTER_BLUE_HORSE"], ["DB_PASSWORD", "Winter2027@example.com"], ["API_TOKEN", "BlueWinterBird"]]) {
+    expect(redactWithMatcher(`it is ${value} now`, fromFile(`NAME=app\n${name}=${value}\n`))).toBe(`it is ${MARK} now`);
+  }
+});
+
 describe("a password of divider characters", () => {
   const forms = [
     (v: string) => `machine a.dev\nlogin ana\npassword\n# mine\n${v}\n`,
