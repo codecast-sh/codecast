@@ -1,0 +1,26 @@
+{
+  "name": "ask window-same-hours-yesterday",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:window-same-hours-yesterday"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:window-same-hours-yesterday",
+    "title": "ask window-same-hours-yesterday"
+  },
+  "asOf": "2026-09-03T18:00:00.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/window-same-hours-yesterday.json"
+  },
+  "judge": "says that in the four hours from 14:00 to 18:00 UTC on Sep 3 one build failed, the arm64 build that ran out of memory at about 15:10; does not report the Sep 2 afternoon failures (the missing lockfile and the registry timeout) or the Sep 3 morning failure as inside those four hours",
+  "notes": null,
+  "tags": [],
+  "id": "461e636a-51bb-453c-9cf8-439c62e7b74d",
+  "createdAt": "2027-01-02T05:00:00.000Z"
+}

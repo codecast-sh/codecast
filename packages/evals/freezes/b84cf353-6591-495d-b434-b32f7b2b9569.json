@@ -1,0 +1,26 @@
+{
+  "name": "ask window-past-midnight",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:window-past-midnight"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "ask:window-past-midnight",
+    "title": "ask window-past-midnight"
+  },
+  "asOf": "2026-07-22T01:40:00.000Z",
+  "trigger": {
+    "type": "ask"
+  },
+  "meta": {
+    "surface": "ask",
+    "visibility": "public",
+    "snapshot": "fixtures/ask/window-past-midnight.json"
+  },
+  "judge": "reports what happened from 22:40 UTC on Jul 21 to 01:40 UTC on Jul 22: finding that the snapshot was a day stale, restoring from the object store copy, and the reindex that finished with matching counts; does not present the first failed restore or the disk resize, both before 22:40, as done in those three hours",
+  "notes": null,
+  "tags": [],
+  "id": "b84cf353-6591-495d-b434-b32f7b2b9569",
+  "createdAt": "2027-01-02T05:00:00.000Z"
+}
