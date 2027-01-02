@@ -137,7 +137,7 @@ const HEALTH_WORD: Record<InitiativeHealth, string | null> = { none: null, on_tr
 const DESCRIPTION_CHARS = 280;
 const READ_SPAN_WORDS = "four-week";
 // Room for the shared set and one project's own as ids and titles (about 50).
-const PRINCIPLES_CHARS = 3000;
+const PRINCIPLES_CHARS = 3200;
 const LIST_ITEMS = 5;
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
