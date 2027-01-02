@@ -1017,7 +1017,7 @@ test("a value the feed sent in the millisecond of a rotate counts for the value 
 
 test("the redaction feed pairs every value with its secret when the ciphertexts load in parallel batches", async () => {
   const { t, as, ana, acme } = await seed();
-  // More than CIPHER_BATCH * CIPHER_READS_IN_FLIGHT values, so several readers each take several batches.
+  // Several batches, read side by side.
   const n = 70;
   for (let i = 0; i < n; i++) await as(ana).action(api.secrets.create, { name: `k${i}`, kind: "key", payload: { value: `value-${i}-abcdef` }, team_id: acme });
   const red = await daemonFeed(t, ANA_TOKEN);

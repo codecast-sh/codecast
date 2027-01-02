@@ -4,6 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { readPart, replyBody } from "./lib/redactionPages";
 import type { FeedRef } from "./lib/secretFeed";
 import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
+import { loadCiphertexts } from "./secrets";
 import { ANA_TOKEN, BEN_TOKEN, api, seed, useVaultTestEnv, daemonFeed } from "./secrets.testkit";
 
 useVaultTestEnv();
@@ -50,6 +51,26 @@ test("a part stops when it is full, always moves on, and says how far it read", 
   expect(names).toEqual(refs.map((r) => r.name));
   expect(Math.max(...loads)).toBeLessThanOrEqual(32);
   expect((await readPart(refs, load, open, 1)).read).toBe(1);
+});
+
+test("stored values load many to a query when small, and large ones over as many as they need, each in its place", async () => {
+  const { t, ana } = await seed();
+  const load = async (lengths: number[]) => {
+    const values = lengths.map((n, i) => `${i}:`.padEnd(n, "x"));
+    const ids = await t.run(async (ctx) => {
+      const secret_id = await ctx.db.insert("secrets", { name: "holder", kind: "key", workspace: `user:${ana}` } as any).catch(() => null) ?? (await ctx.db.query("secrets").first())!._id;
+      const made: any[] = [];
+      for (const value_enc of values) made.push(await ctx.db.insert("secret_values", { secret_id, workspace: `user:${ana}`, value_enc } as any));
+      await ctx.db.delete(made[1]);
+      return made;
+    });
+    const sizes: number[] = [];
+    const ctx = { runQuery: async (q: any, args: any) => { const got: any = await t.query(q, args); sizes.push(got.length); return got; } };
+    expect(await loadCiphertexts(ctx, [{ value_enc: "inline" }, ...ids.map((value_id) => ({ value_id })), {}] as any)).toEqual(["inline", ...values.map((v, i) => (i === 1 ? null : v)), null]);
+    return sizes;
+  };
+  expect(await load(Array(40).fill(20))).toEqual([32, 8]);
+  expect((await load(Array(20).fill(700_000))).sort((a, b) => b - a)).toEqual([8, 8, 4]);
 });
 
 test("a value that no longer opens is passed over, and a kept version repeats nothing", async () => {
