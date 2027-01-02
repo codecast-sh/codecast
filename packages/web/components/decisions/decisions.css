@@ -201,6 +201,52 @@
   border-color: color-mix(in srgb, var(--sol-yellow) 65%, transparent);
 }
 
+/* A decision read in the transcript (InlineDecisionTabs, DecisionDock): the
+   tabs hold to the feed's top, under the pinned prompt, and the answers to its
+   bottom while the card scrolls between them. Both are opaque: words pass
+   underneath. */
+.decision-strip {
+  position: sticky;
+  top: var(--conv-sticky-h, 0px);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0;
+  background: var(--sol-bg);
+}
+.decision-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  padding: 0.625rem 1rem 0.625rem;
+  border-top: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent);
+  border-radius: 0 0 0.5rem 0.5rem;
+  background: color-mix(in srgb, var(--sol-card) 40%, var(--sol-bg));
+}
+.decision-dock [data-option-list] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 0.375rem;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+[data-composer-fade][data-lifted] { opacity: 0; }
+.decision-dock [data-option-list] > .decision-option.decision-option { margin: 0 !important; }
+.decision-dock .decision-option { gap: 0.5rem; padding: 0.375rem 0.625rem; }
+.decision-dock:not([data-whole]) [data-option-words] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.decision-dock [data-own-words] { margin-bottom: 0.5rem; }
+@media (max-width: 640px) {
+  .decision-dock:not([data-whole]) [data-option-words] { -webkit-line-clamp: 1; }
+  /* Clear of the scroll buttons, which float over the feed's edge here. */
+  .decision-dock[data-settled] { padding-right: 3rem; }
+}
+
 /* A decision settled without an answer says so first, in one calm line. */
 .decision-status-banner {
   padding: 8px 12px;

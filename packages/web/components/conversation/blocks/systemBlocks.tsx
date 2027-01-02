@@ -1400,7 +1400,7 @@ export function WorkflowEventBlock({ content, workflowRun, onGateChoice }: {
 function GateDecisionBlock({ decisionId, shortId, prompt, resolved }: { decisionId: string; shortId?: string; prompt?: string; resolved: boolean }) {
   const row = useInboxStore((s) => s.sessionDecisions[decisionId]);
   if (row) {
-    return <div className="my-3" data-gate-decision={decisionId}><DecisionCompactCard decision={row} showTask /></div>;
+    return <div className="my-3" data-gate-decision={decisionId}><DecisionCompactCard decision={row} showTask docked /></div>;
   }
   return (
     <div className="my-3 rounded-lg border border-sol-magenta/40 bg-sol-magenta/8 px-3 py-2.5 text-sm" data-gate-decision={decisionId}>

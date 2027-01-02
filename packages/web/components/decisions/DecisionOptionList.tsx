@@ -116,10 +116,10 @@ export function DecisionOptionRow({
           {tags}
         </span>
         {option.description && (
-          <span className={`block mt-0.5 leading-snug text-sol-text-muted ${compact ? "text-[12px]" : "text-sm"}`}>{option.description}</span>
+          <span data-option-words className={`block mt-0.5 leading-snug text-sol-text-muted ${compact ? "text-[12px]" : "text-sm"}`}>{option.description}</span>
         )}
         {option.body_md && (
-          <span className={`block mt-1.5 text-sol-text-muted decision-option-body ${compact ? "text-[12px]" : "text-sm"}`}><MarkdownRenderer content={option.body_md} /></span>
+          <span data-option-words className={`block mt-1.5 text-sol-text-muted decision-option-body ${compact ? "text-[12px]" : "text-sm"}`}><MarkdownRenderer content={option.body_md} /></span>
         )}
         {extras}
       </span>

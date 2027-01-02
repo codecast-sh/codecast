@@ -1480,23 +1480,22 @@ const ConversationViewInner = (
 
   // Track the sticky prompt card's height (stickyHeightRef, read by the sticky
   // scroll check and by the render's insets, which must never read layout)
-  // and publish it on the header as --conv-sticky-h for overlays
-  // anchored under the header. Imperative write: no re-render on resize.
+  // and publish it as --conv-sticky-h on the header, for overlays anchored
+  // under it, and on the feed, for what sticks to the feed's top (a decision
+  // review's tabs). Imperative write: no re-render on resize.
   useWatchEffect(() => {
-    const header = headerRef.current;
-    if (!header) return;
+    const publish = (h: number) => {
+      for (const at of [headerRef.current, containerRef.current]) at?.style.setProperty("--conv-sticky-h", `${h}px`);
+    };
     const el = stickyElRef.current;
-    if (!stickyMsgVisible || !el) {
-      header.style.setProperty("--conv-sticky-h", "0px");
-      return;
-    }
+    if (!stickyMsgVisible || !el) { publish(0); return; }
     // From the observer's entries alone: its first one arrives after this
     // frame's layout and before its paint, so the height costs no forced read.
     const ro = new ResizeObserver((entries) => {
       const box = entries[entries.length - 1]?.borderBoxSize?.[0];
       const h = Math.round(box ? box.blockSize : el.offsetHeight);
       stickyHeightRef.current = h;
-      header.style.setProperty("--conv-sticky-h", `${h}px`);
+      publish(h);
     });
     ro.observe(el);
     return () => ro.disconnect();

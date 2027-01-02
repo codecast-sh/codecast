@@ -1,12 +1,13 @@
 "use client";
 
 import { useTaskHref } from "../../lib/taskHrefContext";
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Layers, LayoutTemplate, ShieldCheck, Workflow } from "lucide-react";
 import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
 import { DecisionDiscussion } from "./DecisionDiscussion";
+import { DecisionDock, DecisionDockAnswer } from "./DecisionDock";
 import { decisionQueueHref } from "../../lib/decisions/decisionSet";
 import { askingSessionName, chosenOptions, decisionHref, gateRunLabel, ladderRecommendation, runHref } from "../../lib/decisionLinks";
 import { optionPageSlugs } from "../../lib/decisionQueue";
@@ -56,8 +57,14 @@ export function DecisionCompactCard({
   askedOf,
   embedded = false,
   inQueue = false,
+  docked = false,
+  dockEnd,
 }: {
   decision: SessionDecisionItem;
+  /** Read in a transcript: its answers stay at the bottom of the screen while a long card scrolls (DecisionDock). */
+  docked?: boolean;
+  /** Beside a docked card's settled answer: the way to the next decision. */
+  dockEnd?: ReactNode;
   /** The people it was asked of, when the viewer is not one of them. */
   askedOf?: string;
   /** Drawn inside a surface that already frames it (a run's "Your call" band): no box of its own. */
@@ -112,6 +119,8 @@ export function DecisionCompactCard({
       docContent={(s as any).decisionDetails?.[decision._id]?.doc?.content}
       embedded={embedded}
       inQueue={inQueue}
+      docked={docked}
+      dockEnd={dockEnd}
     />
   );
 }
@@ -152,8 +161,12 @@ export function DecisionCompactCardView({
   embedded = false,
   talk = true,
   inQueue = false,
+  docked = false,
+  dockEnd,
 }: {
   inQueue?: boolean;
+  docked?: boolean;
+  dockEnd?: ReactNode;
   decision: SessionDecisionItem;
   askedOf?: string;
   /** False leaves out the box to talk to the session: a card drawn from fixtures (the marketing film) has no session to reach. */
@@ -220,9 +233,10 @@ export function DecisionCompactCardView({
   ] : [];
 
   // A design card takes a multi here too: its ticks are on the pictures.
-  const answers = (
-    <DecisionHtmlAnswers><DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} /></DecisionHtmlAnswers>
-  );
+  // Settled in a transcript, the answer takes the choices' place at the bottom (a change card says its own).
+  const answerDocked = docked && !pending && (!!dockEnd || !!decision.priority_card || (decision.status === "answered" && !decision.card));
+  const answerControls =<DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={onDismiss} keys={keys} size="compact" recommendation={rec} />;
+  const answers = <DecisionHtmlAnswers>{answerControls}</DecisionHtmlAnswers>;
   const answersOnPictures = design && pending && !folded && (kind === "single" || kind === "multi");
 
   const openLink = (
@@ -380,17 +394,25 @@ export function DecisionCompactCardView({
         {pageCount > 0 && (
           <div className="mt-2"><OptionPages decision={decision} answerable={pending && kind === "single"} onAnswer={(i) => onAnswer({ index: i })} /></div>
         )}
-        {decision.status === "answered" && !decision.card && !decision.priority_card && (
+        {!answerDocked && decision.status === "answered" && !decision.card && !decision.priority_card && (
           <div className="mt-2.5 border-t border-sol-border/50 pt-2" data-decision-answer><DecisionRecordedAnswer decision={decision} /></div>
         )}
-        {decision.priority_card && !pending && (
+        {!answerDocked && decision.priority_card && !pending && (
           <div className="mt-2.5 border-t border-sol-border/50 pt-2 text-[13px] text-sol-text-muted" data-decision-answer>{priorityCardAnswerWord(decision)}</div>
         )}
         {rec !== undefined && (
           <div className="mt-2 text-[12px] text-sol-cyan">a lead recommends: {decision.options[rec]?.label}</div>
         )}
       </div>
-      {pending && !chipsInRow && !folded && !answersOnPictures && (
+      {answerDocked && (
+        <DecisionDockAnswer end={dockEnd}>
+          {decision.priority_card
+            ? <span className="text-[13px] text-sol-text-muted">{priorityCardAnswerWord(decision)}</span>
+            : decision.status === "answered" && !decision.card ? <DecisionRecordedAnswer decision={decision} /> : null}
+        </DecisionDockAnswer>
+      )}
+      {pending && docked && kind === "single" && !chipsInRow && !folded && !answersOnPictures && <DecisionDock>{answerControls}</DecisionDock>}
+      {pending && !(docked && kind === "single") && !chipsInRow && !folded && !answersOnPictures && (
         <div className={embedded ? "pb-3" : "px-4 pb-3"}>
           {kind === "single" ? (
             answers

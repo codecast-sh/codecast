@@ -1,13 +1,14 @@
 "use client";
 
-import { useContext, useMemo, useState } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../hooks/useI18n";
 import Link from "next/link";
-import { ArrowUpRight, Layers } from "lucide-react";
+import { ArrowUpRight, ChevronUp, Layers } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { heldByViewer } from "../../lib/decisionQueue";
 import { latestDecisionNamers, messageDecisionRefs } from "../../lib/messageDecisionRefs";
 import { DecisionReviewsContext, type DecisionReview } from "../../lib/conversationBlockContexts";
+import { startReview } from "../../lib/decisions/startReview";
 import { InlineDecisionTabs } from "./InlineDecisionTabs";
 import { useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { Button } from "../ui/button";
@@ -54,9 +55,22 @@ function DetailFeed({ id }: { id: string }) {
   return null;
 }
 
+const STRIP_ACTION = "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-sol-text-dim hover:bg-sol-card hover:text-sol-text";
+
 function Review({ refs, opened, setReview }: { refs: string[]; opened: DecisionReview | null; setReview: SetReview }) {
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
   const t = useT();
+  const reviewRef = useRef<HTMLDivElement>(null);
+  // The press that opens the review gives it the whole pane, and the one that closes it from deep in a card comes back to
+  // the bar. A review that was already open when its row mounted stays put.
+  const pressed = useRef(false);
+  const press = (review: DecisionReview | null) => { pressed.current = true; setReview(review); };
+  const isOpen = !!opened;
+  useLayoutEffect(() => {
+    if (!pressed.current) return;
+    pressed.current = false;
+    return reviewRef.current ? startReview(reviewRef.current, !isOpen) : undefined;
+  }, [isOpen]);
   // Re-render on the named rows' presence, status and who they wait on only.
   const sig = useInboxStore((s) =>
     refs.map((r) => {
@@ -79,24 +93,38 @@ function Review({ refs, opened, setReview }: { refs: string[]; opened: DecisionR
   const unsettled = refs.filter((_, i) => parts[i] === "-" || parts[i].includes(":pending:"));
   // The same decisions as a page of their own; once all are settled, all of them.
   const pageSet = unsettled.length > 0 ? unsettled : refs;
+  const pageHref = decisionSetHref(pageSet[0], pageSet);
+  // Open, the strip of tabs takes the bar's place: it names each decision and says which are settled.
+  if (opened) return (
+    <>
+      {feeders}
+      <div ref={reviewRef} data-message-decision-review={open.length} data-open="">
+        <InlineDecisionTabs refs={shown} open={open} at={opened.at} onSelect={(at) => setReview({ ...opened, at })} actions={
+          <>
+            <Link href={pageHref} title={t("Open as a page")} aria-label={t("Open as a page")} className={STRIP_ACTION} data-message-decision-page><ArrowUpRight className="h-4 w-4" /></Link>
+            <button type="button" title={t("Collapse")} aria-label={t("Collapse")} aria-expanded onClick={() => press(null)} className={STRIP_ACTION}><ChevronUp className="h-4 w-4" /></button>
+          </>
+        } />
+      </div>
+    </>
+  );
   return (
     <>
       {feeders}
-      <div data-message-decision-review={open.length} data-open={opened ? "" : undefined} className="not-prose mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-sol-yellow/60 bg-sol-yellow/[0.07] px-3 py-2 text-[13px]">
+      <div ref={reviewRef} data-message-decision-review={open.length} className="not-prose mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-sol-yellow/60 bg-sol-yellow/[0.07] px-3 py-2 text-[13px]">
         <Layers className="w-4 h-4 text-sol-yellow shrink-0" />
         <span className="font-semibold text-sol-yellow">{t("{count, plural, =0 {No open decisions} one {# open decision} other {# open decisions}}", { count: open.length })}</span>
         {mine.length < open.length && <span className="text-sol-text-dim">{t("{count} asked of you", { count: mine.length })}</span>}
         {answered > 0 && <span className="text-sol-text-dim">{t("{count} answered", { count: answered })}</span>}
         <span className="ml-auto flex items-center gap-3">
-          <Link href={decisionSetHref(pageSet[0], pageSet)} className="inline-flex items-center gap-0.5 text-meta text-sol-text-dim no-underline hover:text-sol-text" data-message-decision-page>
+          <Link href={pageHref} className="inline-flex items-center gap-0.5 text-meta text-sol-text-dim no-underline hover:text-sol-text" data-message-decision-page>
             {t("Open as a page")}<ArrowUpRight className="h-3 w-3" />
           </Link>
-          <Button variant="yellow" size="xs" aria-expanded={!!opened} onClick={() => setReview(opened ? null : { refs: unsettled, at: open[0] })}>
-            {opened ? t("Collapse") : t("Go through them")}
+          <Button variant="yellow" size="xs" aria-expanded={false} onClick={() => press({ refs: unsettled, at: open[0] })}>
+            {t("Go through them")}
           </Button>
         </span>
       </div>
-      {opened && <InlineDecisionTabs refs={shown} open={open} at={opened.at} onSelect={(at) => setReview({ ...opened, at })} />}
     </>
   );
 }
