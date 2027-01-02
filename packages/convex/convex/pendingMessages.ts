@@ -1911,15 +1911,17 @@ const rowsInStatus = async (ctx: { db: any }, conversationId: Id<"conversations"
  * read the session is answered from their own sends alone, so those are read whole.
  */
 async function settledRowsFor(ctx: { db: any }, conversationId: Id<"conversations">, viewerId: Id<"users">, sees: { all: boolean; queue: boolean }): Promise<Doc<"pending_messages">[]> {
-  const own = (status: PendingStatus) => ctx.db.query("pending_messages")
-    .withIndex("by_conversation_sender_status", (q: any) => q.eq("conversation_id", conversationId).eq("from_user_id", viewerId).eq("status", status)).order("desc");
+  const own = (status: PendingStatus, newest?: number): Promise<Doc<"pending_messages">[]> => {
+    const rows = ctx.db.query("pending_messages").withIndex("by_conversation_sender_status", (q: any) => q.eq("conversation_id", conversationId).eq("from_user_id", viewerId).eq("status", status));
+    return newest === undefined ? rows.collect() : rows.order("desc").take(newest);
+  };
   const settled = [...TERMINAL_STATUSES];
-  const rows: Doc<"pending_messages">[] = (await Promise.all(!sees.queue ? settled.map((status) => own(status).collect()) : [
+  const rows: Doc<"pending_messages">[] = (await Promise.all(!sees.queue ? settled.map((status) => own(status)) : [
     rowsInStatus(ctx, conversationId, sees.all ? settled : ["delivered"], RECENT_DELIVERY_ROWS),
     ctx.db.query("pending_messages")
       .withIndex("by_conversation_status_delivered", (q: any) => q.eq("conversation_id", conversationId).eq("status", "delivered"))
       .order("desc").take(RECENT_DELIVERY_ROWS),
-    ...(sees.all ? [] : settled.map((status) => own(status).take(RECENT_DELIVERY_ROWS))),
+    ...(sees.all ? [] : settled.map((status) => own(status, RECENT_DELIVERY_ROWS))),
   ])).flat();
   return [...new Map(rows.map((m) => [String(m._id), m])).values()];
 }
