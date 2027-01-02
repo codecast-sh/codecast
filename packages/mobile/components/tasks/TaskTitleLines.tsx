@@ -4,8 +4,6 @@ import { TaskPriorityLine } from './TaskPriorityLine';
 import { RestrictedLine } from './TaskRestrictedMarks';
 import { TrackerFieldRows } from './TrackerFieldRows';
 
-export { CommentNotSent } from './TaskRestrictedMarks';
-
 /**
  * What a task screen says under its title, as web's task header leads with
  * them: the issue it mirrors, in its tracker's own logo and opening there

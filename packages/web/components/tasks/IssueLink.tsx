@@ -1,11 +1,12 @@
 import type { CSSProperties, ReactNode } from "react";
 import { tActive } from "@codecast/shared/i18n";
 import { APP_LOOK, TRACKER_LOOK } from "../../lib/appLook";
-import { ISSUE_PROVIDER_NAME, RESTRICTED_LINE, commentNotSentLine, issueSyncTitle } from "../../lib/integrations";
+import { ISSUE_PROVIDER_NAME, RESTRICTED_LINE, RESTRICTED_WHY, commentNotSentLine, commentNotSentWhy, issueSyncTitle } from "../../lib/integrations";
 import { COPY_REF_ATTR } from "../../lib/copyRefs";
 import { trackerName } from "../../lib/trackerLook";
 import type { TaskCommentExternal, TaskExternal } from "../../store/inboxStore";
-import { Plug } from "lucide-react";
+import { CloudOff, Lock, Plug } from "lucide-react";
+import { QuietMark } from "./QuietMark";
 import { modernPill } from "../ui/modernLook";
 
 // An issue in its tracker, drawn as one link wherever an issue appears: the
@@ -139,28 +140,16 @@ export function TaskIssueLink({ external, ...rest }: { external: TaskExternal; s
   return <IssueLink provider={external.provider} label={external.identifier} url={external.url} title={issueSyncTitle(external)} syncError={!!external.last_error} {...rest} />;
 }
 
-/** One short line for a task whose Jira issue sits under a security level:
- *  what a person writes here stays here (S15). Nothing when not restricted. */
+/** The mark of a task whose Jira issue sits under a security level: what a person writes here stays here (S15). Nothing when not restricted. */
 export function RestrictedFact({ external, className = "" }: { external: TaskExternal; className?: string }) {
-  if (!external.restricted) return null;
-  return (
-    <span className={`inline-flex items-center text-meta text-sol-text-dim ${className}`} title="Restricted in Jira. Edits stay in Codecast and are not sent.">
-      {RESTRICTED_LINE}
-    </span>
-  );
+  return external.restricted ? <QuietMark icon={Lock} words={RESTRICTED_LINE} why={RESTRICTED_WHY} className={className} /> : null;
 }
 
 /** "from Linear" / "from GitHub": the comment was pulled from, or pushed to,
  *  the provider (issue-sync S1.2). Links to the provider comment when it has
  *  a url of its own. */
 export function CommentProvenance({ external }: { external: TaskCommentExternal }) {
-  if (external.not_sent) {
-    return (
-      <span className="inline-flex items-center text-meta text-sol-text-dim flex-shrink-0" title="Written in Codecast only">
-        {commentNotSentLine(external.provider)}
-      </span>
-    );
-  }
+  if (external.not_sent) return <QuietMark icon={CloudOff} words={commentNotSentLine(external.provider)} why={commentNotSentWhy(external.not_sent_why, external.provider)} />;
   const look = APP_LOOK[external.provider];
   const Icon = look.icon;
   const label = `from ${ISSUE_PROVIDER_NAME[external.provider]}`;

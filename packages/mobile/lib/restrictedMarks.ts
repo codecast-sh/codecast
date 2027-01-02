@@ -1,19 +1,32 @@
 // What the task screen says about a Jira issue under a security level
-// (docs/architecture/issue-sync.md S15). Same words as web's task header and
-// comment stream (web lib/integrations RESTRICTED_LINE, commentNotSentLine).
-// Pure, so it runs under bun test without react-native.
+// (docs/architecture/issue-sync.md S15): a quiet mark beside the title that edits
+// stay in Codecast, and one on each comment that was written where it could not
+// go. Each is an icon with its words behind a press, and the same words for a
+// screen reader. Same words as web's marks (web lib/integrations RESTRICTED_LINE,
+// commentNotSentLine, commentNotSentWhy). Pure, so it runs under bun test without
+// react-native.
 
-type External = { provider?: string; restricted?: boolean; not_sent?: boolean } | null | undefined;
+type External = { provider?: string; restricted?: boolean; not_sent?: boolean; not_sent_why?: string } | null | undefined;
+export type QuietMarkWords = { words: string; why?: string };
 
 const NAMES: Record<string, string> = { linear: 'Linear', github: 'GitHub', kaneo: 'Kaneo', jira: 'Jira' };
 
-/** The line under a restricted task's title: edits stay here. */
-export function restrictedLine(external: External): string | null {
-  return external?.restricted ? 'Edits stay in Codecast' : null;
+/** The mark of a restricted task: edits stay here. */
+export function restrictedMark(external: External): QuietMarkWords | null {
+  return external?.restricted ? { words: 'Edits stay in Codecast', why: 'Restricted in Jira' } : null;
 }
 
-/** The mark on a comment that was written where it could not go. */
-export function commentNotSentMark(external: External): string | null {
+/** The mark on a comment that was written where it could not go, with the reason the server stored (none for a comment kept before it stored one). */
+export function commentNotSentMark(external: External): QuietMarkWords | null {
   if (!external?.not_sent) return null;
-  return `Not sent to ${NAMES[external.provider ?? ''] ?? 'the tracker'}`;
+  const name = NAMES[external.provider ?? ''] ?? 'the tracker';
+  const why = {
+    restricted: `The issue is restricted in ${name}`,
+    elsewhere: `This task is filed outside the workspace of its ${name} project`,
+    failed: `${name} did not accept it`,
+  }[external.not_sent_why ?? ''];
+  return { words: `Not sent to ${name}`, ...(why ? { why } : {}) };
 }
+
+/** What a screen reader says of a mark. */
+export const markLabel = (mark: QuietMarkWords): string => (mark.why ? `${mark.words}. ${mark.why}` : mark.words);

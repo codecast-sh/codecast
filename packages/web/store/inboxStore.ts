@@ -1492,9 +1492,8 @@ export type TaskExternal = {
   restricted?: boolean;
 };
 
-/** S1.2: a comment pulled from, or pushed to, the provider. `not_sent` marks a comment written under a
- *  security level, or while the task was filed elsewhere: it has no provider id and never goes. */
-export type TaskCommentExternal = { provider: IssueProvider; id?: string; url?: string; author?: string; not_sent?: boolean };
+/** S1.2: a comment pulled from, or pushed to, the provider. `not_sent` marks one that has no provider id and never goes, `not_sent_why` says why. */
+export type TaskCommentExternal = { provider: IssueProvider; id?: string; url?: string; author?: string; not_sent?: boolean; not_sent_why?: "restricted" | "elsewhere" | "failed" };
 
 /** Every kind with an "anyone with the link" switch besides conversations. */
 export type PublicShareKind = Exclude<SharedObjectKind, "message">;

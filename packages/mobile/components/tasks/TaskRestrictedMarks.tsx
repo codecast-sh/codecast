@@ -1,23 +1,29 @@
 // What the task screen says about a Jira issue under a security level
-// (issue-sync S15): one line under the title that edits stay in Codecast, and
-// a mark on each comment that was written where it could not go. Web draws the
-// same two beside the issue link and in its comment stream.
-import { StyleSheet } from 'react-native';
-import { Text as RNText } from '@/components/Themed';
-import { Spacing, Theme } from '@/constants/Theme';
-import { commentNotSentMark, restrictedLine } from '@/lib/restrictedMarks';
+// (issue-sync S15): a quiet icon beside the title that edits stay in Codecast,
+// and one on each comment that was written where it could not go. At rest a
+// task carries neither. A press opens the words and the reason. Web draws the
+// same two, its words on hover.
+import { Alert, Pressable } from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
+import { Spacing, useTheme } from '@/constants/Theme';
+import { commentNotSentMark, markLabel, restrictedMark, type QuietMarkWords } from '@/lib/restrictedMarks';
 
-/** The restricted line, beside the issue it is about (TaskTitleLines). */
+function QuietMark({ mark, icon, testID, style }: { mark: QuietMarkWords; icon: 'lock' | 'cloud-off'; testID: string; style?: object }) {
+  const theme = useTheme();
+  return (
+    <Pressable onPress={() => Alert.alert(mark.words, mark.why)} accessibilityRole="button" accessibilityLabel={markLabel(mark)} hitSlop={10} testID={testID} style={style}>
+      <Feather name={icon} size={12} color={theme.textMuted0} />
+    </Pressable>
+  );
+}
+
+/** The restricted mark, beside the issue it is about (TaskTitleLines). */
 export function RestrictedLine({ external }: { external?: { restricted?: boolean } | null }) {
-  const line = restrictedLine(external);
-  return line ? <RNText style={styles.line} testID="task-restricted">{line}</RNText> : null;
+  const mark = restrictedMark(external);
+  return mark ? <QuietMark mark={mark} icon="lock" testID="task-restricted" style={{ alignSelf: 'flex-start', marginBottom: Spacing.xs }} /> : null;
 }
 
-export function CommentNotSent({ external, style }: { external?: { provider?: string; not_sent?: boolean } | null; style?: object }) {
+export function CommentNotSent({ external }: { external?: { provider?: string; not_sent?: boolean; not_sent_why?: string } | null }) {
   const mark = commentNotSentMark(external);
-  return mark ? <RNText style={style} testID="comment-not-sent">{mark}</RNText> : null;
+  return mark ? <QuietMark mark={mark} icon="cloud-off" testID="comment-not-sent" /> : null;
 }
-
-const styles = StyleSheet.create({
-  line: { fontSize: 12, color: Theme.textMuted0, marginBottom: Spacing.xs },
-});
