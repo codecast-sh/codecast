@@ -125,7 +125,7 @@ import {
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, assertOwnTokenName, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
 import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { fullConversationId } from "./fullConversationId.js";
-import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
+import { buildAllProviderUsage, loadProviderPools, withRunways, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, triggerStoppedByClose, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, queuedWords } from "@codecast/shared/contracts";
@@ -4801,7 +4801,8 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   const profiles = await loadUsageProfiles();
   if (options.all) {
     const now = Date.now();
-    const rows = await buildAllProviderUsage(profiles, now);
+    const [all, pools] = await Promise.all([buildAllProviderUsage(profiles, now), loadProviderPools()]);
+    const rows = withRunways(all, pools, now);
     console.log(options.json ? JSON.stringify(rows, null, 2) : renderAccountUsage(rows, now, c));
     return;
   }
@@ -4837,7 +4838,7 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
 mountUsageSubcommands(program
   .command("usage")
   .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
-  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown, and when each provider's accounts run out at the last day's pace")
   .option("--json", "machine-readable report (with --all, one object per account)")
   .action(runUsageCommand));
 
@@ -4897,7 +4898,7 @@ accountsCmd
 accountsCmd
   .command("usage")
   .description("Alias of `cast usage`")
-  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
+  .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown, and when each provider's accounts run out at the last day's pace")
   .option("--json", "machine-readable report")
   .action(runUsageCommand);
 

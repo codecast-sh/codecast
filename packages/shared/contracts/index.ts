@@ -128,6 +128,7 @@ export * from "./decisionAnswers";
 export * from "./mcpRegistry";
 export * from "./usageLimits";
 export * from "./accountRank";
+export * from "./accountRunway";
 export * from "./recoveryProposal";
 // The connectable-apps catalog (the /capabilities Apps tab): Convex answers
 // connection state in this vocabulary and the web renders it, so both need the

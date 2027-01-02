@@ -184,7 +184,7 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
   // What a machine or a connection reports; the machine or connection itself is held.
   "daemon_commands", "daemon_command_claims", "daemon_logs", "execution_daemon_boots", "relay_heartbeats", "machine_resources",
   "harness_changes", "device_account_names", "recovery_passes", "capability_state", "capability_observation", "mcp_bearer_reads",
-  "mcp_calls", "mod_calls", "whisk_mail_receipts", "imsg_event_receipts", "account_limits",
+  "mcp_calls", "mod_calls", "whisk_mail_receipts", "imsg_event_receipts", "account_limits", "account_meter_days",
   // A code to pair a phone, until it is used; the paired phone is held.
   "phone_pair_tokens",
   // Being told things, and looking at them.
