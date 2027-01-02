@@ -13,7 +13,8 @@ import { fallBackToGithub, reportingDevice, senderFailing, sendersOf } from "./d
 import { ownDevice } from "./lib/ownDevice";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
 import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
-import { teamKey } from "./deployTargetsCi";
+import { kickAutoDeploy, teamKey } from "./deployTargetsCi";
+import { publishing } from "./deploySendHold";
 import { refuseWhilePaused } from "./deployPause";
 import { kickDispatch, sendsThroughGithub } from "./deployDispatch";
 import { COMMITS_MAX, commitBySha, QUEUE_UNKNOWN, deployCommitsOf, devPushOver, livePlaceOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, wentLiveAt } from "./deployTargetsState";
@@ -76,6 +77,8 @@ export async function requestTargetDeployCore(
   for (const d of deploys) {
     if ((d.status !== "requested" && d.status !== "running") || (d.repository && d.repository !== t.repository)) continue;
     if (args.finalize && await expireFinalize(ctx, d, t)) continue;
+    // The release Linux publishes now leaves the signing Mac free for the next (deploySendHold.ts publishing).
+    if (args.auto && action === "deploy" && publishing(d)) continue;
     open = d;
     break;
   }
@@ -183,17 +186,27 @@ export async function requestTargetDeployCore(
   return { _id: String(id), short_id: shortId, target: name, action, sha: sha ?? null, commits: commits.length };
 }
 
+/** The finalize still going out on the cut's target, if any, so the next waits its turn: one release publishes at a time. */
+async function finalizeAhead(ctx: any, cut: Doc<"deploys">): Promise<string | null> {
+  const t = (await targetRows(ctx, cut.workspace, cut.repository)).find((r) => r.name === "cli-finalize");
+  for (const d of t ? await targetDeploys(ctx, cut.workspace, t.name) : []) {
+    if ((d.status === "requested" || d.status === "running") && d.repository === cut.repository && !(await expireFinalize(ctx, d, t!))) return d.short_id;
+  }
+  return null;
+}
+
 /** The signing machine hands the cut to a normal, movable Linux target. Keep the handoff and
- * command in one transaction, so even a lost reply cannot enqueue a second finalize. */
+ * command in one transaction, so even a lost reply cannot enqueue a second finalize. With `waits`, a cut that
+ * finds the release before it still publishing is told which, and asks again. */
 export const queueFinalize = mutation({
   args: {
-    api_token: v.string(), device_id: v.string(), deploy: v.string(),
+    api_token: v.string(), device_id: v.string(), deploy: v.string(), waits: v.optional(v.boolean()),
     inputs: v.object({
       workflow_ref: v.string(), version: v.string(), source_commit: v.string(), artifact_manifest: v.string(),
       uploaded_after: v.string(), ci_verdict: v.string(), dry_run: v.boolean(),
     }),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<string | { waiting: string }> => {
     const user = await requireUserOrToken(ctx, args.api_token);
     const cut = await ctx.db.query("deploys").withIndex("by_short_id", q => q.eq("short_id", args.deploy)).first();
     if (!cut?.team_id || !await workspaceGrantsAccess(ctx, user, cut.workspace) ||
@@ -209,12 +222,15 @@ export const queueFinalize = mutation({
     if (JSON.stringify(inputs).length > 64_000) throw new Error("Release inputs are too large");
     const manifest = JSON.parse(inputs.artifact_manifest);
     if (!/^[a-f0-9]{40}$/.test(inputs.workflow_ref) || manifest.workflow_ref !== inputs.workflow_ref || manifest.source_commit !== cut.sha || manifest.version !== inputs.version) throw new Error("Manifest does not match the cut");
+    const ahead = args.waits ? await finalizeAhead(ctx, cut) : null;
+    if (ahead) return { waiting: ahead };
     const job = await requestTargetDeployCore(ctx, user, {
       team_id: cut.team_id, repository: cut.repository, target: "cli-finalize", sha: inputs.workflow_ref, auto: true, finalize: inputs,
     });
     await ctx.db.patch(job._id as Id<"deploys">, { finalize_parent: cut._id, finalize_deadline: deadline });
     // Signing already ran. If the Mac dies now a failed Linux build still holds this commit.
     await ctx.db.patch(cut._id, { finalize_deploy: job.short_id, sent_at: cut.sent_at ?? Date.now() });
+    await kickAutoDeploy(ctx, cut.repository);
     return job.short_id;
   },
 });

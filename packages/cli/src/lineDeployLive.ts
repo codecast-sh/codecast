@@ -145,6 +145,16 @@ export async function awaitLive(opts: {
   return 1;
 }
 
+/** Ask for the Linux half until the release before this one has published: one publishes at a time. */
+export async function askFinalize(ask: () => Promise<string | { waiting: string }>, log: (line: string) => void, sleep = (ms: number) => Bun.sleep(ms)): Promise<string> {
+  for (let said = ""; ; ) {
+    const job = await ask();
+    if (typeof job === "string") return job;
+    if (said !== job.waiting) log(`Waiting for ${said = job.waiting}, the release before this one, to publish`);
+    await sleep(5_000);
+  }
+}
+
 /** Send ends before the station times out. A claimed publication can finish
  * under Live, where latest.json and the server's bounded wait decide the cut. */
 export async function awaitFinalize(job: string, read: DeployRead, now = Date.now, sleep = (ms: number) => Bun.sleep(ms)): Promise<number> {

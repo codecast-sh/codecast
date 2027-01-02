@@ -122,6 +122,29 @@ describe("a target that starts at merge", () => {
     expect(deployOf(t, (await cliOf(ctx))!.deploy!).sha).toBe(sha(3));
   });
 
+  test("the next release is cut while Linux publishes the one before, for a later commit only, and goes out after it", async () => {
+    const { t, ctx } = await world("merge");
+    const open = () => t.deploys.filter((d) => d.target === "cli" && ["requested", "running"].includes(d.status)).map((d) => d.short_id);
+    await pushMain(t, ctx, [{ n: 2, files: ["cli/b.ts"] }], NOW - 60_000);
+    const first = (await cliOf(ctx))!.deploy!;
+    Object.assign(deployOf(t, first), { status: "running", finalize_deploy: "dp-90", sent_at: Date.now() });
+    // Nothing later waits: the commit going out is not sent twice.
+    expect((await cliOf(ctx))?.deploy).toBeUndefined();
+    await pushMain(t, ctx, [{ n: 3, files: ["cli/c.ts"] }], NOW - 30_000);
+    const second = (await cliOf(ctx))!.deploy!;
+    expect(deployOf(t, second).sha).toBe(sha(3));
+    // The second has not handed over yet, so it holds the target for a third.
+    await pushMain(t, ctx, [{ n: 4, files: ["cli/d.ts"] }], NOW - 10_000);
+    expect((await cliOf(ctx))?.deploy).toBeUndefined();
+    // The first goes live and the second stays on its way.
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "cli", sha: sha(2), repository: REPO, source: "m", deploy: first, at: Date.now() });
+    expect(deployOf(t, first).status).toBe("live");
+    expect(open()).toEqual([second]);
+    expect((await cliOf(ctx))?.deploy).toBeUndefined();
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "cli", sha: sha(3), repository: REPO, source: "m", deploy: second, at: Date.now() });
+    expect(deployOf(t, (await cliOf(ctx))!.deploy!).sha).toBe(sha(4));
+  });
+
   test("a release cut elsewhere that goes live while a send runs closes it, and neither its runner nor its mark reopens it", async () => {
     const { t, ctx } = await world("merge");
     await pushMain(t, ctx, [{ n: 2, files: ["cli/b.ts"] }], NOW - 60_000);

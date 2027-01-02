@@ -347,24 +347,27 @@ describe("the Mac hands a signed cut to Linux once", () => {
       await t.run(async ctx => { await ctx.db.insert("devices", { user_id: user, device_id: machine, label: machine, platform: "linux", last_seen: 1 } as any); });
       await t.mutation(api.deployTargets.publish, { api_token: TOKEN, team_id: team, repository, device_id: machine, root: "/repo",
         targets: [CLI, { ...linux, machine }] });
-      const queue = async (deploy: string, n: number) => {
+      const queue = async (deploy: string, n: number, waits?: boolean) => {
         await t.mutation(api.deploys.report, { api_token: TOKEN, deploy, device_id: MAC, status: "running", entering: "send" });
         const identity = { workflow_ref: sha(3), version: `1.2.${n}`, source_commit: sha(n) };
-        return t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id: MAC, deploy,
+        return t.mutation(api.deployTargetRequest.queueFinalize, { api_token: TOKEN, device_id: MAC, deploy, ...(waits ? { waits } : {}),
           inputs: { ...identity, artifact_manifest: JSON.stringify(identity), uploaded_after: new Date().toISOString(), ci_verdict: "{}", dry_run: false } });
       };
-      const old = await queue("dp-1", 2);
+      const old = (await queue("dp-1", 2)) as string;
       await patchDeploy({ status: "running", entered: "send", send_phase: "publishing" }, old);
       await patchDeploy({ status: "failed" });
       const next = await t.mutation(api.deployTargets.request, { api_token: TOKEN, team_id: team, target: "cli", sha: sha(3) });
       await sweep();
       await expect(queue(next.short_id, 3)).rejects.toThrow("already going out");
+      // A cut that can wait is told for which release, and nothing is queued.
+      expect(await queue(next.short_id, 3, true)).toEqual({ waiting: old });
+      expect((await dp(next.short_id)).finalize_deploy).toBeUndefined();
       await patchDeploy({ created_at: Date.now() - 2 * 60 * 60_000 - 1 }, old);
       if (via === "sweep") {
         await sweep();
         expect((await dp(old)).status).toBe("cancelled");
       }
-      const fresh = await queue(next.short_id, 3);
+      const fresh = (await queue(next.short_id, 3, true)) as string;
       expect((await dp(fresh)).status).toBe("requested");
       expect((await dp(old)).status).toBe("cancelled");
       expect(linux.deadline).toBe(2 * 60 * 60_000);

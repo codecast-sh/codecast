@@ -324,7 +324,9 @@ person sends it and the run waits. They are declared once, in the checkout:
   its repository goes live or fails (`kickAutoDeploy`), and every 10 minutes
   as the backstop; the check is one mutation, so a burst of events asks for
   one deploy. Every target has at most one send open at a time, `start =
-  "merge"` included. A send that exits 75 (`SEND_NOTHING_SENT`: the CLI
+  "merge"` included, except that a CLI cut Linux is publishing no longer holds
+  `cli`: the next release, of a later commit, is cut meanwhile, and its own
+  publishing waits for the first to end (`deploySendHold.ts` `publishing`). A send that exits 75 (`SEND_NOTHING_SENT`: the CLI
   release's CI verdict never came) tried nothing, so its commit is not held
   back. A step that exits 79 (`DEPLOY_CANCELLED`: stopped by hand, or replaced
   while it waited, before anything rolled out) ends the deploy cancelled, not
@@ -798,7 +800,7 @@ script. They are read only by the CLI; the server's copy leaves them out
 | `ci = "<command>"` | the line-deploy graph's CI station: the deploy sha's verdict before the send (`cast line deploy ci --workflow ci.yml`) |
 | `finish = "<command>"` | the Finish station once live; `$version` is what went out |
 | `deadline = "45m"` | how long a change flow's Deploy stage waits for the target to go live, from when it can first go out, before it calls the deploy stuck; default a day for a target a person sends, 60m for one it sends, 30m for one that deploys itself; at most 24h |
-| `start = "merge"` | an auto target whose `run` sends `$sha` is sent when its commit lands on main, while that commit's CI still runs or before it starts (the newest waiting commit whose CI is running, passed or not started), and its send waits for the verdict before it publishes (`autoDeployTargetsCore`). Absent, it is sent once CI passed. One send at a time either way |
+| `start = "merge"` | an auto target whose `run` sends `$sha` is sent when its commit lands on main, while that commit's CI still runs or before it starts (the newest waiting commit whose CI is running, passed or not started), and its send waits for the verdict before it publishes (`autoDeployTargetsCore`). Absent, it is sent once CI passed. One send at a time either way, except beside a CLI cut Linux is publishing (above) |
 
 Targets run side by side except where `after` orders them; a target whose
 `after` failed is not sent. The command exits 1 when any target failed.

@@ -47,7 +47,7 @@ import { liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, mergePick, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits, wentLiveAt } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
-import { lastTriedDeploy, sentOnceMoreAt, targetSending } from "./deploySendHold";
+import { lastTriedDeploy, sendable, sentOnceMoreAt, targetSending } from "./deploySendHold";
 export { requestTargetDeployCore };
 import { noteAutoHeld, sentByPass } from "./deployBehind";
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
@@ -359,12 +359,11 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     const s = await targetState(ctx, t);
     const bySha = canRedeploySha(t);
     const merge = t.start === "merge" && bySha;
-    if (s.open) continue;
     const missing = await missingFromMain(ctx, t, s.queue);
     if (missing) { out.push({ target: t.name, why: missing }); continue; }
     await fillPastHoles(ctx, t);
-    if (!s.queue.commits) continue;
-    const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
+    const waiting = s.queue.commits ? await sendable(ctx, t, s.open, () => deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at))) : [];
+    if (!waiting.length) continue;
     const pick = merge ? (await mergePick(ctx, t, waiting)) ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
       : bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
     if (!pick) { out.push({ target: t.name, why: merge ? `no waiting commit's CI is running, passed or not started (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
