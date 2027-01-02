@@ -129,4 +129,13 @@ describe("cast goals", () => {
     for (const id of [...ids(SHARED), ...ids(own)]) expect(brief).toContain(`${id} `);
     expect(brief).toContain(`Full text: ${CODECAST_PRINCIPLES}, docs/line/principles.md.`);
   });
+
+  // The brief prints ids and titles only, so an agent that never opens the
+  // file learns from the title alone that capacity is the product's to manage.
+  test("codecast's brief names capacity as one pool the product keeps in order (CC-code-3)", () => {
+    const root = path.resolve(import.meta.dir, "../../..");
+    const p = readPrinciples(root, loadLineProfile(root).profile.principles)!;
+    const brief = renderGoalsBrief({ initiatives: [], projects: [] } as any, { brief: true, principles: p.text, principlesFrom: p.from });
+    expect(brief).toMatch(/CC-code-3 [^;\n]*\bpool\b/i);
+  });
 });
