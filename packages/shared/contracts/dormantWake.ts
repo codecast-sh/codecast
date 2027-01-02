@@ -54,8 +54,7 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
    *  is its worker and reports to it. */
   | { kind: "spawn" }
   /** Stopped by a usage limit or a sign-in, and codecast continues it by
-   *  itself (recovery_until), or its machine is `kept` for its records and only
-   *  a message wakes it before that ends. `reason` is the stop's kind. */
+   *  itself (recovery_until). `reason` is the stop's kind. */
   | { kind: "recovery"; reason: "limit" | "auth" }
   /** Only waits stand (parked_wake_kind "wait"): on the held task, or set on
    *  another. The row does not say which wait, nor who set it. */
