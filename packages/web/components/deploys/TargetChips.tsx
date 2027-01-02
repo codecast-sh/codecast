@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Check, ChevronRight, CircleDashed, Loader2, Pause, X } from "lucide-react";
 import { useT } from "../../hooks/useI18n";
 import type { ProofState, ServiceProof } from "../../lib/deploys/status";
-import { isGoing, productionOf, splitInternal, targetName, targetNow, targetTone, type DeployProductionRow, type DeployTargetRow, type TargetTone, type TeamDeployRow } from "../../lib/deploys/targets";
+import { foldLead, isGoing, productionOf, splitInternal, targetName, targetNow, targetTone, type DeployProductionRow, type DeployTargetRow, type TargetTone, type TeamDeployRow } from "../../lib/deploys/targets";
 
 export function TargetChips({ targets, deploys, productions, proofs, picked, onFocus, named, onTarget }: {
   /** In display order (orderTargets). */
@@ -40,7 +40,7 @@ export function TargetChips({ targets, deploys, productions, proofs, picked, onF
       </li>
     );
   };
-  const first = internal[0];
+  const first = foldLead(internal, deploys);
   const now = first ? targetNow(first, deploys) : null;
   const tone = first ? targetTone(first, now!) : null;
   return (

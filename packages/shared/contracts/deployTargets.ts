@@ -153,6 +153,13 @@ export function targetWordsRefusal(t: Pick<DeployTarget, "label" | "about">): st
   return null;
 }
 
+/** The other target of the same checkout that already goes by `label`, as its name or its label: two that read the same
+ *  could not be told apart at a press. */
+export function labelTaken(label: string | undefined, name: string, targets: ReadonlyArray<Pick<DeployTarget, "name" | "label">>): string | null {
+  const same = (v: string | undefined) => !!v && v.trim().toLowerCase() === label!.trim().toLowerCase();
+  return label ? targets.find((o) => o.name.trim().toLowerCase() !== name && (same(o.name) || same(o.label)))?.name ?? null : null;
+}
+
 /** The keys a target holds that only the CLI reads: the server stores the rest. */
 export const CLI_ONLY_TARGET_KEYS = ["after", "ci", "gate", "rollout", "finish"] as const;
 
@@ -301,7 +308,12 @@ export function parseDeployTargetEntries(raw: unknown, ship: readonly ShipStepRe
       throw err instanceof DeployTargetError ? new DeployTargetError(`${at}: ${err.message}`) : err;
     }
   });
-  releaseOrder(out.map((o) => o.target));
+  const targets = out.map((o) => o.target);
+  for (const t of targets) {
+    const taken = labelTaken(t.label, t.name, targets);
+    if (taken) throw new DeployTargetError(`target ${t.name}: label "${t.label}" is already what people see for target ${taken}`);
+  }
+  releaseOrder(targets);
   return out;
 }
 

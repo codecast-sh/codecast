@@ -97,3 +97,16 @@ describe("pause and the paused roll back (DP17, DP19)", () => {
     expect(productionOf(rows, target({ workspace: "team:v" }))).toBeUndefined();
   });
 });
+
+test("every confirm says the name a press is sent to beside a label that differs", () => {
+  const api = target({ name: "production", label: "backend" }), other = target({ _id: "r#backend", name: "backend" });
+  const ledger = (t: DeployTargetRow, action: "deploy" | "redeploy" = "deploy") => JSON.stringify(pressLedger({ target: t, action, of: action === "deploy" ? null : dp("dp-1", "live", 1) }, [], undefined));
+  for (const action of ["deploy", "redeploy"] as const) {
+    expect(ledger(api, action)).toContain("backend (production)");
+    expect(ledger(api, action)).not.toBe(ledger(other, action));
+  }
+  expect(rollbackLedger({ target: api, of: dp("dp-1", "live", 1) } as any, [], "why").name).toBe("Roll back backend (production)");
+  const paused = JSON.stringify(pauseLedger(api, [api, other], [dp("dp-2", "running", 2, { target: "production" })], "why"));
+  expect(paused).toContain('"backend (production)","backend"');
+  expect(paused).toContain("dp-2 to backend (production)");
+});

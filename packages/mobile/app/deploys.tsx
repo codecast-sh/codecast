@@ -6,17 +6,18 @@
 // the rollback and task that end it and what lifts it, and Lift for whoever
 // may. The data and its rules are lib/deploys/targets, fed by the same feeder
 // the web page mounts; Lift is the web's (lib/deploys/press sendLift).
-import { useMemo } from 'react';
-import { ScrollView, View as RNView, StyleSheet } from 'react-native';
+import { useMemo, useState } from 'react';
+import { ScrollView, TouchableOpacity, View as RNView, StyleSheet } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { useDeployTargets } from '@codecast/web/hooks/useSyncDeployTargets';
 import { teamWorkspaceKey } from '@codecast/web/lib/workspaceScope';
 import { useT } from '@codecast/web/hooks/useI18n';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { orderTargets, productionOf, splitInternal, targetName, targetNow, type DeployProductionRow, type DeployTargetRow } from '@codecast/web/lib/deploys/targets';
+import { foldLead, isGoing, orderTargets, productionOf, splitInternal, targetName, targetNow, targetTone, type DeployProductionRow, type DeployTargetRow } from '@codecast/web/lib/deploys/targets';
 import { sendLift } from '@codecast/web/lib/deploys/press';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { devPushWords } from '@codecast/web/components/deploys/deployRecord';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useActiveTeamId } from '@/hooks/useWorkspaceArgs';
@@ -31,8 +32,12 @@ export default function DeploysScreen() {
   const teamId = useActiveTeamId() ?? null;
   const { targets, deploys, productions, ready } = useDeployTargets(teamWorkspaceKey(teamId));
   const ordered = useMemo(() => orderTargets(targets, deploys), [targets, deploys]);
-  // The team's own plumbing stands apart, below what people use.
+  // The team's own plumbing folds into one row below what people use, which says when one of it failed or is going out.
   const { main, internal } = splitInternal(ordered);
+  const lead = foldLead(internal, deploys);
+  const open = lead ? targetNow(lead, deploys).open : null;
+  const tone = lead ? targetTone(lead, targetNow(lead, deploys)) : null;
+  const [inside, setInside] = useState(false);
   const t = useT();
   const paused = productions.filter((p) => p.pause);
   const repos = new Set(targets.map((t) => t.repository));
@@ -62,8 +67,14 @@ export default function DeploysScreen() {
         <RNView style={objectStyles.list}>
           {main.map(row)}
         </RNView>
-        {internal.length ? <SectionLabel>{t('Internal')}</SectionLabel> : null}
-        {internal.length ? <RNView style={objectStyles.list}>{internal.map(row)}</RNView> : null}
+        {lead ? (
+          <TouchableOpacity style={styles.internal} onPress={() => setInside(!inside)} activeOpacity={0.6} accessibilityRole="button" accessibilityState={{ expanded: inside }} testID="deploys-internal">
+            <RNText style={styles.internalName}>{t('internal')}</RNText>
+            {!inside && (tone === 'failed' || tone === 'going') ? <RNText style={[styles.internalSays, { color: tone === 'failed' ? Theme.red : Theme.blue }]} numberOfLines={1}>{`${targetName(lead)}: ${tone === 'failed' ? t('last deploy failed') : open && isGoing(open) ? t('going out') : t('asked for')}`}</RNText> : null}
+            <FontAwesome name={inside ? 'angle-up' : 'angle-down'} size={14} color={Theme.textDim} />
+          </TouchableOpacity>
+        ) : null}
+        {inside ? <RNView style={objectStyles.list}>{internal.map(row)}</RNView> : null}
       </ScrollView>
     </>
   );
@@ -98,4 +109,7 @@ function PausedBlock({ p, now, named }: { p: DeployProductionRow; now: number; n
 
 const styles = themedStyles((Theme) => StyleSheet.create({
   devPush: { fontSize: 12.5, color: Theme.orange, paddingHorizontal: Spacing.md, paddingTop: 2, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.bgHighlight },
+  internal: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: Spacing.md, minHeight: 44 },
+  internalName: { flex: 1, fontSize: 14.5, fontWeight: '500', color: Theme.textMuted },
+  internalSays: { flexShrink: 1, fontSize: 12 },
 }));

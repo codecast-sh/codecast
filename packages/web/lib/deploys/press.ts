@@ -11,7 +11,7 @@ import { isRefusedDispatchError } from "../../store/mutativeMiddleware";
 import type { ProductionPaint } from "../../store/lineSlice";
 import { deployTargetLedger } from "../../components/consequential/ledgers";
 import type { SwitchLedger, SwitchRow } from "../../components/consequential/ConsequentialSwitch";
-import { rollbackTarget, targetName, targetNames, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "./targets";
+import { rollbackTarget, targetInFull, targetNames, targetNow, type DeployProductionRow, type DeployTargetRow, type TeamDeployRow } from "./targets";
 
 export type Press = { target: DeployTargetRow; action: "deploy" | "redeploy" | "rollback"; of: TeamDeployRow | null };
 
@@ -28,7 +28,7 @@ export function pressLedger(p: Press, deploys: ReadonlyArray<TeamDeployRow>, pro
   const sessions = p.action === "deploy" ? p.target.queue.groups.flatMap((g) => (g.session ? [g.session.title || g.session.short_id || "Untitled session"] : [])) : [];
   const unlinked = p.action === "deploy" ? p.target.queue.groups.filter((g) => !g.session).reduce((n, g) => n + g.commits.length, 0) : 0;
   return deployTargetLedger({
-    target: targetName(p.target),
+    target: targetInFull(p.target),
     repository: p.target.repository,
     action: p.action,
     fromSha: n.live?.sha ?? null,
@@ -104,7 +104,7 @@ export function pauseLedger(t: DeployTargetRow, targets: ReadonlyArray<DeployTar
       { value: String(going.length), label: going.length === 1 ? "deploy cancelled" : "deploys cancelled", ...(going.length ? { tone: "warn" as const } : {}) },
     ],
     rows: [
-      { k: "Stops", v: stops.length === 1 ? targetName(stops[0]) : `${stops.length} targets`, ...(stops.length > 1 ? { list: stops.map(targetName) } : {}) },
+      { k: "Stops", v: stops.length === 1 ? targetInFull(stops[0]) : `${stops.length} targets`, ...(stops.length > 1 ? { list: stops.map(targetInFull) } : {}) },
       ...(going.length ? [{ k: "Cancels", v: "Queued, or before rollout", tone: "warn" as const, list: going.map((d) => `${d.short_id} to ${names.get(`${d.repository}#${d.target}`) ?? d.target}`) }] : []),
       { k: "Lets through", v: "A rollback" },
     ],
@@ -127,7 +127,7 @@ export function rollbackLedger(p: RollbackPress, deploys: ReadonlyArray<TeamDepl
     { k: "Goes live", v: "For everyone on it", tone: "warn" },
   ];
   return {
-    name: `Roll back ${targetName(t)}`,
+    name: `Roll back ${targetInFull(t)}`,
     subject: t.repository,
     shift: [short(n.live?.sha), short(p.of.sha)],
     figures: [{ value: short(p.of.sha), label: `goes back live${p.of.short_id ? ` (${p.of.short_id})` : ""}` }],

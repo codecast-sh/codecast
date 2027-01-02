@@ -39,6 +39,7 @@ import {
   commitTouchesTarget,
   isLiveVersionBump,
   MAX_DEPLOY_DEADLINE_MS,
+  labelTaken,
   targetWordsRefusal,
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
@@ -126,6 +127,8 @@ export const publish = mutation({
       if (t.deadline !== undefined && !(t.deadline > 0 && t.deadline <= MAX_DEPLOY_DEADLINE_MS)) throw new Error(`target ${name}: deadline ${t.deadline} ms is not between 0 and 24h`);
       const wordsRefusal = targetWordsRefusal(t);
       if (wordsRefusal) throw new Error(`target ${name}: ${wordsRefusal}`);
+      const taken = labelTaken(t.label, name, targets);
+      if (taken) throw new Error(`target ${name}: label "${t.label}" is already what people see for target ${taken}`);
       const row = existing.find((r) => r.name === name);
       const from = { device_id: args.device_id, root: args.root };
       const placed: ReturnType<typeof placeTarget> = t.runs === "here" ? placeTarget(t.machine, await heldPlace(ctx, workspace, row), from) : from;
@@ -150,7 +153,8 @@ export const publish = mutation({
         deadline: t.deadline,
         start: t.start,
         // Kept the same way when a publish leaves them out; `""` and `false` clear them.
-        label: t.label === undefined ? row?.label : t.label || undefined,
+        // A kept label another target has since taken is let go, so no two read the same.
+        label: t.label === undefined ? (labelTaken(row?.label, name, targets) ? undefined : row?.label) : t.label || undefined,
         about: t.about === undefined ? row?.about : t.about || undefined,
         internal: t.internal === undefined ? row?.internal : t.internal || undefined,
       };
