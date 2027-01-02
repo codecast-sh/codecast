@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as fetches from "./gitFetch";
-import { hasCommit, stepCheckout, warmKeptTrees } from "./deployAtCommit";
+import { hasCommit, keptTree, stepCheckout, warmKeptTrees } from "./deployAtCommit";
 import { deployProfileFor, runDeployStep } from "./lineDeploy";
 import { stopSteps } from "./workflow/mergeScratch";
 import { pollUntil } from "./test-helpers/pollUntil";
@@ -264,6 +264,26 @@ describe("where a deploy step runs", () => {
     await waiting;
     expect(second!).toMatchObject({ cwd: kept() });
     await (second! as { release: () => Promise<void> }).release();
+  }, T);
+
+  test("a step that finds the tree held for long takes one of its own, and a later one takes the first again", async () => {
+    // The CLI's next cut, while the Mac's step for the one before it still waits for Linux to publish.
+    const out: string[] = [];
+    const take = async () => {
+      const at = await stepCheckout(checkout, landed, "scripts/send.sh $sha", { target: "cli", tree: keptTree("cli", (l) => out.push(l), 200) });
+      if ("error" in at) throw new Error(at.error);
+      return at;
+    };
+    const first = await take();
+    const second = await take();
+    expect([first.cwd, second.cwd]).toEqual([kept(), `${kept()}-2`]);
+    expect(git(second.cwd, "rev-parse", "HEAD")).toBe(landed);
+    expect(out).toEqual(["Another deploy step is in deploy-cli, so this one takes deploy-cli-2."]);
+    await first.release();
+    const third = await take();
+    expect(third.cwd).toBe(kept());
+    await third.release();
+    await second.release();
   }, T);
 });
 
