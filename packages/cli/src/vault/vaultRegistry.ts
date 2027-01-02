@@ -26,7 +26,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import type { VaultFileEntry, VaultInfo } from "@codecast/shared/contracts";
+import { isVaultIgnoredPath, type VaultFileEntry, type VaultInfo } from "@codecast/shared/contracts";
 import { enumerateProjectRoots } from "../projectRoots.js";
 import { isVaultPathRepoIgnored, probeProjectVault, resolveVaultPath } from "./vaultScope.js";
 import { readSharedConfig as readConfig, writeSharedConfig as writeConfig } from "../config/sharedConfig.js";
@@ -215,7 +215,10 @@ export interface VaultLocation {
  * longest prefix wins, and resolving a discovered one registers it exactly as
  * addressing it by id would. A path no vault holds gets one: the git checkout
  * it sits in when there is one (the same root discovery would have offered),
- * otherwise the directory the path is in. Registration goes through addVault,
+ * otherwise the directory the path is in. A file the holding vault can never
+ * serve still opens: one reached through a symlink from where it really is, and
+ * one under node_modules or .git from the package or folder there that holds
+ * it. Registration goes through addVault,
  * so it is the row `cast files add <dir>` would have written and `cast files rm`
  * removes it the same way.
  */
@@ -232,7 +235,13 @@ export function locateVault(configDir: string, localPath: string): VaultLocation
   // the scan leaves it out. Only for a path the file route would serve.
   const located = (vault: VaultInfo): VaultLocation => {
     const rel = relTo(vault.root);
-    if (!rel || !resolveVaultPath(vault.root, rel, { allowIgnored: true })) return { vault, rel };
+    if (rel && !resolveVaultPath(vault.root, rel, { allowIgnored: true })) {
+      const root = isVaultIgnoredPath(rel) ? unservedRoot(vault.root, rel, stat.isDirectory()) : null;
+      if (root) return located(addVault(configDir, root));
+      const real = fs.realpathSync(abs);
+      return (real !== abs && locateVault(configDir, real)) || { vault, rel };
+    }
+    if (!rel) return { vault, rel };
     const ignored = isVaultPathRepoIgnored(vault.root, rel);
     const entry: VaultFileEntry = stat.isDirectory()
       ? { path: rel, mtime: Math.round(stat.mtimeMs), size: 0, dir: true }
@@ -264,6 +273,17 @@ export function locateVault(configDir: string, localPath: string): VaultLocation
   // links to legitimately lives directly under it.
   if (root === path.parse(root).root) return null;
   return located(addVault(configDir, root));
+}
+
+/** The folder to open a path from when its vault never serves it: the package
+ *  under the last `node_modules` (scope included), or the folder under `.git`,
+ *  else that directory itself. */
+function unservedRoot(root: string, rel: string, isDir: boolean): string {
+  const segs = rel.split("/");
+  const at = segs.map((s) => isVaultIgnoredPath(s)).lastIndexOf(true);
+  const dirs = isDir ? segs.length : segs.length - 1;
+  const depth = segs[at + 1]?.startsWith("@") ? 2 : 1;
+  return path.join(root, ...segs.slice(0, Math.min(at + 1 + depth, Math.max(dirs, at))));
 }
 
 /** The nearest ancestor (inclusive) holding a `.git`, or null outside any
