@@ -12,6 +12,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { resolveActorUserIdForTeam } from "../pull_requests";
+import { canAccessPullRequest } from "./access";
 
 type Ctx = { db: any };
 
@@ -110,4 +111,24 @@ export async function mayWakeShepherd(
     return !!teammate && (await hasSignedIn(ctx, teammate));
   }
   return hasRole(association) || !!(await teamMemberOf(ctx, pr, author!));
+}
+
+/**
+ * May this comment, written in codecast, wake the pull request's shepherd?
+ *
+ * A person's own words only: a session posts through `cast pr comment`, which
+ * marks the row `author_kind: "agent"`. The writer is known by their codecast
+ * account, so no GitHub role is asked: they must be able to open the pull
+ * request (a member of its team), and must be neither the session's owner nor
+ * the pull request's author, who does not wake it from GitHub either. A note in
+ * a review not yet sent has not been said.
+ */
+export async function codecastCommentMayWake(ctx: Ctx, pr: Doc<"pull_requests">, comment: Doc<"review_comments">): Promise<boolean> {
+  if (!comment.codecast_origin || comment.pending_review || comment.author_kind === "agent") return false;
+  if (!comment.author_user_id || !comment.content.trim() || !pr.shepherd_conversation_id) return false;
+  const conversation: any = await ctx.db.get(pr.shepherd_conversation_id);
+  if (!conversation || String(conversation.user_id) === String(comment.author_user_id)) return false;
+  const writer: any = await ctx.db.get(comment.author_user_id);
+  if (!writer || same(writer.github_username, pr.author_github_username)) return false;
+  return await canAccessPullRequest(ctx as any, writer._id, pr);
 }

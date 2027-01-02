@@ -19,6 +19,7 @@ import { KEEP_DRAG_OFF_CARD, KEEP_OFF_CARD } from "../lib/keepOffCard";
 import { repoObjectId } from "../lib/entityLinks";
 import { useDeployReach } from "../hooks/useDeployReach";
 import { prFace } from "../lib/prStateGlyph";
+import { prFaceKey, type CardPrs } from "../lib/prCardChoice";
 
 type ChipProps = {
   status: PrStatus | null | undefined;
@@ -84,15 +85,9 @@ function ReachedChip(props: ChipProps) {
   return <PrStatusChip {...props} reach={reach?.state ?? null} />;
 }
 
-/** A linked pull request's state, in the names its face draws: failing or running checks say more than "open". */
-function linkedPrState(pr: LinkedPr): string {
-  if (!showsCi(pr)) return pr.state;
-  if (pr.ci === "failure") return "ci_red";
-  if (pr.ci === "pending" && pr.state === "open") return "ci_pending";
-  return pr.state;
-}
-
 function linkedPrHover(pr: LinkedPr): string {
+  // What the shepherd wrote of it says more than open and closed: its words, and no word of how the session met it.
+  if (pr.face) return `${pr.repository} #${pr.number}${pr.title ? ` — ${pr.title}` : ""}\n${prFace(pr.face).phrase}`;
   const state = LINKED_PR_LOOK[pr.state].label;
   const ci = showsCi(pr) && pr.ci ? `, ${CI_WORDS[pr.ci].words}` : "";
   const how = pr.tier === "committed" ? "Has this session's commits" : "This session was on its branch";
@@ -105,72 +100,55 @@ function LinkedChip({ pr, size, plain }: { pr: LinkedPr; size: "card" | "panel";
       size={size}
       plain={plain}
       className={`shrink-0 ${pr.tier === "observed" ? "border-dashed opacity-75" : ""}`}
-      status={{ pr_id: pr.id, repository: pr.repository, number: pr.number, title: pr.title, state: linkedPrState(pr), at: 0 }}
+      status={{ pr_id: pr.id, repository: pr.repository, number: pr.number, title: pr.title, state: prFaceKey(pr), at: 0 }}
       hover={linkedPrHover(pr)}
     />
   );
 }
 
 /**
- * Every pull request a session links (lib/sessionPullRequests), one chip each:
- * its state in its glyphs and color (lib/prStateGlyph), a dashed edge when the session only sat on its branch. The one the session
- * shepherds is left out, since its own chip says more. Past `max`, a count
- * opens the whole list.
+ * A session's card draws one pull request, the one that most needs something (lib/prCardChoice), and a count of the
+ * rest that opens them all. Alone, the chip is all there is.
  */
-export function LinkedPrChips({
-  prs,
-  shepherdedId,
-  size = "card",
-  max = 2,
-  className = "",
-  inCard = true,
-}: {
-  prs: readonly LinkedPr[];
-  shepherdedId?: string | null;
-  size?: "card" | "panel";
-  max?: number;
-  className?: string;
-  /** Drawn inside a draggable session card, whose drag a press here must not start. */
-  inCard?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const shown = shepherdedId ? prs.filter((p) => p.id !== String(shepherdedId)) : prs;
-  if (!shown.length) return null;
-  // Where chips have room (max of two or more), a count that stands for one
-  // chip takes the chip's place; a tight row keeps the count.
-  const limit = max >= 2 && shown.length === max + 1 ? shown.length : max;
-  const head = shown.slice(0, limit);
-  const rest = shown.slice(limit);
+export function CardPrChips({ prs, size = "card", className = "", inCard = true }: { prs: CardPrs; size?: "card" | "panel"; className?: string; inCard?: boolean }) {
+  if (!prs.lead) return null;
   return (
-    <span data-linked-prs={shown.length} className={`inline-flex items-center gap-1 min-w-0 ${className}`}>
-      {head.map((pr) => <LinkedChip key={pr.id} pr={pr} size={size} />)}
-      {rest.length > 0 && (
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              data-linked-prs-more={rest.length}
-              {...(inCard ? KEEP_DRAG_OFF_CARD : KEEP_OFF_CARD)}
-              aria-label={`${shown.length} linked pull requests`}
-              title={`${shown.length} linked pull requests`}
-              className="shrink-0 inline-flex items-center gap-0.5 px-1 rounded text-meta tabular-nums text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight"
-            >
-              <GitPullRequest aria-hidden className="w-2.5 h-2.5" />
-              +{rest.length}
-            </button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-1" {...KEEP_OFF_CARD}>
-            <div className="max-h-[min(22rem,60vh)] overflow-y-auto" data-linked-prs-list>
-              {/* "panel" so a merged row reads its reach live, as the chips beside the count do:
-                  the list mounts only while open, so the read is fresh, not a card's stale row. */}
-              {shown.map((pr) => (
-                <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="panel" plain />} />
-              ))}
-            </div>
-          </PopoverContent>
-        </Popover>
-      )}
+    <span data-card-prs={prs.all.length} className={`inline-flex items-center gap-1 min-w-0 ${className}`}>
+      <LinkedChip pr={prs.lead} size={size} />
+      <PrCount prs={prs} inCard={inCard} />
     </span>
+  );
+}
+
+/** "+N": the pull requests behind the one a card draws. A press opens all of them, the one drawn too, in the order that chose it. */
+export function PrCount({ prs, inCard = true }: { prs: CardPrs; inCard?: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (!prs.more) return null;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          data-card-prs-more={prs.more}
+          {...(inCard ? KEEP_DRAG_OFF_CARD : KEEP_OFF_CARD)}
+          aria-label={`${prs.all.length} pull requests`}
+          title={`${prs.all.length} pull requests`}
+          className="shrink-0 inline-flex items-center gap-0.5 px-1 rounded text-meta tabular-nums text-sol-text-dim hover:text-sol-text hover:bg-sol-bg-highlight"
+        >
+          <GitPullRequest aria-hidden className="w-2.5 h-2.5" />
+          +{prs.more}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-1" {...KEEP_OFF_CARD}>
+        <div className="max-h-[min(22rem,60vh)] overflow-y-auto" data-card-prs-list>
+          {/* "panel" so a merged row reads its reach live, as a chip beside the count does:
+              the list mounts only while open, so the read is fresh, not a card's stale row. */}
+          {prs.all.map((pr) => (
+            <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="panel" plain />} />
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -191,17 +169,17 @@ function PrListRow({ repository, number, title, chip, onOpen }: { repository: st
 
 /**
  * The panel above the composer: every pull request the session touches, as
- * one stack. The lead (the shepherded one, else the most pressing link) shows
- * its chip; the rest sit behind it as card edges in their own colors, with a
- * count. Alone, the chip is the link; stacked, a press opens the whole list.
+ * one stack. The lead (the one that most needs something, lib/prCardChoice)
+ * shows its chip; the rest sit behind it as card edges in their own colors,
+ * with a count. Alone, the chip is the link; stacked, a press opens the whole list.
  */
-export function PrStack({ shepherd, prs }: { shepherd: PrStatus | null | undefined; prs: readonly LinkedPr[] }) {
+export function PrStack({ prs }: { prs: CardPrs }) {
   const [open, setOpen] = useState(false);
-  const total = (shepherd ? 1 : 0) + prs.length;
-  if (!total) return null;
-  const lead = shepherd ? <PrStatusChip status={shepherd} size="panel" plain={total > 1} /> : <LinkedChip pr={prs[0]} size="panel" plain={total > 1} />;
+  const total = prs.all.length;
+  if (!prs.lead) return null;
+  const lead = <LinkedChip pr={prs.lead} size="panel" plain={total > 1} />;
   if (total === 1) return <span className="shrink-0 inline-flex">{lead}</span>;
-  const behind = (shepherd ? prs : prs.slice(1)).slice(0, 2);
+  const behind = prs.all.slice(1, 3);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -214,7 +192,7 @@ export function PrStack({ shepherd, prs }: { shepherd: PrStatus | null | undefin
         >
           <span className="relative inline-flex">
             {behind.map((pr, i) => {
-              const accent = prFace(linkedPrState(pr)).accent;
+              const accent = prFace(prFaceKey(pr)).accent;
               const step = (behind.length - i) * 2;
               return (
                 <span
@@ -232,10 +210,7 @@ export function PrStack({ shepherd, prs }: { shepherd: PrStatus | null | undefin
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[min(24rem,calc(100vw-1.5rem))] p-1">
         <div className="max-h-[min(22rem,60vh)] overflow-y-auto" data-pr-stack-list>
-          {shepherd && (
-            <PrListRow repository={shepherd.repository} number={shepherd.number} title={shepherd.title} onOpen={() => setOpen(false)} chip={<PrStatusChip status={shepherd} plain />} />
-          )}
-          {prs.map((pr) => (
+          {prs.all.map((pr) => (
             <PrListRow key={pr.id} repository={pr.repository} number={pr.number} title={pr.title} onOpen={() => setOpen(false)} chip={<LinkedChip pr={pr} size="card" plain />} />
           ))}
         </div>

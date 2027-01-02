@@ -1,7 +1,7 @@
 // A repository name is case insensitive on GitHub and byte-equal in our
 // indexes, so everything that parses one hands back the canonical spelling.
 import { describe, expect, test } from "bun:test";
-import { checkLabel, extractRepoFromRemoteUrl, normalizeRepository, parsePrRef, repositoryOwner } from "./prRefs";
+import { checkLabel, extractRepoFromRemoteUrl, foldShepherdState, normalizeRepository, parsePrRef, repositoryOwner } from "./prRefs";
 
 describe("normalizeRepository", () => {
   test("lower cases owner and name and trims", () => {

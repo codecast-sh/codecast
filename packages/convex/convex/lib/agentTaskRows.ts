@@ -8,6 +8,9 @@ import { internal } from "../_generated/api";
 import { armedTriggerKindFor, liveTasksOf, type ArmedTriggerKind } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { TRIGGER_PROFILE_FIELDS, firingDriven, firingUnderWay } from "@codecast/shared/contracts/triggerAgent";
+import { beganWithThisRun, runPinsOf } from "@codecast/shared/contracts/triggerRunPins";
+
+export { beganWithThisRun, runPinsOf };
 import { hostedHomeStamp } from "../assistant/routines";
 import { canAccessConversation } from "./access";
 import { makePermanent } from "./accessKeys";
@@ -78,6 +81,8 @@ export async function deleteTaskRow(ctx: TaskCtx, task: Doc<"agent_tasks">): Pro
 // Patch a trigger and keep its home's armed_trigger_kind in step, and its new
 // home's when the patch moves it.
 export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: Record<string, any>, refreshHomes?: Set<Id<"conversations">>) {
+  // The row as it was before this write, for what judges the change after it (a fake db hands back the row it then mutates).
+  const rowBefore = { ...task };
   if ("originating_conversation_id" in patch) {
     patch = { ...patch, hosted_home: await hostedHomeStamp(ctx, patch.originating_conversation_id) };
   }
@@ -113,7 +118,7 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   if (patch.user_id && String(patch.user_id) !== String(stored.user_id)) await noteDeparture(ctx, stored.user_id, task._id);
   // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
   if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent(next.status) ? "task" : "schedule");
-  await followShepherdTrigger(ctx, task, next.status);
+  await followShepherdTrigger(ctx, rowBefore, next.status, patch);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
 }
 
@@ -135,16 +140,44 @@ export function triggerSpent(status: string): boolean {
 // A pull request is shepherded only while its trigger can fire: a cancel, a
 // kill or a spent retry turns shepherding off, and re-arming that same trigger
 // turns it back on.
-async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string): Promise<void> {
+//
+// The trigger may also hold a message for pull requests other than its own (the lead's carries the followers',
+// lib/prWakeBatch), and nothing else in the code sees every write that makes it unable to deliver that message as it
+// stands, so the others hear of it here, from the row as it was before the write (lib/prWakeUnread):
+//   - spent (a merge, a cancel, off): the others get their reasons back, on their own triggers. Not for a kill: the
+//     whole session goes, the others with it, and the undo brings them back together;
+//   - re-armed after a kill: every pull request of the message gets its reasons back (re-arming drops the run_at, so
+//     the message could not go out as it was anyway);
+//   - paused: everyone on it gets their reasons back and its run_at goes, so a resume never delivers a message that
+//     names pull requests which were told on their own meanwhile. Resuming starts the owner's chain again.
+// The give-back itself is a mutation of its own (prShepherd.handBack, lib/prWakeUnread) that this schedules with the
+// row as it was: this file is imported by half the backend, and the prompt and chain code it would otherwise load
+// are not worth that closure (entryClosure.test.ts).
+async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, status: string, patch: Record<string, any>): Promise<void> {
   const home = task.originating_conversation_id;
   if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
-  if (triggerSpent(task.status) === triggerSpent(status)) return;
-  const prs: Doc<"pull_requests">[] = await ctx.db
-    .query("pull_requests")
-    .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home))
-    .collect();
-  const pr = prs.find((row) => row.shepherd_task_id === task._id);
-  if (pr) await ctx.db.patch(pr._id, { shepherd_enabled: !triggerSpent(status) && pr.state === "open" });
+  const [wasSpent, isSpent] = [triggerSpent(task.status), triggerSpent(status)];
+  const killed = !!patch.canceled_on_kill_at && !task.canceled_on_kill_at;
+  const owner = async (): Promise<Doc<"pull_requests"> | undefined> =>
+    (await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect())
+      .find((row: Doc<"pull_requests">) => row.shepherd_task_id === task._id);
+  // A run that failed for the last time sent nothing, so its trigger is not read as running any more. Nor is one whose lease
+  // lapsed: the machine claimed it and went away, and a run no machine holds has not read the message.
+  const gone = task.status === "running" && task.lease_expires_at != null && task.lease_expires_at < Date.now();
+  const held = { _id: task._id, originating_conversation_id: home, status: status === "failed" ? status : gone ? "scheduled" : task.status, run_at: task.run_at, last_run_at: task.last_run_at };
+  const handBack = (mode: "spent" | "rearm" | "pause" | "resume", except?: Id<"pull_requests">) =>
+    ctx.scheduler?.runAfter(0, internal.prShepherd.handBack, { task: held, mode, ...(except ? { except } : {}) });
+
+  if (!wasSpent && isSpent && !killed) await handBack("spent", (await owner())?._id);
+  else if (wasSpent && !isSpent && task.canceled_on_kill_at) await handBack("rearm");
+  else if (task.status !== "paused" && status === "paused") {
+    await handBack("pause");
+    if (task.run_at != null) await ctx.db.patch(task._id, { run_at: undefined });
+  } else if (task.status === "paused" && status === "scheduled") await handBack("resume");
+
+  if (wasSpent === isSpent) return;
+  const pr = await owner();
+  if (pr) await ctx.db.patch(pr._id, { shepherd_enabled: !isSpent && pr.state === "open" });
 }
 
 /**
@@ -247,43 +280,6 @@ export async function applyReactivate(ctx: TaskCtx, task: Doc<"agent_tasks">) {
             : now + 60_000,
   });
   return true;
-}
-
-/** Whether `conv` is the conversation the claim in flight began, and not a session that existed before it (a parked run
- *  it resumes included: that run keeps the pins it began with) or the one the trigger was armed from. */
-export function beganWithThisRun(
-  task: Pick<Doc<"agent_tasks">, "firing_claimed_at" | "created_by_conversation_id">,
-  conv: Pick<Doc<"conversations">, "_id" | "_creationTime">,
-): boolean {
-  if (task.created_by_conversation_id && String(task.created_by_conversation_id) === String(conv._id)) return false;
-  return conv._creationTime >= (task.firing_claimed_at ?? 0);
-}
-
-/** The pins a trigger's run carries on its own conversation row, for a spawned run only (an inject trigger has no
- *  run of its own). Every later launch of the run reads its account and profile from that row: a person's reply,
- *  a revived pane, limit recovery. `cc_pin_fixed` tells the account rules (resumePinFor, the switch and the model
- *  room moves) that this pin is a choice about who pays and is never moved to an account with room. */
-export function runPinsOf(
-  task: Pick<Doc<"agent_tasks">, "cc_account" | "claude_profile" | "codex_profile" | "opencode_profile" | "originating_conversation_id">,
-  conv: Pick<Doc<"conversations">, "cc_account" | "claude_profile" | "codex_profile" | "opencode_profile" | "cc_pin_fixed" | "cc_account_auto">,
-): Record<string, unknown> {
-  // A Codex or OpenCode run is no Claude account's: its profile goes on the row unless the row already has one, which
-  // is the one the run launched under and keeps whatever a later edit of the trigger says. cc_pin_fixed is false: no
-  // Claude account rule holds the run, and a reader who is not the trigger's owner is told no profile name (pinKeptFrom).
-  if (!task.originating_conversation_id && !task.claude_profile && !task.cc_account) {
-    const pinned = (["codex_profile", "opencode_profile"] as const).filter((f) => task[f]);
-    if (!pinned.length || conv.cc_pin_fixed !== undefined) return {};
-    return { ...Object.fromEntries(pinned.filter((f) => !conv[f]).map((f) => [f, task[f]])), cc_pin_fixed: false };
-  }
-  // The pin a run started with is the pin it keeps: a later edit of the trigger, or taking its pin away, changes the
-  // next run and leaves this one on what it was launched under.
-  if (conv.cc_pin_fixed !== undefined || task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
-  const patch: Record<string, unknown> = {};
-  if (conv.cc_account !== task.cc_account) patch.cc_account = task.cc_account;
-  if (conv.claude_profile !== task.claude_profile) patch.claude_profile = task.claude_profile;
-  patch.cc_pin_fixed = true;
-  if (conv.cc_account_auto === true) patch.cc_account_auto = false;
-  return patch;
 }
 
 /** How many let-go runs a trigger remembers. */

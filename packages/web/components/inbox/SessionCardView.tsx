@@ -31,7 +31,7 @@ import { IdentityFace, SessionIdentityLine } from "../identity";
 import { sessionIdentity } from "../../lib/sessionIdentity";
 import { AuthErrorBadge } from "../AuthErrorBadge";
 import { BranchCodeLink } from "../repo/RepositoryLinks";
-import { LinkedPrChips, PrStatusChip } from "../PrStatusChip";
+import { CardPrChips } from "../PrStatusChip";
 import type { LinkedPr } from "../../lib/sessionPullRequests";
 import { SessionShipChip } from "../ship/SessionShipChip";
 import type { SessionCardViewProps } from "./sessionCardTypes";
@@ -57,6 +57,7 @@ import {
 } from "./SessionCardParts";
 import { SessionActions } from "./SessionActions";
 import { CardAuthor } from "./CardAuthor";
+import { chooseCardPrs } from "../../lib/prCardChoice";
 
 const NO_PRS: readonly LinkedPr[] = [];
 
@@ -694,8 +695,7 @@ export function SessionCardView({
           <div data-sv-status className="flex items-center justify-end gap-1.5 min-w-0 shrink-[0.001] overflow-hidden ml-auto">
             {showBranchPill && <BranchCodeLink session={session} className="max-w-[110px]" detail={false} />}
             <SessionShipChip ship={ship} />
-            <PrStatusChip status={session.pr_status} />
-            <LinkedPrChips prs={linkedPrs} shepherdedId={session.pr_status?.pr_id} max={session.pr_status ? 0 : 1} />
+            <CardPrChips prs={chooseCardPrs(session.pr_status, linkedPrs)} />
             <BrowserPaneOfferGlyph offer={session.browser_pane_offer} />
             {isFork(session) && (
               <span data-simple-hide className="inline-flex items-center gap-0.5 px-1 py-0 rounded text-meta font-medium bg-sol-cyan/10 text-sol-cyan border border-sol-cyan/20" title="Fork">

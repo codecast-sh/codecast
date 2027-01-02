@@ -28,7 +28,7 @@ import { IdentityFace, SessionIdentityLine } from "../identity";
 import { WorkspaceTile } from "../identity/WorkspaceTile";
 import { SessionTaskChip } from "../work/SessionTaskChip";
 import { BrowserPaneOfferGlyph } from "../browser/BrowserPaneOfferChip";
-import { LinkedPrChips } from "../PrStatusChip";
+import { CardPrChips, PrCount } from "../PrStatusChip";
 import { badgeVariants } from "../ui/badge";
 import { AssignedPingStrip, ForkCorner, SelectTick } from "./SessionCardParts";
 import { ModernAuthorChip, ModernBranchChip, ModernCardToolbar, ModernCommentsChip, ModernFactChip, ModernLinkChip, ModernPinGlyph, ModernProjectChip, ModernFlowChip } from "./ModernCardParts";
@@ -39,6 +39,7 @@ import { withOwnerShown } from "../../lib/withOwner";
 import "./modernSessionCard.css";
 import { PriorityRankChip } from "./PriorityRankChip";
 import { useQueuedPlace } from "../../hooks/useWorkQueue";
+import { chooseCardPrs } from "../../lib/prCardChoice";
 
 // The inbox session card in the Modern style: the same props as SessionCardView
 // (SessionCard chooses between them by the person's style), drawn for a glance.
@@ -243,10 +244,13 @@ export function ModernSessionCardView({
     );
   }
   if (session.flow_run_id) chips.push(<ModernFlowChip key="flow" runId={session.flow_run_id} name={session.flow_name} className="shrink-[200]" />);
+  // One pull request chip, the one that most needs something, and a count of the rest (lib/prCardChoice). With a ship chip, that speaks for the session's own pull request.
+  const prs = chooseCardPrs(session.pr_status, linkedPrs ?? [], !!ship);
   if (!ship) {
-    chips.push(<ModernBranchChip key="branch" session={session} showBranch={chrome.showBranchPill} className="shrink-[100] min-w-[3rem]" />);
+    chips.push(<ModernBranchChip key="branch" session={session} showBranch={chrome.showBranchPill} lead={session.pr_status ? prs.lead : undefined} className="shrink-[100] min-w-[3rem]" />);
   }
-  if (linkedPrs?.length) chips.push(<LinkedPrChips key="prs" prs={linkedPrs} shepherdedId={ship ? null : session.pr_status?.pr_id} max={1} className="shrink-0" />);
+  if (session.pr_status && !ship) chips.push(<PrCount key="prs" prs={prs} />);
+  else if (prs.lead) chips.push(<CardPrChips key="prs" prs={prs} className="shrink-0" />);
   if (session.active_task) {
     chips.push(<SessionTaskChip key="task" task={session.active_task} className={`${chipClass} shrink-[10] min-w-[3rem]`} />);
   } else if (session.active_plan) {

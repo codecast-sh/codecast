@@ -1,3 +1,4 @@
+import { recordingScheduler, settleWakes, type Scheduled } from "./prWake.testkit";
 import { describe, expect, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { withPrParts } from "./lib/prParts";
@@ -33,7 +34,7 @@ function pullRequest(extra: Record<string, any> = {}) {
 }
 
 function context(eventPayload: any, action: string, eventType: string, seed: Record<string, any[]> = {}) {
-  const scheduled: Array<{ delay: number; reference: any; args: any }> = [];
+  const scheduled: Scheduled[] = [];
   const db = makeFakeDb({
     github_webhook_events: [
       {
@@ -72,11 +73,7 @@ function context(eventPayload: any, action: string, eventType: string, seed: Rec
   });
   return {
     db,
-    scheduler: {
-      async runAfter(delay: number, reference: any, args: any) {
-        scheduled.push({ delay, reference, args });
-      },
-    },
+    scheduler: recordingScheduler(scheduled),
     _scheduled: scheduled,
   } as any;
 }
@@ -115,6 +112,7 @@ describe("check_run", () => {
     expect(event.conversation_id).toBe(CONV);
     expect(event.pr_id).toBe(PR);
 
+    await settleWakes(ctx, ctx._scheduled);
     const task = ctx.db._tables.agent_tasks[0];
     expect(task.prompt).toContain("a check failed: test (ubuntu) failure");
     expect(task.run_at).toBeGreaterThan(0);
@@ -649,6 +647,7 @@ describe("a job that runs on both push and pull_request", () => {
     expect(pr.checks_state).toBe("failure");
     // The failure names the run that failed, so the shepherd knows which of the two to look at.
     expect(ctx.db._tables.external_events[0].title).toBe("CI failed: test (ubuntu) (pull_request)");
+    await settleWakes(ctx, ctx._scheduled);
     expect(ctx.db._tables.agent_tasks[0].prompt).toContain("test (ubuntu) (pull_request) failure");
   });
 

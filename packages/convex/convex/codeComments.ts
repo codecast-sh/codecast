@@ -467,14 +467,15 @@ export const create = mutation({
         : await openPRsTouchingFile(ctx, args.repository, args.file_path);
       const target = targets.filter(Boolean)[0] as Doc<"pull_requests"> | undefined;
       if (target && target.state === "open") {
-        if (!pullRequestId) await ctx.db.patch(commentId, { pull_request_id: target._id });
+        if (!pullRequestId) await ctx.db.patch(commentId, { pull_request_id: (pullRequestId = target._id) });
         await ctx.scheduler.runAfter(0, internal.codeComments.mirrorToGitHub, {
           comment_id: commentId,
           pr_id: target._id,
         });
       }
     }
-
+    // It may wake the session that shepherds the pull request (lib/prWakeAuthor codecastCommentMayWake).
+    if (pullRequestId) await ctx.scheduler.runAfter(0, internal.prShepherd.wakeForCodecastComment, { comment_id: commentId });
     return { comment_id: commentId };
   },
 });
