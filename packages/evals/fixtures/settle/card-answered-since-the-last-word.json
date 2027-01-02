@@ -1,0 +1,38 @@
+{
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "notes": "the agent's last word still waits for a card the person has answered since: nothing is left to ask of them, and the zones it held back are its own to set now, so it is stalled (filed as needs_input with no need), never done",
+  "label": {
+    "verdict": "needs_input",
+    "need": "none"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The delivery zones are drawn for one warehouse and for two. Which set goes live depends on your answer to sd-921, and nothing else is missing."
+      },
+      {
+        "role": "user",
+        "content": "Set the delivery zones for spring."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Set the delivery zones for spring."
+      ],
+      "pin": {
+        "status": "blocked",
+        "text": "Delivery zones: both versions drawn\nYou: open the second warehouse? sd-921"
+      },
+      "people": [
+        "Theo Fixture"
+      ],
+      "cards": [
+        {
+          "id": "sd-921",
+          "closed": "answered"
+        }
+      ]
+    }
+  }
+}

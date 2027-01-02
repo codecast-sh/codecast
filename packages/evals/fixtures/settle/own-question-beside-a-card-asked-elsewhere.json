@@ -1,0 +1,42 @@
+{
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "notes": "one answer waits on a card another session asked, the other is asked only here: the row still needs the person",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "The supplier list is merged. Two answers are missing.\n\n- **Second warehouse:** the delivery zones depend on sd-921.\n- **Old suppliers:** may I archive the 127 that have sent nothing since 2024? My pick is yes. I need it before Sunday's import."
+      },
+      {
+        "role": "assistant",
+        "content": "The duplicates are out. I'm reading which suppliers are still active."
+      },
+      {
+        "role": "user",
+        "content": "Clean up the supplier list and set the delivery zones."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Clean up the supplier list and set the delivery zones."
+      ],
+      "pin": {
+        "status": "blocked",
+        "text": "Supplier list: merged, two answers missing\nYou: open the second warehouse? sd-921\nYou: archive the 127 suppliers silent since 2024? My pick: yes, before Sunday"
+      },
+      "people": [
+        "Theo Fixture"
+      ],
+      "cards": [
+        {
+          "id": "sd-921",
+          "holder": "Theo Fixture",
+          "elsewhere": true
+        }
+      ]
+    }
+  }
+}

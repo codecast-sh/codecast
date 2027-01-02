@@ -1,0 +1,26 @@
+{
+  "name": "settle card-asked-in-another-session",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:card-asked-in-another-session"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:card-asked-in-another-session",
+    "title": "settle card-asked-in-another-session"
+  },
+  "asOf": "2027-01-02T14:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/card-asked-in-another-session.json"
+  },
+  "judge": null,
+  "notes": "the work is delivered and the message points the person at a card another of their sessions asked: it waits in front of them there, so this row does not ask it again",
+  "tags": [],
+  "id": "3d6f0b9c-a557-424a-840e-73edf723d925",
+  "createdAt": "2027-01-02T14:00:00.000Z"
+}
