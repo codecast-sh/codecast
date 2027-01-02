@@ -61,14 +61,14 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     set -e
     # The named run of the weekly check on how agents message each other (packages/evals/org-comms/monitor.py and
     # weekly_checks.py, which set it themselves). Ashot allowed it on 2027-01-02, reading only, once a week. export.ts
-    # alone may use it, for the tables those two ask for; run.sh has its own list and refuses it.
-    #   CODECAST_PROD_RUN=org-comms-weekly export.ts <table> --since <ms> --out <file>
+    # alone may use it, for the tables those two ask for, each with the filter and the fields they ask it with; run.sh
+    # has its own list and refuses it. The name is the caller's word, as for run.sh's runs: it is for that check alone.
     named_run_call() {
         case "$SCRIPT $NAMED_RUN: $*" in
-            "export.ts org-comms-weekly: pending_messages") ;;
-            "export.ts org-comms-weekly: conversations") ;;
-            "export.ts org-comms-weekly: conversation_context") ;;
-            "export.ts org-comms-weekly: workflow_runs") ;;
+            "export.ts org-comms-weekly: pending_messages --where from_user_id="?*) ;;
+            "export.ts org-comms-weekly: conversations --fields _id,_creationTime,short_id,title,user_id,parent_conversation_id,spawned_by_conversation_id,standing_role_id,org_role_id,session_id,workflow_run_id,agent_type") ;;
+            "export.ts org-comms-weekly: conversation_context --fields conversation_id,stable_context") ;;
+            "export.ts org-comms-weekly: workflow_runs --fields _id,_creationTime,workflow_name,spawner_conversation_id,primary_conversation_id") ;;
             "export.ts org-comms-weekly: chat_agent_quota") ;;
             "export.ts org-comms-weekly: chat_channels") ;;
             *) return 1 ;;
