@@ -6,11 +6,10 @@
 import { flowRepositoryOf, isBusyReservation, isConditionReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
-import { roomOf } from "@codecast/shared/contracts/workQueue";
 import { outOfUsage } from "./deviceUsage";
 import { missingAgentOn, takesNoRounds } from "./linePlacement";
 import { cannotPush } from "./pushAccess";
-import { RESTART_MIN_DISK_BYTES } from "./owedRules";
+import { conditionOver, overloaded, RESTART_MIN_DISK_BYTES } from "./machineCondition";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
 
 /** What `place_device` says for "any machine that can". */
@@ -55,25 +54,19 @@ async function readingOf(ctx: Ctx, device: any, now: number): Promise<any | null
   return row && now - row.received_at < READING_MS ? { ...row.snapshot.sample, at: row.received_at } : null;
 }
 
-const overloaded = (s: any): boolean => s.pressure === "critical" || s.load1 >= 2 * Math.max(1, s.logicalCpus);
-
-/** Whether a machine's readings show it well clear of any shortage: memory, load, and twice the disk a run needs, so one just above the line does not go back and forth. */
-const wellClear = (s: any, now: number): boolean =>
-  !!s && !overloaded(s) && roomOf({ device_id: "", online: true }, s, now).state === "room" && (s.diskFreeBytes ?? 0) >= 2 * RESTART_MIN_DISK_BYTES;
-
 /** What keeps a change off this machine for its state: a disk measured as too small for a run, or a note of a shortage its readings do not answer. Load and usage only make it a later choice (reluctance). */
 function shortOfRoom(held: any, s: any, now: number): boolean {
   if (s?.diskFreeBytes !== undefined && s.diskFreeBytes < RESTART_MIN_DISK_BYTES) return true;
-  return isConditionReservation(held) && !isBusyReservation(held) && !wellClear(s, now);
+  return isConditionReservation(held) && !isBusyReservation(held) && !conditionOver(held, s, now);
 }
 
 /** How little a machine should be chosen: no usage left (a run there waits hours, where a failed start moves on at once),
- *  set aside as overloaded with no reading that says otherwise, a start it failed lately, then strain, then the runs it already carries. */
+ *  set aside as overloaded or out of usage with no reading that says otherwise, a start it failed lately, then strain, then the runs it already carries. */
 async function reluctance(ctx: Ctx, device: any, s: any, now: number): Promise<number[]> {
   const runs = (status: string) => ctx.db.query("workflow_runs").withIndex("by_runner_device_status", (q: any) => q.eq("runner_device", device.device_id).eq("status", status));
   const [running, pending, failed] = await Promise.all([runs("running").take(50), runs("pending").take(50), runs("failed").order("desc").take(5)]);
   const failedStart = now - (device.start_failed_at ?? 0) < FAILED_START_MS || failed.some((r: any) => r.placed_change && now - r.updated_at < FAILED_START_MS && onlyStarted(r));
-  return [outOfUsage(device, now) ? 1 : 0, isBusyReservation(device) && !wellClear(s, now) ? 1 : 0, failedStart ? 1 : 0, s && overloaded(s) ? 1 : 0, running.length + pending.length];
+  return [outOfUsage(device, now) ? 1 : 0, isBusyReservation(device) && !conditionOver(device, s, now) ? 1 : 0, failedStart ? 1 : 0, s && overloaded(s) ? 1 : 0, running.length + pending.length];
 }
 
 /**
