@@ -8,18 +8,18 @@ import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
  * header, so the host's refresh installs the same instruction sections,
  * skills and hooks the laptop's agents have (2026-09-29: a host provisioned
  * with three of nineteen had no task, memory, publish or skills guidance).
+ *
+ * A feature that `needs` something of the person's (texting: a paired phone)
+ * does not travel. Every machine turns it on from its own heartbeat, and a
+ * no said on one machine is that machine's alone.
  */
-export const FEATURE_KEYS: readonly string[] = [...new Set(SNIPPET_CATALOG.map((d) => d.enabledKey)), "stable_mode"];
-
-/** A feature that turns on by itself (texting, with a paired phone) reads a false as the person's no, so a laptop that has not decided sends nothing. */
-const SELF_ENABLING = new Set(SNIPPET_CATALOG.filter((d) => d.needs).map((d) => d.enabledKey));
+export const FEATURE_KEYS: readonly string[] = [...new Set(SNIPPET_CATALOG.filter((d) => !d.needs).map((d) => d.enabledKey)), "stable_mode"];
 
 export function featureSwitches(config: Record<string, unknown> | null | undefined): Record<string, boolean | string> {
   const out: Record<string, boolean | string> = {};
   for (const key of FEATURE_KEYS) {
     const value = config?.[key];
     if (key === "stable_mode") { if (value === "solo" || value === "team" || value === "off") out[key] = value; }
-    else if (SELF_ENABLING.has(key)) { if (typeof value === "boolean") out[key] = value; }
     else out[key] = value === true;
   }
   return out;

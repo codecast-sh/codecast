@@ -5,6 +5,7 @@ import { internal } from "../_generated/api";
 import { performSetThreadState } from "../lib/threadStateWrite";
 import { askCore, answerCore } from "../sessionDecisions";
 import { readVerdictCore } from "../decisionReaders";
+import { askRepeatsCard } from "../lib/linqProtocol";
 import { answeredThreadStateFields } from "@codecast/shared/contracts";
 import { clearCalls, drain, fakeLinq, json, pair, respondWith, sends, sentText, world } from "./linq.testkit";
 
@@ -53,7 +54,15 @@ async function blockedWorld() {
     });
     return verdict;
   };
-  return { pin, flush, answer, checkingCard, card, answerCard, phoneSettings, texts: () => sends().map(sentText) };
+  // What Linq reports later about the card's text.
+  const cardTextIs = (status: string) => w.t.run(async (ctx: any) => {
+    for (const r of await ctx.db.query("channel_messages").collect()) if (r.kind === "decision") await ctx.db.patch(r._id, { status });
+  });
+  // The hour a text may be held is up.
+  const hourPasses = () => w.t.run(async (ctx: any) => {
+    for (const r of await ctx.db.query("channel_messages").collect()) if (r.status === "queued") await ctx.db.patch(r._id, { created_at: Date.now() - 61 * 60_000 });
+  });
+  return { pin, flush, answer, cardTextIs, hourPasses, checkingCard, card, answerCard, phoneSettings, texts: () => sends().map(sentText) };
 }
 
 describe("a blocked session's text", () => {
@@ -167,6 +176,45 @@ describe("a blocked session's text", () => {
     expect(texts()).toEqual(["Billing fix needs you: ship the billing fix, yes or no"]);
   });
 
+  test("an ask the open card does not cover texts at once, whether the card was sent or is with its readers", async () => {
+    for (const reading of [false, true]) {
+      const { pin, flush, card, checkingCard, texts } = await blockedWorld();
+      await (reading ? checkingCard() : card());
+      await flush();
+      clearCalls();
+      await pin(note("sign in to the host", ""));
+      await flush();
+      expect(texts()).toEqual(["Billing fix needs you: sign in to the host"]);
+      clearCalls();
+    }
+  });
+
+  test("the blocked text waits for the card's to arrive, and goes when that one fails", async () => {
+    const { pin, flush, card, cardTextIs, texts } = await blockedWorld();
+    await card();
+    await pin(note("ship the billing fix, yes or no", ""));
+    await flush();
+    expect(texts()).toHaveLength(1);
+    await cardTextIs("failed");
+    await flush();
+    expect(texts().at(-1)).toBe("Billing fix needs you: ship the billing fix, yes or no");
+  });
+
+  test("a card text that arrived, or was sent and never reported failed within the hour, ends the blocked one", async () => {
+    for (const arrived of [true, false]) {
+      const { pin, flush, card, cardTextIs, hourPasses, texts } = await blockedWorld();
+      await card();
+      await pin(note("ship the billing fix, yes or no", ""));
+      await flush();
+      await (arrived ? cardTextIs("delivered") : hourPasses());
+      await flush();
+      await cardTextIs("failed");
+      await flush();
+      expect(texts()).toHaveLength(1);
+      clearCalls();
+    }
+  });
+
   test("with card texts switched off, the blocked text still goes", async () => {
     const { pin, flush, card, phoneSettings, texts } = await blockedWorld();
     await phoneSettings({ text_decisions: false });
@@ -174,5 +222,15 @@ describe("a blocked session's text", () => {
     await pin(note("ship the billing fix, yes or no", ""));
     await flush();
     expect(texts()).toEqual(["Billing fix needs you: ship the billing fix, yes or no"]);
+  });
+});
+
+describe("whether an ask repeats its card", () => {
+  const card = { question: "Pay $5 more this month for the currency table?", options: [{ label: "Yes" }, { label: "No" }] } as any;
+  const same = ["pay $5 more this month for the currency table? I recommend yes; the release waits on it (card in your queue)", "approve $5 more this month for the currency table? Yes (my pick) or no"];
+  const more = ["sign in to the host", "pay $5 more this month for the currency table? Also sign in to the host", "pay $5 more for the currency table and sign in to the host", "pay for the currency table? I recommend signing in to the host first", "pay for the currency table? Sign in to the host, the release waits on it", "answer the card"];
+  test("the same question with the agent's pick is the same ask; anything more is not", () => {
+    for (const ask of same) expect([ask, askRepeatsCard(ask, card)]).toEqual([ask, true]);
+    for (const ask of more) expect([ask, askRepeatsCard(ask, card)]).toEqual([ask, false]);
   });
 });
