@@ -2,6 +2,7 @@
 // minutes and not before, not again while the outage stands, once more when a host claims; never for a landing in line
 // behind a live run, and still for one behind a run whose host died. Synthetic data only.
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { WAITING_READ } from "./lib/ciWaiting";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -86,6 +87,21 @@ describe("a landing no host picks up", () => {
     expect(await w.check(T0 + 7 * MIN)).toBe("raised");
     const [[, text]] = (await w.told()) as any;
     expect(text).toContain(`${"b".repeat(10)} (land/b), asked for 5 minutes ago. 1 landing waiting`);
+    // However many it leaves unserved, and for one a host gave back as for a new one.
+    for (const over of [{}, { queued_at: T0 - 5 * 24 * 60 * MIN, attempts: 1 }]) {
+      const many = await world();
+      await many.t.run(async (ctx: any) => {
+        const pool = await ctx.db.query("ci_pools").first();
+        await ctx.db.patch(pool._id, { queue: { waiting: 1, oldest_at: T0, machines: 4, busy: 0, at: T0 + 7 * MIN } });
+      });
+      const id = await many.lease("b", T0 + MIN, { updated_at: T0 + MIN, ...over });
+      await many.t.run(async (ctx: any) => {
+        const { _id, _creationTime, ...row } = await ctx.db.get(id);
+        for (let n = 0; n <= WAITING_READ; n++) await ctx.db.insert("ci_leases", { ...row, sha: String(n).padStart(40, "c"), landing: `land/old-${n}`, attempts: 0, queued_at: T0 - 9 * 24 * 60 * MIN + n, updated_at: T0 - 9 * 24 * 60 * MIN + n });
+      });
+      expect(await many.check(T0 + 7 * MIN)).toBe("raised");
+      expect((await many.told())[0]![1]).toContain("(land/b)");
+    }
     // The runner itself went silent: every request counts.
     const silent = await world();
     await silent.lease("a", T0 - 60 * MIN);
