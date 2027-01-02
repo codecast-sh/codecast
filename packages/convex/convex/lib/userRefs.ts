@@ -83,6 +83,7 @@ export const USER_REFS: ReadonlyArray<UserRef> = [
 // Held by a person too, but not moved by the merge.
 const ALSO_HELD: ReadonlyArray<UserRef> = [
   { table: "devices", field: "user_id", index: "by_user_id" },
+  { table: "watched_pull_requests", field: "user_id", index: "by_user_repository_number" },
   { table: "priorities", field: "user_id", index: "by_user_workspace_status" },
   { table: "priority_notes", field: "owner", index: "by_owner_created" },
   { table: "priority_progress", field: "owner", index: "by_owner_created" },
