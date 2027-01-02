@@ -56,11 +56,11 @@ afterAll(() => {
   closeDomWindow(dom);
 });
 
-async function mount(path: string | null = localPath) {
+async function mount(path: string | null = localPath, device?: string) {
   const routes: string[] = [];
   const router = { replace: (href: string) => { routes.push(href); } };
   function Probe({ path }: { path: string | null }) {
-    useVaultLocalPath(path, 23, router);
+    useVaultLocalPath(path, 23, router, device);
     return null;
   }
   const container = document.createElement("div");
@@ -282,4 +282,29 @@ test("a path through a symlink goes to the file where it really is", async () =>
   const outside = await mount("/Users/ada/.claude/skills/improve/SKILL.md");
   await answer(1, { vault: located, rel: "SKILL.md" });
   expect(outside.routes).toEqual([at]);
+});
+
+const timeOut = (index: number) => act(async () => { requests[index].reject(new DOMException("signal timed out", "TimeoutError")); });
+const asked = async (n: number) => {
+  for (let i = 0; i < 60 && requests.length < n; i++) await act(() => new Promise((r) => setTimeout(r, 50)));
+  expect(requests).toHaveLength(n);
+};
+
+test("a path inside a known vault that times out still reaches the other vault the daemon names", async () => {
+  await update({ endpoint, connection: "connected" });
+  const view = await mount(`${known.root}/skills/improve/SKILL.md`, "local");
+  await timeOut(0);
+  // Nothing opens under the wrong vault meanwhile.
+  expect(view.routes).toEqual([]);
+  await asked(2);
+  await answer(1, { vault: located, rel: "SKILL.md" });
+  expect(view.routes).toEqual([`/files?path=${encodeURIComponent(localPath)}&d=local&l=23`]);
+  expect(useVaultStore.getState().opError).toBeNull();
+});
+
+test("a file the vault lists opens without waiting for a busy daemon", async () => {
+  await update({ endpoint, connection: "connected" });
+  const view = await mount(`${known.root}/README.md`);
+  await timeOut(0);
+  expect(view.routes).toEqual(["/files?f=README.md&l=23"]);
 });

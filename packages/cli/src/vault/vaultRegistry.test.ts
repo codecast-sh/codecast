@@ -369,6 +369,19 @@ describe("locateVault", () => {
     }
   });
 
+  test("a file whose own name is never served answers at once, and registers nothing", () => {
+    const tree = path.join(base, "tree");
+    fs.mkdirSync(path.join(tree, "docs"), { recursive: true });
+    const vault = addVault(configDir, tree, "Tree");
+    for (const rel of [".git", ".DS_Store", "docs/.DS_Store"]) {
+      fs.writeFileSync(path.join(tree, rel), "gitdir: elsewhere\n");
+      const at = locateVault(configDir, path.join(tree, rel));
+      expect(at).toMatchObject({ vault: { id: vault.id }, rel });
+      expect(at!.entry).toBeUndefined();
+    }
+    expect(registeredVaults(configDir).map((v) => v.id)).toEqual([vault.id]);
+  });
+
   test("a file reached through a symlink opens from where it really is", () => {
     const repo = path.join(fs.realpathSync(base), "repo");
     const real = path.join(fs.realpathSync(base), "shared", "skill");
