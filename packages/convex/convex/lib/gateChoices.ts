@@ -129,8 +129,9 @@ export function gateAnswerOf(answer: { answer_index?: number; answer_text?: stri
   const key = picked ? mirror[answer.answer_index!]?.key : undefined;
   const all = [...edges, ...mirror].filter((c) => c.key);
   const said = gateResponseOf(key, answer.answer_text, label, picked);
-  // A label that names no edge never routes by the letter it opens with.
-  const response = !key && !answer.answer_text?.trim() && matchGateChoice(said, all) ? `${OWN_WORDS_LEAD}${said}` : said;
+  // A label that names no edge never routes by the letter it opens with. "[S] go" on a picked option names its edge.
+  const named = picked && /^\[.\]/.test(said) && mirror[answer.answer_index!]?.label === said;
+  const response = !key && !named && !answer.answer_text?.trim() && matchGateChoice(said, all) ? `${OWN_WORDS_LEAD}${said}` : said;
   return { response, edges: all };
 }
 

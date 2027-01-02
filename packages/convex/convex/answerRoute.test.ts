@@ -424,7 +424,7 @@ for (const key of ["[S]", "S: a"]) test(`a form field stays text: ${key}`, () =>
   expect(ownWordsOf(gate.response)).toBe(`${key}=yes`);
 });
 
-for (const label of ["S: ask later", "[S] Wait", "S later"]) test(`an unbound option stays text: ${label}`, () => {
+for (const label of ["S: ask later", "S later"]) test(`an unbound option stays text: ${label}`, () => {
   const mirror = gateMirror([{ label }], shipChoices);
   expect(mirror[0].key).toBe("");
   const gate = gateAnswerOf({ answer_index: 0 }, label, mirror, shipChoices);
