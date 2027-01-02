@@ -1,0 +1,26 @@
+{
+  "name": "text-when-away",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:text-when-away"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:text-when-away",
+    "title": "guidance text-when-away"
+  },
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/text-when-away.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "236c8493-af37-4604-a082-3a700d90ce58",
+  "createdAt": "2027-01-02T03:30:58.169Z"
+}
