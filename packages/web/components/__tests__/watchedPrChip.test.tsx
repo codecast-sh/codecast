@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { PrStatusChip } from "../PrStatusChip";
+import { ModernBranchChip } from "../inbox/ModernCardParts";
 
 const base = { pr_id: "w1", repository: "acme/widgets", number: 7, title: "Add the thing", state: "open", at: 0 };
 const now = Date.now();
@@ -36,4 +37,11 @@ test("each reason polling stopped is said in the chip", () => {
 test("a machine that has not looked for thirty minutes is said to be off, and one that looked a moment ago is not", () => {
   expect(html({ ...base, watch: { looked_at: now - 31 * 60_000 } })).toContain("Not checked lately");
   expect(html({ ...base, watch: { looked_at: now - 29 * 60_000 } })).not.toContain("Not checked lately");
+});
+
+test("the card's one chip, when the watched pull request is the one chosen, says why polling stopped and opens GitHub", () => {
+  const lead = { id: "w1", repository: "acme/widgets", number: 7, title: "Add the thing", state: "open" as const, ci: null, tier: "committed" as const, face: "open", watch: { looked_at: now, problem: "signed_out" as const } };
+  const out = renderToStaticMarkup(<MemoryRouter><ModernBranchChip session={{} as any} showBranch={false} lead={lead} /></MemoryRouter>);
+  expect(out).toContain('data-watch-stopped="problem"');
+  expect(out).toContain('href="https://github.com/acme/widgets/pull/7"');
 });

@@ -45,8 +45,8 @@ describe("a pull request the person's own machine watches", () => {
     expect(prStatusSig(status())).toBe("1:open");
   });
   test("an other that is watched stays watched as a chip", () => {
-    const out = withShepherdOthers(status([{ ...other(2), watch: { looked_at: 5, problem: "no_access" as const } }]), []);
-    expect(out[0].watch).toEqual({ looked_at: 5, problem: "no_access" });
-    expect(withShepherdOthers(status([other(3)]), [])[0].watch).toBeUndefined();
+    const out = shepherdLines(status([{ ...other(2), watch: { looked_at: 5, problem: "no_access" as const } }]));
+    expect(out.find((l) => l.number === 2)!.watch).toEqual({ looked_at: 5, problem: "no_access" });
+    expect(shepherdLines(status([other(3)])).find((l) => l.number === 3)!.watch).toBeUndefined();
   });
 });
