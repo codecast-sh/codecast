@@ -23,7 +23,7 @@ import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
 import { MODEL_JOB_MS } from "./lib/anthropic";
-import { recoveryFor, scheduleParkCheck } from "./lib/parkCheck";
+import { autoContinues, scheduleParkCheck } from "./lib/parkCheck";
 import { scheduleClearOnIdle, scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
@@ -78,7 +78,7 @@ export async function scheduleNeedsInputCheck(
   let idle_push_id: Id<"_scheduled_functions"> | undefined;
   if (delay !== null && (agentStatus !== "done" || (alone?.is_subagent && alone.parent_released_at != null))) {
     const idle = agentStatus === "idle" ? await ctx.db.get(conversationId) : null;
-    const defer = idle && await recoveryFor(ctx, idle.user_id);
+    const defer = idle && await autoContinues(ctx, idle.user_id);
     const push = await ctx.scheduler.runAfter(delay + (defer ? MODEL_JOB_MS : 0), internal.notifications.checkNeedsInput, {
       conversation_id: conversationId, status_ts: statusTs,
     });

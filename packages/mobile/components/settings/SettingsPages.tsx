@@ -37,6 +37,7 @@ import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, setti
 import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
 import { LanguageRow } from './LanguageRow';
 import { TextSizeRow } from './TextSizeRow';
+import { AutoContinueGroup } from './AutoContinueGroup';
 import { ClearOnPrGroup } from './ClearOnPrGroup';
 import { TemporarySessionsGroup } from './TemporarySessionsGroup';
 import { TelemetryOptOutGroup } from './TelemetryOptOutGroup';
@@ -231,6 +232,8 @@ function ProfilePage() {
           }
         />
       </SettingsGroup>
+
+      <AutoContinueGroup />
 
       <ClearOnPrGroup />
 

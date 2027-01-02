@@ -28,6 +28,7 @@ import {
   SettingsField, SettingsLinkRow, SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection,
 } from "../../../components/settings/ui";
 import { RecapDefaultRow } from "../../../components/settings/RecapDefaultRow";
+import { AutoContinueRow } from "../../../components/settings/AutoContinueRow";
 import { ClearOnPrRows } from "../../../components/settings/ClearOnPrRows";
 import { TemporarySessionsSection } from "../../../components/settings/TemporarySessionsSection";
 import { TelemetryOptOutSection } from "../../../components/settings/TelemetryOptOutSection";
@@ -312,6 +313,7 @@ function InterfaceSection() {
       {INTERFACE_TOGGLES.map((item) => (
         item.shown ? <ShownPrefToggleRow key={item.prefKey} {...item} /> : <PrefToggleRow key={item.prefKey} {...item} />
       ))}
+      <AutoContinueRow />
       <ClearOnPrRows />
       <SoundsLinkRow />
     </SettingsSection>

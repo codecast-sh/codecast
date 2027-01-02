@@ -28,6 +28,8 @@ export type VoiceSettingsSliceActions = {
   setReadAloudReplies: (enabled: boolean) => Promise<unknown>;
   /** `currentUser.clear_sessions_on_pr` (dispatch setClearSessionsOnPr), null turns it off. */
   setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
+  /** `currentUser.auto_continue_stalled` (dispatch setAutoContinueStalled). Off is absent. */
+  setAutoContinueStalled: (on: boolean) => void;
   /** `currentUser.telemetry_opt_out` (dispatch setTelemetryOptOut, convex users.setTelemetryOptOut). Off is absent. */
   setTelemetryOptOut: (enabled: boolean) => void;
 };
@@ -71,6 +73,9 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
     setClearSessionsOnPr: action(function (this: VoiceSettingsDraft, mode: "merged" | "merged_or_closed" | null) {
       if (this.currentUser) this.currentUser.clear_sessions_on_pr = mode ?? undefined;
     }) as unknown as VoiceSettingsSliceActions["setClearSessionsOnPr"],
+    setAutoContinueStalled: action(function (this: VoiceSettingsDraft, on: boolean) {
+      if (this.currentUser) this.currentUser.auto_continue_stalled = on || undefined;
+    }) as unknown as VoiceSettingsSliceActions["setAutoContinueStalled"],
     setTelemetryOptOut: action(function (this: VoiceSettingsDraft, enabled: boolean) {
       if (this.currentUser) this.currentUser.telemetry_opt_out = enabled || undefined;
     }) as unknown as VoiceSettingsSliceActions["setTelemetryOptOut"],

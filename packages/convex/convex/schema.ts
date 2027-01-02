@@ -18,7 +18,7 @@ import { secretExtraFields } from "./lib/secretFields";
 import { toolSessionMark } from "./lib/toolSessions";
 import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
-import { personTurnFields } from "./lib/personTurnFields";
+import { autoContinueFields, personTurnFields } from "./lib/personTurnFields";
 import { poolGrowthFields, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
@@ -424,6 +424,7 @@ export default defineSchema({
     walkie_snoozed_until: v.optional(v.number()),
     timezone: v.optional(v.string()),
     ...userPrivacyFields,
+    ...autoContinueFields,
     // The weekly card (weeklyCards.ts): built each Monday for the week just
     // ended and offered to share. Off unless the person turns it on.
     weekly_card_enabled: v.optional(v.boolean()),

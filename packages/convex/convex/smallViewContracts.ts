@@ -69,6 +69,8 @@ const CURRENT_USER_METADATA_FIELDS = [
   "read_aloud_replies",
   // Clear-on-pr switches (Settings > Profile): absent is off, and a dropped field would read as off.
   "clear_sessions_on_pr",
+  // Continue stalled sessions (Settings > Profile): absent is off, and a dropped field would read as off.
+  "auto_continue_stalled",
   // Telemetry opt-out (Settings > Profile): absent is off, and a dropped field would read as off.
   "telemetry_opt_out",
   "timezone",
