@@ -117,9 +117,10 @@ export function buildTurnAggregates({ timeline, messages, userKindOf, messageAut
       }
       const hideable = tools.filter(tc => !isAlwaysVisibleToolCall(tc, setupResults.get(tc.id)));
       const entry: ReceiptEntry = { messageId: msg._id, messageUuid: msg.message_uuid, timestamp: msg.timestamp, tools: hideable };
-      // Segment ownership: a text message opens a new segment and owns its own
-      // tools; a tool-only message folds into the current owner (or becomes one).
-      if (hasText) {
+      // Segment ownership: a message with words or a picture of its own opens a new
+      // segment and owns its own tools; a tool-only message folds into the current
+      // owner (or becomes one).
+      if (hasText || msg.images?.some((img) => !img.tool_use_id)) {
         ownerId = msg._id;
         receiptOf.set(msg._id, hideable.length ? [entry] : []);
       } else if (ownerId) {
