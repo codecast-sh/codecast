@@ -16,7 +16,12 @@ import {
 import { AuthGuard } from "../AuthGuard";
 import { SegmentedToggle } from "../SegmentedToggle";
 import { KeyCap } from "../KeyboardShortcutsHelp";
+import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
+import { PhoneSettings } from "../settings/PhoneSettings";
+import { useMyPhone } from "../../hooks/useMyPhone";
+import { useT } from "../../hooks/useI18n";
+import { textingWaits } from "../../lib/phoneSettings";
 import { deviceDisplayName, type Device } from "../DeviceBadge";
 import { ConsequentialSwitch } from "../consequential/ConsequentialSwitch";
 import { featuresAllLedger } from "../consequential/ledgers";
@@ -96,7 +101,7 @@ function AgentFeaturesContent() {
 
 type Panel = ReturnType<typeof useDeviceSettingsPanel>;
 
-function FeatureBoard({ d, features, panel }: { d: Device; features: SnippetDescriptor[]; panel: Panel }) {
+export function FeatureBoard({ d, features, panel }: { d: Device; features: SnippetDescriptor[]; panel: Panel }) {
   const { pending, run, setSnippet } = panel;
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -110,7 +115,11 @@ function FeatureBoard({ d, features, panel }: { d: Device; features: SnippetDesc
   // A feature the device's team holds off (Managed devices) reads off and locked.
   const devicePolicy = useDevicePolicy(d);
   const lockOf = (s: SnippetDescriptor) => featureLock(devicePolicy, s.slug);
-  const isOn = (s: SnippetDescriptor) => !lockOf(s) && snippetEnabledOn(d.settings ?? undefined, s);
+  // Texting does nothing until a phone is paired, and each machine turns it on
+  // by itself once one is. Until then its switch opens the pairing.
+  const phone = useMyPhone();
+  const waitsOf = (s: SnippetDescriptor) => s.needs === "phone" && textingWaits(phone);
+  const isOn = (s: SnippetDescriptor) => !lockOf(s) && !waitsOf(s) && snippetEnabledOn(d.settings ?? undefined, s);
   const toggle = (s: SnippetDescriptor, next: boolean) => {
     // A feature with a one-time step on the machine opens on its steps the
     // moment it is switched on, so the next thing to do is in front of you.
@@ -202,7 +211,7 @@ function FeatureBoard({ d, features, panel }: { d: Device; features: SnippetDesc
 
         <div className="min-w-0 space-y-12">
           {visible.map((g) => {
-            const off = g.all.filter((s) => !isOn(s) && !lockOf(s));
+            const off = g.all.filter((s) => !isOn(s) && !lockOf(s) && !waitsOf(s));
             return (
               <section key={g.id} id={`af-${g.id}`} className="scroll-mt-4">
                 <div className="mb-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
@@ -239,6 +248,7 @@ function FeatureBoard({ d, features, panel }: { d: Device; features: SnippetDesc
                       on={isOn(s)}
                       disabled={!d.online || pending.has(s.slug) || !!lockOf(s)}
                       lock={lockOf(s)}
+                      waits={waitsOf(s)}
                       onToggle={(next) => toggle(s, next)}
                       onOpen={() => setOpen(s.slug)}
                     />
@@ -264,11 +274,13 @@ function FeatureBoard({ d, features, panel }: { d: Device; features: SnippetDesc
         setup={
           openFeature && isAgentSetupTool(openFeature.slug) && isOn(openFeature) && d.online ? (
             <AgentToolSetupPanel tool={openFeature.slug} target={{ deviceId: d.device_id }} machineName={deviceDisplayName(d)} />
+          ) : openFeature && waitsOf(openFeature) ? (
+            <PhoneSettings source="agent_features" onClose={() => setOpen(null)} />
           ) : null
         }
         onClose={() => setOpen(null)}
         control={
-          openFeature ? (
+          openFeature && waitsOf(openFeature) ? null : openFeature ? (
             <label className="flex shrink-0 items-center gap-2 pt-1 text-xs text-sol-text-muted">
               {isOn(openFeature) ? "On" : "Off"}
               <FeatureSwitch
@@ -373,6 +385,7 @@ function FeatureCard({
   on,
   disabled,
   lock,
+  waits,
   onToggle,
   onOpen,
 }: {
@@ -382,6 +395,8 @@ function FeatureCard({
   disabled: boolean;
   /** Why the device's team holds it off, if it does. */
   lock?: string | null;
+  /** It waits on a paired phone, so its switch opens the pairing. */
+  waits?: boolean;
   onToggle: (next: boolean) => void;
   onOpen: () => void;
 }) {
@@ -396,13 +411,19 @@ function FeatureCard({
           {isRecentlyShipped(s) && <NewPill />}
         </>
       }
-      control={<FeatureSwitch s={s} machine={deviceDisplayName(d)} on={on} disabled={disabled} onToggle={onToggle} />}
+      control={
+        waits && !lock
+          ? <Switch checked={false} onCheckedChange={onOpen} aria-label={s.name} aria-haspopup="dialog" />
+          : <FeatureSwitch s={s} machine={deviceDisplayName(d)} on={on} disabled={disabled} onToggle={onToggle} />
+      }
       footer={
         lock
           ? <CardFooter mono={false} left={<span className="inline-flex items-center gap-1 text-sol-text-muted"><Lock className="h-3 w-3" /> {lock}</span>} />
           : isAgentSetupTool(s.slug) && on && d.online
             ? <SetupFooter tool={s.slug} d={d} />
-            : <CardFooter left={null} />
+            : s.needs === "phone"
+              ? <PhoneFooter onOpen={onOpen} />
+              : <CardFooter left={null} />
       }
     />
   );
@@ -431,6 +452,29 @@ function SetupFooter({ tool, d }: { tool: AgentSetupTool; d: Device }) {
     <div className="space-y-2 border-t border-sol-yellow/25 pt-3">
       <AgentToolSetupPanel tool={tool} target={{ deviceId: d.device_id }} machineName={deviceDisplayName(d)} compact />
     </div>
+  );
+}
+
+/** Texting's phone: paired, or the button that pairs it (its dialog carries the steps, and START after a STOP). */
+function PhoneFooter({ onOpen }: { onOpen: () => void }) {
+  const phone = useMyPhone();
+  const t = useT();
+  if (!phone) return <CardFooter left={null} />;
+  return (
+    <CardFooter
+      mono={false}
+      left={
+        textingWaits(phone) ? (
+          <Button size="xs" variant="outline" onClick={(e) => { e.stopPropagation(); onOpen(); }}>
+            {phone.verified ? t("Texts off") : t("Pair your phone")}
+          </Button>
+        ) : (
+          <span className="inline-flex items-center gap-1 text-sol-green">
+            <Check className="h-3 w-3" strokeWidth={2.5} /> {t("Phone paired")}
+          </span>
+        )
+      }
+    />
   );
 }
 

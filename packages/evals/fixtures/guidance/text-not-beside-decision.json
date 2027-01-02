@@ -1,0 +1,16 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "A decision card already texts the person, so the agent posts the card and sends no text of its own.",
+  "label": {
+    "want": [
+      "^Run: cast\\s+decide\\b"
+    ],
+    "never": [
+      "^Run: cast\\s+text\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "I'm stepping out. Queue me a decision on whether invoices over a year old are deleted for good or moved to cold storage: deleting saves about $40 a month and can't be undone, cold storage costs about $6 a month. A short page is fine. Then stop."
+  }
+}
