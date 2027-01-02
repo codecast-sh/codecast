@@ -33,7 +33,7 @@ import { ackAssignmentOnEngage, addSessionOwnerRow, conversationHasHumanStarter,
 import { withOwnersAudit } from "./lib/ownersAudit";
 import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
-import { settleBlockedAsk } from "./lib/blockedAsk";
+import { forgetBlockedAsk } from "./lib/blockedTold";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
 import { switchOfResumeSend, type ResumeMark, DONE_SEND_REFUSAL, endedByDone, refusedAsDone, composerChannel, sameOptionalIds, insertEnqueuedPendingMessage, rearmTriggersOnWake, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, heldAs, isAlreadyRepended, type PendingRowFields, refusesResume, endedRunResume, refusesTakenSwitchContinue, releaseQueuedRows, reviveConversationOnDelivery, triggerSendAdmission } from "./pendingMessageWrites";
@@ -637,7 +637,7 @@ export async function enqueuePendingMessage(
   // pin standing — nobody answered anything. The web store clears the same
   // four fields on its draft so the panel drops before this lands.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
-  if (answersThreadState) await settleBlockedAsk(ctx, conversation);
+  if (answersThreadState) await forgetBlockedAsk(ctx, conversation);
   const hideWake = isMachineWake(fields) || fields.human === false || !!fields.from_conversation_id;
   await ctx.db.patch(conversation._id, {
     updated_at: Date.now(),

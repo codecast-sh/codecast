@@ -1157,7 +1157,7 @@ export async function settleRunConversation(
   const reported = !args.daemon_id && !!summary;
   const selfReported = !!runConv && reported;
   if (runConv && selfReported) {
-    await performSetThreadState(ctx as MutationCtx, runConv, summary, args.needs_attention ? "blocked" : "done");
+    await performSetThreadState(ctx as MutationCtx, runConv, summary, args.needs_attention ? "blocked" : "done", undefined, undefined, null, { noticed: true });
   }
 
   const outcome: RunOutcome = reported ? (args.needs_attention ? "attention" : "reported") : "unreported_exit";

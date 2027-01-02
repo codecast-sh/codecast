@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { rehomeUndeliveredMessages } from "../pendingMessages";
+import { forgetBlockedAsk } from "./blockedTold";
 import { handRoleTriggersToRunner } from "./agentTaskRows";
 import { writeStarterRowOnMove } from "../sessionOwners";
 import { getOwnerMembership, isVisibilityShareable, teamReadLevel } from "../privacy";
@@ -18,6 +19,9 @@ export async function followNewRunner(ctx: any, conversationId: Id<"conversation
   await rehomeUndeliveredMessages(ctx, conversationId, runnerId);
   await handRoleTriggersToRunner(ctx, conversationId);
   await writeStarterRowOnMove(ctx, conversationId);
+  // What it asked the account it left, unless that person still owns it.
+  const moved = await ctx.db.get(conversationId);
+  if (moved?.blocked_told && String(moved.blocked_told) !== String(moved.owner_user_id ?? moved.user_id)) await forgetBlockedAsk(ctx, moved);
 }
 
 // A session with no level of its own is read at its runner's level in the team

@@ -12,7 +12,7 @@ import { enqueuePush } from "../pushRouter";
 import { listSessionPartyIds } from "../sessionOwners";
 import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
 import { cardRangFor } from "./decisionRing";
-import { blockedAskRang } from "./blockedAsk";
+import { blockedAskRang } from "./blockedTold";
 import { sessionNotifyLevel } from "./sessionWatch";
 import { focusHolds } from "./priorityFocus";
 

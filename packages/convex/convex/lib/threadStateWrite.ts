@@ -10,10 +10,8 @@ import { resurfaceViewerTriageOnPin } from "./viewerTriage";
 import { scheduleClearOnSettle } from "./prClearSettle";
 import { scheduleLiveActivityRefresh } from "./liveActivityRefresh";
 import { internal } from "../_generated/api";
-import { focusHolds } from "./priorityFocus";
-import { blockedPersonOf, settleBlockedAsk } from "./blockedAsk";
+import { settleBlockedAsk } from "./blockedTold";
 import { announceBlocked } from "./blockedPush";
-import { stageTextAlert } from "./textRail";
 import { outcomeOfDeclaration, subagentEnded } from "../subagentFleet";
 
 /** Put `text` in place of a pin's words, keeping its status and time: for
@@ -35,6 +33,9 @@ export async function performSetThreadState(
   serves?: string,
   // What a dormant pin waits on (`--on`); every other pin clears the wait, since the words that declared it are gone.
   waitingOn: WaitingOnTarget | null = null,
+  // `noticed`: the caller tells the person itself (a trigger run's report, agentTasks.notifyRunAttention), so a
+  // blocked pin adds no push and no bell row of its own.
+  opts: { noticed?: boolean } = {},
 ): Promise<{ at: number; resurfaced: boolean }> {
   const at = Date.now();
   await writeWaitingOn(ctx, conv, waitingOn);
@@ -101,16 +102,8 @@ export async function performSetThreadState(
   // reach the role first, as above, and a worker reaches its parent, so
   // neither rings anybody from here.
   else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
-    const personId = blockedPersonOf(conv);
-    const person = await ctx.db.get(personId);
-    if (person) {
-      // The ask whole: a card gives a command that ends it a line of its own, an alert has none.
-      const ask = threadStateAskRow(threadStateRows(text))?.text.replace(/`/g, "") ?? threadStateCardLine(text);
-      // "Only my top priorities" keeps a session outside the set in the bell.
-      const held = await focusHolds(ctx, person, conv);
-      const texted = !held && !!(await stageTextAlert(ctx, personId, { kind: "blocked", body: ask, conversation_id: conv._id }));
-      await announceBlocked(ctx, person, conv, ask, held || texted);
-    }
+    // The ask whole: a card gives a command that ends it a line of its own, an alert has none.
+    await announceBlocked(ctx, conv, threadStateAskRow(threadStateRows(text))?.text.replace(/`/g, "") ?? threadStateCardLine(text), opts.noticed);
   }
   // A worker declaring done or blocked frees its fleet slot and settles its
   // worktree (subagentFleet.ts).
