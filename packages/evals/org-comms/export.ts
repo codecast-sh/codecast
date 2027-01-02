@@ -10,6 +10,7 @@
 // exits nonzero, leaving the old file alone, when it cannot get that far.
 // --fields and --where drop the rest before anything touches the disk.
 // Who may read production is run.sh's rule, asked first (scripts/convex-prod-key-rule.sh).
+// The weekly check is a named run there, and its key comes from the vault unless the shell carries one.
 import { spawnSync } from "child_process";
 import { createWriteStream, renameSync } from "fs";
 import { once } from "events";
@@ -32,6 +33,13 @@ const [whereField, whereValue] = values.where?.split(/=(.*)/s) ?? [];
 const asked = spawnSync("bash", [join(import.meta.dir, "../../../scripts/convex-prod-key-rule.sh"), "export.ts", table], { stdio: "inherit" });
 if (asked.error) console.error(`export.ts: the rule for the production key could not be asked, so nothing was read: ${asked.error.message}`);
 if (asked.status !== 0) process.exit(2);
+if (process.env.CODECAST_PROD_RUN && !process.env.CONVEX_SELF_HOSTED_ADMIN_KEY) {
+  // Start again with the vault's key in the environment, past any older one in packages/convex/.env.local.
+  const again = [process.execPath, ...process.execArgv, import.meta.path, ...process.argv.slice(2)];
+  const ran = spawnSync("bash", [join(import.meta.dir, "../../../scripts/convex-prod-env.sh"), ...again], { stdio: "inherit" });
+  if (ran.error) console.error(`export.ts: the vault could not be asked for the key, so nothing was read: ${ran.error.message}`);
+  process.exit(ran.status ?? 1);
+}
 const { url, key } = readCredentials();
 if (!key) throw new Error("CONVEX_SELF_HOSTED_ADMIN_KEY is not set (env or packages/convex/.env.local)");
 

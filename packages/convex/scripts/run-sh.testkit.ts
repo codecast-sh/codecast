@@ -14,9 +14,10 @@ export const sha256 = (text: string) => createHash("sha256").update(text).digest
 export const MAIL = { subject: "A made-up subject", body: "A made-up body.", sum: sha256("A made-up subject\n\nA made-up body.") };
 export const SECOND = { subject: "A second subject", body: "A second body.", sum: sha256("A second subject\n\nA second body.") };
 
-export type Identity = { signedIn?: string; gitName?: string; cast?: string };
+/** `vault` is the key the stand-in vault puts in a command's environment, or the exit code it stops with; without it the command starts with none. */
+export type Identity = { signedIn?: string; gitName?: string; cast?: string; vault?: string | number };
 const members = (handle: string) => JSON.stringify({ team: { id: "t", name: "T" }, people: [{ handle: "somebody" }, { handle, is_you: true }] });
-export function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast }: Identity) {
+export function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast, vault }: Identity) {
   const root = mkdtempSync(join(tmpdir(), "run-sh-"));
   made.push(root);
   for (const dir of ["packages/convex/scripts", "scripts", "bin"]) mkdirSync(join(root, dir), { recursive: true });
@@ -30,7 +31,7 @@ export function checkout({ signedIn = "ashot", gitName = "Ashot Petrosian", cast
   // The last npx call's arguments, one by one.
   stub("npx", `echo npx >> "${root}/started"\nprintf '%s\\0' "$@" > "${root}/npx-argv"\n[ -f "${root}/packages/convex/.env.local" ] || : > "${root}/held"\necho "npx $*" >> "${root}/calls"\necho '{"ok":true}'`);
   // Asking who is signed in is no key fetched.
-  stub("cast", `echo cast >> "${root}/started"\nif [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"`);
+  stub("cast", `echo cast >> "${root}/started"\nif [ "$1 $2" = "teams members" ]; then ${cast ?? (signedIn ? `echo '${members(signedIn)}'` : "echo 'not signed in' >&2; exit 1")}; exit; fi\necho "key" >> "${root}/calls"\nwhile [ "$1" != -- ]; do shift; done\nshift\n${typeof vault === "number" ? `exit ${vault}\n` : vault ? `export CONVEX_SELF_HOSTED_ADMIN_KEY=${vault}\n` : ""}exec "$@"`);
   stub("git", `echo git >> "${root}/started"\ncase "$*" in *user.name) ${gitName ? `echo "${gitName}"` : "exit 1"} ;; *) echo someone@example.com ;; esac`);
   return root;
 }
@@ -54,7 +55,7 @@ export const refused = (r: ReturnType<typeof run>) => {
   expect(r.calls).toEqual([]);
   expect(r.err.trim().split("\n")).toHaveLength(1);
   expect(r.err).toContain("the production key is for deploy.sh alone until further notice, reading included");
-  expect(r.err).toContain("send the exact question or function to the Infra lead");
+  expect(r.err).toContain("ask the person you work for, with the exact question or function");
 };
 
 export const listFile = (text: string, mode = 0o600) => {
