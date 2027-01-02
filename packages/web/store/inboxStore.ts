@@ -1467,33 +1467,8 @@ export type TaskStep = {
 
 export type TaskExecutionStatus = "done" | "done_with_concerns" | "blocked" | "needs_context";
 
-export type IssueProvider = "linear" | "github" | "kaneo" | "jira";
-
-// The provider twin of a task backed by a Linear or GitHub issue
-// (docs/architecture/issue-sync.md S1.1). Server authored: clients never write
-// it optimistically, so field protection never has to reconcile it.
-export type TaskExternal = {
-  provider: IssueProvider;
-  id: string;
-  /** "LIN-123" or "owner/repo#482". */
-  identifier: string;
-  url: string;
-  number?: number;
-  repo?: string;
-  team_key?: string;
-  source_id?: string;
-  remote_updated_at: number;
-  synced_at: number;
-  /** Provider assignee display when it maps to no codecast user. */
-  assignee_label?: string;
-  state_name?: string;
-  last_error?: string;
-  /** A Jira security level hides the issue: edits stay in Codecast (S15). */
-  restricted?: boolean;
-};
-
-/** S1.2: a comment pulled from, or pushed to, the provider. `not_sent` marks one that has no provider id and never goes, `not_sent_why` says why. */
-export type TaskCommentExternal = { provider: IssueProvider; id?: string; url?: string; author?: string; not_sent?: boolean; not_sent_why?: "restricted" | "elsewhere" | "unsynced" | "failed" };
+import type { TaskExternal } from "../lib/issueProviders";
+export type { IssueProvider, TaskExternal, TaskCommentExternal } from "../lib/issueProviders";
 
 /** Every kind with an "anyone with the link" switch besides conversations. */
 export type PublicShareKind = Exclude<SharedObjectKind, "message">;
