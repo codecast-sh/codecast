@@ -204,7 +204,7 @@ import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
-import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seatKill";
+import { currentStop, refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seatKill";
 import { stashedAtWithRide, stashedForViewer } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds, sampledReadSizes } from "./lib/livePoolBudget";
@@ -8340,6 +8340,8 @@ type InboxSessionMaps = {
 const USER_DAEMON_ALIVE_MS = 6 * 60 * 1000;
 // …and only rows updated inside this window ride that fallback.
 const CONV_DAEMON_ALIVE_MS = 10 * 60 * 1000;
+/** Until when a running daemon speaks for this quiet row: never for one stopped whose machine has said it is gone. */
+const vouchedUntil = (conv: Doc<"conversations">): number => currentStop(conv)?.gone_at ? 0 : conv.updated_at + CONV_DAEMON_ALIVE_MS;
 
 function heartbeatAliveAt(maps: Pick<InboxSessionMaps, "lastHeartbeatMap">, cid: string, now: number): boolean {
   const hb = maps.lastHeartbeatMap.get(cid);
@@ -8706,7 +8708,7 @@ async function enrichInboxSessionRow(
   const daemonAlive = agentStatus === "stopped"
     ? false
     : maps.liveConvIds.has(conv._id.toString()) ||
-      (userDaemonAliveAt(maps, now) && (now - conv.updated_at) < CONV_DAEMON_ALIVE_MS);
+      (userDaemonAliveAt(maps, now) && now < vouchedUntil(conv));
 
   // Even when the agent reports idle, recent activity (assistant just
   // finished streaming), pending messages, or a trailing user message all
@@ -8905,7 +8907,7 @@ async function enrichInboxSessionRow(
     last_heartbeat: maps.lastHeartbeatMap.get(conv._id.toString()) ?? null,
     last_role_is_user: activity.lastRoleIsUser,
     auq_open: awaitingInput,
-    daemon_alive_until: daemonAliveUntil(maps, conv._id.toString(), conv.updated_at),
+    daemon_alive_until: daemonAliveUntil(maps, conv._id.toString(), vouchedUntil(conv)),
     producing_until: producingUntil,
     is_unresponsive: isUnresponsive,
     is_connected: !!daemonAlive,
@@ -10795,11 +10797,11 @@ type LivenessRowReads = {
 // status): the row's own heartbeat window, or the user's most recent daemon
 // vouching for a recently active conversation. Pure in the maps, so the same
 // value ships at every execution over the same data.
-function daemonAliveUntil(maps: Pick<InboxSessionMaps, "lastHeartbeatMap" | "latestHeartbeat">, cid: string, updatedAt: number): number | null {
+function daemonAliveUntil(maps: Pick<InboxSessionMaps, "lastHeartbeatMap" | "latestHeartbeat">, cid: string, vouched: number): number | null {
   const hb = maps.lastHeartbeatMap.get(cid);
   const own = hb !== undefined ? hb + HEARTBEAT_ALIVE_MS : null;
   const user = maps.latestHeartbeat !== undefined
-    ? Math.min(maps.latestHeartbeat + USER_DAEMON_ALIVE_MS, updatedAt + CONV_DAEMON_ALIVE_MS)
+    ? Math.min(maps.latestHeartbeat + USER_DAEMON_ALIVE_MS, vouched)
     : null;
   if (own == null) return user;
   if (user == null) return own;
@@ -10862,7 +10864,7 @@ export function deriveLivenessAt(
     agent_status: maps.agentStatusMap.get(cid) ?? null,
     agent_status_updated_at: maps.agentStatusUpdatedAtMap.get(cid) ?? null,
     last_heartbeat: maps.lastHeartbeatMap.get(cid) ?? null,
-    daemon_alive_until: daemonAliveUntil(maps, cid, conv.updated_at),
+    daemon_alive_until: daemonAliveUntil(maps, cid, vouchedUntil(conv)),
     producing_until: producingUntil,
     last_role_is_user: lastRoleIsUserOf(reads.lastMsgRole, reads.lastUserMessage),
     auq_open: reads.auqOpen,
