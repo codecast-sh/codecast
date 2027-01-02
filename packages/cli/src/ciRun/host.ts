@@ -7,7 +7,7 @@
 //   is gone is free; EPERM from signal 0 is a live process of another user. Union's own-ci holds slot-0 of the same
 //   directory (slots: 1), so with ci.toml [host] shared_ci_slot a codecast run and Union's never run side by side.
 // - Admission: a run starts only while MemAvailable, memory pressure (full avg60) and CPU pressure (some avg60) are
-//   within ci.toml's [host] thresholds (memory pressure counts once the host is short of memory); otherwise it is refused with the readings, and the pool tick leaves the lease.
+//   within ci.toml's [host] thresholds (with a soft limit for sessions, memory pressure counts only while the host is short of memory); otherwise it is refused with the readings, and the pool tick leaves the lease.
 // - Requeue once: a lease run that ends infra on its first attempt gives the sha back unrecorded and marks it here,
 //   so this host leaves it to another for AVOID_MS while another host holds a live run on the lane (ciPoolHost.ts); a
 //   host with none awake beside it takes its own retry at once.
@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import type { CiConfig, CiHostRules } from "@codecast/shared/contracts/ciConfig";
 import { shortOfMemory } from "../memoryMargin.js";
+import { configuredLimits } from "../memoryScope.js";
 import { mayDelete } from "../workspace/recordHold.js";
 
 /** The host as the kernel reports it, in Union's runner's field names (its readout reads them too). */
@@ -28,6 +29,8 @@ export type HostReadings = {
   memoryFullAvg60: number;
   ioFullAvg60: number;
   load1: number;
+  /** Set where this machine's settings have a soft memory limit for sessions (memory-limits.json agentSoftGiB). */
+  softLimit?: true;
 };
 
 export type ProcFiles = { meminfo: string; cpu: string; memory: string; io: string; loadavg: string };
@@ -46,10 +49,13 @@ export function parseReadings(f: ProcFiles): HostReadings {
 }
 
 /** This host's readings now, or null where the kernel has no /proc/pressure (a Mac, an old kernel). */
-export function hostReadings(proc = "/proc"): HostReadings | null {
+export function hostReadings(proc = "/proc", softLimit = !!configuredLimits("agent")?.soft): HostReadings | null {
   try {
     const read = (p: string) => readFileSync(path.join(proc, p), "utf-8");
-    return parseReadings({ meminfo: read("meminfo"), cpu: read("pressure/cpu"), memory: read("pressure/memory"), io: read("pressure/io"), loadavg: read("loadavg") });
+    return {
+      ...parseReadings({ meminfo: read("meminfo"), cpu: read("pressure/cpu"), memory: read("pressure/memory"), io: read("pressure/io"), loadavg: read("loadavg") }),
+      ...(softLimit ? { softLimit } : {}),
+    };
   } catch {
     return null;
   }
@@ -61,8 +67,8 @@ export const admitsAll = (t: CiHostRules) => t.min_mem_available_gib <= 0 && t.m
 /**
  * Why this host cannot take a run now, or null when it can. A reading the kernel did not give (NaN) refuses, as
  * Union's does: a host that cannot say it is healthy is not admitted. With no thresholds set, nothing is read.
- * Memory stalls refuse only a host that is short of memory: one session held back at its own soft limit stalls the
- * whole host's reading while the run has all the memory it needs.
+ * Where sessions have a soft memory limit, memory stalls refuse only while the host is short of memory: one session
+ * held back at that limit stalls the whole host's reading while the run has all the memory it needs.
  */
 export function admissionRefusal(r: HostReadings | null, t: CiHostRules, totalBytes = os.totalmem()): string | null {
   if (admitsAll(t)) return null;
@@ -70,7 +76,7 @@ export function admissionRefusal(r: HostReadings | null, t: CiHostRules, totalBy
   if (!(r.memAvailableGiB >= t.min_mem_available_gib)) return `${r.memAvailableGiB} GiB free < ${t.min_mem_available_gib}`;
   if (!(r.cpuSomeAvg60 <= t.max_cpu_some_avg60)) return `cpu pressure ${r.cpuSomeAvg60}% > ${t.max_cpu_some_avg60}%`;
   const stalled = !(r.memoryFullAvg60 <= t.max_memory_full_avg60);
-  if (stalled && (Number.isNaN(r.memoryFullAvg60) || shortOfMemory(r.memAvailableGiB * 2 ** 30, totalBytes))) return `memory pressure ${r.memoryFullAvg60}% > ${t.max_memory_full_avg60}%`;
+  if (stalled && (!r.softLimit || Number.isNaN(r.memoryFullAvg60) || shortOfMemory(r.memAvailableGiB * 2 ** 30, totalBytes))) return `memory pressure ${r.memoryFullAvg60}% > ${t.max_memory_full_avg60}%`;
   return null;
 }
 

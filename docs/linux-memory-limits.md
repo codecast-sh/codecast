@@ -161,8 +161,10 @@ session that was killed or is held to its brief gets a line instead.
 The waiting of a slowed session counts in `/proc/pressure/memory` of the whole
 host. So Codecast takes stalls there for a host short of memory only when less
 than 4 GB or a tenth of its memory is available, whichever is more. That holds
-for parking silent sessions, starting slowly, placing a session on a cloud host
-and admitting a Local CI run.
+for parking silent sessions, starting slowly and placing a session on a cloud
+host. `max_memory_full_avg60` in a project's `ci.toml` holds as written. Only on
+a host where `agentSoftGiB` is set does it refuse no Local CI run while that
+much memory is available.
 
 It never ends the agent or what the agent runs under. Other sessions can live in
 a tmux server the agent started and in Codex's shared server, so it ends neither

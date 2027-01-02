@@ -98,7 +98,11 @@ export type CiHostRules = {
   shared_ci_slot: boolean;
   /** A run starts only while /proc/meminfo's MemAvailable is at least this (GiB). 0: not read. */
   min_mem_available_gib: number;
-  /** ... and /proc/pressure/memory `full` avg60 is at most this (%). 100: not read. */
+  /**
+   * ... and /proc/pressure/memory `full` avg60 is at most this (%). 100: not read. Only on a host whose
+   * memory-limits.json sets a soft limit for sessions (agentSoftGiB) does it refuse nothing while at least 4 GiB or a
+   * tenth of its memory is available, whichever is more: one session slowed at that limit raises the whole host's reading.
+   */
   max_memory_full_avg60: number;
   /** ... and /proc/pressure/cpu `some` avg60 is at most this (%). 100: not read. */
   max_cpu_some_avg60: number;

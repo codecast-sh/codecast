@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { DEFAULT_HOST_RULES, parseCiConfig, type CiHostRules } from "@codecast/shared/contracts/ciConfig";
 import {
-  admissionRefusal, AVOID_MS, avoiding, ciSlotCount, ciSlotDir, heldSlots, holdCiSlot, hostNote, markAvoid, parseReadings, requeueInfra,
+  admissionRefusal, AVOID_MS, avoiding, ciSlotCount, ciSlotDir, heldSlots, holdCiSlot, hostNote, hostReadings, markAvoid, parseReadings, requeueInfra,
   sampleResources, setAside, sweepAvoid, takeSlot, withHostNote, type HostReadings,
 } from "./host.js";
 
@@ -34,7 +34,7 @@ describe("admission", () => {
     });
   });
 
-  const at = (o: Parameters<typeof proc>[0]) => admissionRefusal(parseReadings(proc(o)), UNION, 125 * 2 ** 30);
+  const at = (o: Parameters<typeof proc>[0]) => admissionRefusal(parseReadings(proc(o)), UNION);
 
   test("admits a host with the memory and headroom a run needs, at the thresholds themselves too", () => {
     expect(at({ availKb: 60 * GiB, cpuSome: 3, memFull: 0 })).toBeNull();
@@ -44,14 +44,35 @@ describe("admission", () => {
   test("refuses each reading past its threshold, naming it", () => {
     expect(at({ availKb: 25.9 * GiB, cpuSome: 0, memFull: 0 })).toBe("25.9 GiB free < 26");
     expect(at({ availKb: 60 * GiB, cpuSome: 20.01, memFull: 0 })).toBe("cpu pressure 20.01% > 20%");
+    expect(at({ availKb: 60 * GiB, cpuSome: 0, memFull: 5.5 })).toBe("memory pressure 5.5% > 5%");
   });
 
-  test("memory stalls refuse a host that is short of memory, not one where a single session is held at its own limit", () => {
-    expect(at({ availKb: 60 * GiB, cpuSome: 0, memFull: 40 })).toBeNull();
-    const low = (availGiB: number, memFull: number) => admissionRefusal(parseReadings(proc({ availKb: availGiB * GiB, cpuSome: 0, memFull })), { ...UNION, min_mem_available_gib: 4 }, 125 * 2 ** 30);
-    expect(low(12, 5.5)).toBe("memory pressure 5.5% > 5%");
-    expect(low(12, 5)).toBeNull();
-    expect(low(13, 5.5)).toBeNull();
+  test("where sessions have a soft limit, memory stalls refuse only a host that is short of memory", () => {
+    const limited = (availGiB: number, memFull: number) => admissionRefusal({ ...parseReadings(proc({ availKb: availGiB * GiB, cpuSome: 0, memFull })), softLimit: true }, { ...UNION, min_mem_available_gib: 4 }, 125 * 2 ** 30);
+    expect(limited(60, 5.5)).toBeNull();
+    expect(limited(13, 40)).toBeNull();
+    expect(limited(12, 5.5)).toBe("memory pressure 5.5% > 5%");
+    expect(limited(12, 5)).toBeNull();
+    expect(limited(60, NaN)).toMatch(/^memory pressure/);
+  });
+
+  test.skipIf(process.platform !== "linux")("the readings say whether this machine's settings have a soft limit for sessions", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "readings-")), before = process.env.CODECAST_DIR;
+    const files = proc({ availKb: 60 * GiB, cpuSome: 0, memFull: 5.5 });
+    mkdirSync(path.join(root, "pressure"));
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(root, name === "meminfo" || name === "loadavg" ? name : `pressure/${name}`), text);
+    process.env.CODECAST_DIR = root;
+    try {
+      expect(hostReadings(root)).toEqual(parseReadings(files));
+      expect(admissionRefusal(hostReadings(root), UNION)).toBe("memory pressure 5.5% > 5%");
+      writeFileSync(path.join(root, "memory-limits.json"), '{"agentThreads": 900}');
+      expect(hostReadings(root)).toEqual(parseReadings(files));
+      writeFileSync(path.join(root, "memory-limits.json"), '{"agentSoftGiB": 2}');
+      expect(hostReadings(root)).toEqual({ ...parseReadings(files), softLimit: true });
+    } finally {
+      if (before === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = before;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("a reading the kernel did not give refuses; no readings at all refuses", () => {
