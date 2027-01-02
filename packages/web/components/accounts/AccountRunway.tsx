@@ -5,7 +5,7 @@
 // in time. `AccountRunways` is the view (Settings › Account pool);
 // `AccountRunwayWarning` is its one line where sessions have stopped.
 
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { formatCountdown, isWindowRolled, livePercent, rankByHeadroom, type CcUsage } from "@codecast/shared/contracts";
@@ -16,6 +16,7 @@ import { PROVIDER_NAME, type AccountProvider } from "../../lib/addAccount";
 import { usageTone } from "../../lib/usageTone";
 import { AddAccountButton } from "../AddAccountDialog";
 import { SettingsBadge, SettingsSection } from "../settings/ui";
+import { lazy } from "../../lib/lazyNamed";
 
 const AccountPoolChart = lazy(() => import("./AccountPoolChart"));
 /** Rows shown before the rest are asked for. */
