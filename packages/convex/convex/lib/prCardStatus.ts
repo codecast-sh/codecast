@@ -8,7 +8,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { foldShepherdState } from "./gitRefs";
-import { shepherdNeed } from "@codecast/shared/contracts";
+import { shepherdNeed } from "@codecast/shared/contracts/shepherdNeed";
 
 type PR = Doc<"pull_requests">;
 
