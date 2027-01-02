@@ -2,8 +2,9 @@
 // hooks: a role author with the server's enrichment, a role the tree names,
 // a session author resolved from the store row and opened through the linked
 // session navigation, and a decision's origin line found from its context.
-// Run: bun components/org/ProposalAuthorPill.mount.test.tsx
+// Run: bun test components/org/ProposalAuthorPill.mount.test.tsx
 import assert from "node:assert/strict";
+import { test } from "bun:test";
 import { realInboxStore, restoreInboxStoreAfterAll } from "../__tests__/mockInboxStore";
 
 import { closeDomWindow } from "../../test-helpers/domGlobals";
@@ -127,7 +128,6 @@ async function verifyAuthorPill() {
 
   await act(async () => root.unmount());
   closeDomWindow(dom);
-  console.log("proposal author pill mount: passed");
 }
 
-if (import.meta.main) await verifyAuthorPill();
+test("a proposal's author pill and a decision's origin line", verifyAuthorPill, 60_000);

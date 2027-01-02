@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "bun:test";
 
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
@@ -57,4 +58,4 @@ async function verifyGallery() {
   closeDomWindow(dom.window);
 }
 
-await verifyGallery();
+test("the template gallery", verifyGallery, 60_000);

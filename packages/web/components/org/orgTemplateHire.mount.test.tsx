@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "bun:test";
 
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 async function verifyHireFlow() {
@@ -173,7 +174,6 @@ async function verifyHireFlow() {
   assert.equal([...document.querySelectorAll("button")].some((b) => b.textContent === "Propose the hire"), false, "no hire button when there is nothing to hire");
   await act(async () => again.unmount());
   closeDomWindow(dom);
-  console.log("org template hire mount: passed");
 }
 
-if (import.meta.main) await verifyHireFlow();
+test("the mounted hire flow preserves manual drafts and never creates a template role directly", verifyHireFlow, 60_000);

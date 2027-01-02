@@ -3,8 +3,9 @@
 // skipped and left out of the count, the keys move and close, the "do it
 // now" button clicks its control, finishing and dismissing write the seen
 // record, and a tour started off its page goes there first.
-// Run: bun tours/TourLayer.mount.test.tsx
+// Run: bun test tours/TourLayer.mount.test.tsx
 import assert from "node:assert/strict";
+import { test } from "bun:test";
 import { closeDomWindow } from "../test-helpers/domGlobals";
 
 const pushes: string[] = [];
@@ -149,7 +150,6 @@ async function run() {
 
   await act(async () => root.unmount());
   closeDomWindow(dom);
-  console.log("TourLayer mount: ok");
 }
 
-await run();
+test("the tour layer", run, 60_000);
