@@ -17,7 +17,7 @@ const TERMINAL_HANDOFF =
 // Each entry is a real gap with no in-app path yet, never a convenience.
 const ALLOWED: Array<{ file: string; text: string; why: string }> = [
   { file: "packages/cli/src/daemon.ts", text: "has no browser to finish the sign-in. In a terminal there", why: "Claude sign-in on a cloud host with no headless login: no in-app path yet" },
-  { file: "packages/cli/src/daemon.ts", text: "run `claude auth login` in a terminal to change the machine's own login", why: "Claude Code's own login on a build that ignores per-account stores: no in-app path yet" },
+  { file: "packages/cli/src/ccStoreProbe.ts", text: "run `claude auth login` in a terminal to change the machine's own login", why: "Claude Code's own login on a build that ignores per-account stores: no in-app path yet" },
   { file: "packages/shared/contracts/snippets.ts", text: "after you approve it in your own terminal", why: "mods approve their local half in a terminal today: no in-app path yet" },
   { file: "packages/cli/src/claudeSdk/switchBackend.ts", text: "Claude did not start in a terminal", why: "names the backend, not a person's step" },
 ];
