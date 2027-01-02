@@ -9,7 +9,7 @@ import { Suspense, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { formatCountdown, isWindowRolled, livePercent, rankByHeadroom, type CcUsage } from "@codecast/shared/contracts";
-import { needsAccount, type PoolAccount, type Runway } from "@codecast/shared/contracts/accountRunway";
+import { isOldReading, needsAccount, type PoolAccount, type Runway } from "@codecast/shared/contracts/accountRunway";
 import { useAccountRunways, type PoolRunway } from "../../hooks/useAccountRunways";
 import { useT } from "../../hooks/useI18n";
 import { PROVIDER_NAME, type AccountProvider } from "../../lib/addAccount";
@@ -135,7 +135,8 @@ function AccountState({ provider, account }: { provider: AccountProvider; accoun
 function WindowCell({ usage, window, now, muted }: { usage?: CcUsage | null; window: "session" | "weekly"; now: number; muted: boolean }) {
   const t = useT();
   const w = usage?.[window];
-  if (!w) return <span className="text-sol-text-dim">{"–"}</span>;
+  // A window that has reset since an old reading has no known value, so it draws none.
+  if (!w || (isWindowRolled(w, now) && isOldReading(usage!, now))) return <span className="text-sol-text-dim">{"–"}</span>;
   const used = livePercent(w, now);
   const resets = w.resets_at != null && !isWindowRolled(w, now) ? formatCountdown(w.resets_at - now) : null;
   return (

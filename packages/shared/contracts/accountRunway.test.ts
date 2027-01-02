@@ -98,6 +98,21 @@ describe("accountRunway", () => {
     expect(accountRunway([null, usage(10, D)], null, NOW)).toMatchObject({ state: "measuring", with_room: 1, unread: 1 });
   });
 
+  test("a reading over a day old is no proof of room, only of a window still full", () => {
+    const old = (u: CcUsage): CcUsage => ({ ...u, fetched_at: NOW - 100 * D });
+    // Its week reset long ago, so its meter would read 0%.
+    const silent = old(usage(53, -93 * D));
+    const fresh = usage(40, 5 * D);
+    const mixed = accountRunway([fresh, silent], pace(4), NOW);
+    expect(mixed).toMatchObject({ state: "short", accounts: 2, with_room: 1, unread: 1 });
+    expect(mixed.dry_at).toBe(accountRunway([fresh], pace(4), NOW).dry_at!);
+    // It cannot silence the warning while the accounts that do answer are full.
+    expect(accountRunway([usage(100, D), silent], pace(1), NOW)).toMatchObject({ state: "empty", room_at: NOW + D });
+    // With every machine asleep, nothing is known.
+    expect(accountRunway([old(usage(100, D)), silent], null, NOW)).toMatchObject({ state: "unknown", room_at: NOW + D });
+    expect(accountRunway([old(usage(100, D)), fresh], null, NOW)).toMatchObject({ with_room: 1, unread: 0 });
+  });
+
   test("an account a limit turned away is full, with no meter read", () => {
     expect(accountRunway([{ fetched_at: NOW, blocked_until: NOW + 2 * H }], null, NOW)).toMatchObject({ state: "empty", unread: 0, room_at: NOW + 2 * H });
   });
