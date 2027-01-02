@@ -25,6 +25,7 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
+import { checkConversationAccess } from "./privacy";
 
 setDefaultTimeout(60_000);
 
@@ -715,6 +716,49 @@ describe("unchanged", () => {
     // Naming someone else's session as the sender opens nothing either.
     await expect(w.send("jxseat1", { api_token: OUTSIDER_TOKEN })).rejects.toThrow(/No session found|not found/);
     expect([...await w.queuedIn(seat, "prod keys"), ...await w.queuedIn(w.seed.seat, "prod keys")]).toEqual([]);
+  });
+});
+
+// A session's owner can approve one link recipient to write in that session (collab.ts). It says nothing of the
+// role's next session, which a different person may run.
+describe("a send permission for the old session alone", () => {
+  const openLink = async (w: World, user: any) => {
+    await w.asAshot.mutation(anyApi.conversations.generateShareLink, { conversation_id: w.seed.seat });
+    const { share_token } = await w.get(w.seed.seat);
+    const as = w.t.withIdentity({ subject: `${user}|test` });
+    await as.mutation(anyApi.conversations.redeemShareToken, { share_token });
+    return as;
+  };
+  const approved = async () => {
+    const w = await world();
+    const asOutsider = await openLink(w, w.seed.outsider);
+    const { grant_id } = await asOutsider.mutation(anyApi.collab.requestSendAccess, { conversation_id: String(w.seed.seat) });
+    await w.asAshot.mutation(anyApi.collab.decideSendAccess, { grant_id, allow: true });
+    return w;
+  };
+  const asOutsider = { api_token: OUTSIDER_TOKEN, from: "jxstrng" };
+
+  for (const [move, take] of [["a fresh restart", (w: World) => w.restart()], ["a teammate's session is adopted", (w: World) => w.adoptMates()]] as const) test(`stays with it after ${move}`, async () => {
+    const w = await approved();
+    const seat = await take(w);
+    await expect(w.send(seat, asOutsider)).rejects.toThrow(/No session found/);
+    // As before the seat moved on: a killed session is not woken unless the sender says so.
+    await expect(w.send("jxseat1", { ...asOutsider, wake: false })).rejects.toThrow(/was killed/);
+    await expectStayed(w, "jxseat1", w.seed.seat, asOutsider);
+    expect(await w.queuedIn(seat, "prod keys")).toEqual([]);
+  });
+
+  test("a teammate's send still forwards, and so does an answer from one who can only read it", async () => {
+    const w = await world();
+    await w.send("jxmates", { from: "jxseat1", body: "which vault?" });
+    await openLink(w, w.seed.mate);
+    const seat = await w.restart();
+    const mates = { api_token: MATE_TOKEN, from: "jxmates" };
+    const to = async () => String((await w.get((await w.send("jxseat1", mates)).message_id)).conversation_id);
+    expect(await to()).toBe(seat);
+    await w.t.run((ctx: any) => ctx.db.patch(w.seed.seat, { is_private: true, team_visibility: "private" }));
+    expect(await w.t.run(async (ctx: any) => checkConversationAccess(ctx, w.seed.mate, await ctx.db.get(w.seed.seat)))).toBe("shared");
+    expect(await to()).toBe(seat);
   });
 });
 

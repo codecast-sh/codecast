@@ -1098,7 +1098,9 @@ export async function performSessionSend(
   // session that started it.
   const successor = named && ownSender && !args.target && !args.direct && !args.raw && !args.exact && !isWorkflowRunLog(ownSender)
     ? await successorSeatOf(ctx, named, ownSender) : null;
-  const forwarded = !!successor && String(successor._id) !== String(ownSender._id) && !(await briefedByRun(ctx, ownSender, named));
+  // A send grant (collab.ts) is its owner's yes for the one session, never for whoever holds the role next.
+  const grantOnly = !!successor && (await checkConversationAccess(ctx, authUserId, named)) === "shared" && await hasGrantedSendAccess(ctx, named._id, authUserId);
+  const forwarded = !!successor && !grantOnly && String(successor._id) !== String(ownSender._id) && !(await briefedByRun(ctx, ownSender, named));
   const target = forwarded ? successor : named;
   const roleTarget = namedRole || forwarded;
   const sentTo = forwarded ? await distinctShortRef(ctx, named) : undefined;
