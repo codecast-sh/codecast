@@ -46,6 +46,13 @@ export const cloudHostReportValidator = v.object({
   at: v.number(),
 });
 
+/** What the laptops say of a cloud host, on its device row. */
+export const cloudHostFields = {
+  cloud_host: v.optional(cloudHostReportValidator),
+  // Every laptop that ever reported on this host (cloud_host.managed_by is only the last one): which of them can prepare it (cloudPlacement.managesHost).
+  cloud_host_reporters: v.optional(v.array(v.string())),
+};
+
 // Autoscale set on a template host (contracts/cloudHostReport.ts CloudAutoscale).
 export const cloudAutoscaleValidator = v.object({
   enabled: v.boolean(),

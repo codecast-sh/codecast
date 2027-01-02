@@ -37,7 +37,7 @@ import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
 import { settleRelease } from "./lib/moveOrder";
-import { BLANKED_WHEN_CLOSED, blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, withoutFolderNames, noteHeldStart, dropHeldStart, stillWaitedFor } from "./daemonCommandUtils";
+import { blankBrowseRow, checkBrowseRequest, commandAnswer, commandMasksFor, dropBrowseAnswer, ensureBrowseRowBlanked, expireStaleCommands, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, withoutFolderNames, noteHeldStart, dropHeldStart, stillWaitedFor } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -675,30 +675,7 @@ export const daemonHeartbeat = mutation({
 
     const updateRequest = updateRequestFor(deviceRow);
 
-    // Expire this user's commands that outlived the TTL. Only the stale range
-    // is read (the index ends in _creationTime): a heartbeat that read every
-    // pending command conflicted with each claim and result write on any of
-    // the user's machines, and failed on most beats once a user ran dozens.
-    // The commands themselves reach the daemon through getMyPendingCommands,
-    // a query, which the /cli/heartbeat route attaches to this result.
-    const staleCommands = await ctx.db
-      .query("daemon_commands")
-      .withIndex("by_user_pending", (q) =>
-        q.eq("user_id", auth.userId).eq("executed_at", undefined).lt("_creationTime", now - DAEMON_COMMAND_TTL_MS)
-      )
-      .filter((q) => q.neq(q.field("waits_for_device"), true))
-      .take(50);
-    for (const stale of staleCommands) {
-      if (!(now - stale._creationTime >= DAEMON_COMMAND_TTL_MS)) continue;
-      await ctx.db.patch(stale._id, {
-        executed_at: now,
-        error: "expired_ttl",
-        // Never leave an unconsumed encrypted key ciphertext lying in the row
-        // (pl-207) — even expired, it's decryptable with the device's key file.
-        // A folder listing's typed path goes the same way (daemonCommandUtils.ts).
-        ...(BLANKED_WHEN_CLOSED.has(stale.command) ? { args: undefined } : {}),
-      });
-    }
+    await expireStaleCommands(ctx, auth.userId, now);
 
     // Reuse the doc read above for the return payload — these fields are sticky
     // (untouched by the heartbeat patch), so the pre-patch snapshot is correct and

@@ -19,7 +19,7 @@ import { toolSessionMark } from "./lib/toolSessions";
 import { userModelPreferenceFields } from "./lib/userModelPreferences";
 import { userPrivacyFields } from "./lib/userPrivacyFields";
 import { autoContinueFields, personTurnFields } from "./lib/personTurnFields";
-import { poolGrowthFields, cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
+import { poolGrowthFields, cloudHostFields, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorValidator } from "./lib/cloudHostValidators";
 import { openTaskValidator } from "./lib/openTasksValidator";
 import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuideValidator";
 import { followViewValidator } from "./lib/followView";
@@ -3354,7 +3354,7 @@ export default defineSchema({
     // A cloud host's readiness from its own disk (heartbeat, only when it
     // changed), and its managing laptop's report (cloud.reportCloudHost).
     host_readiness: v.optional(hostReadinessValidator),
-    cloud_host: v.optional(cloudHostReportValidator),
+    ...cloudHostFields,
     // Autoscale with this host as the template (Settings > Machines): the
     // laptop that prepares a placement reads it (cloud.autoscalePolicies).
     routing_pool: v.optional(v.object({ team: v.id("teams"), name: v.string() })),

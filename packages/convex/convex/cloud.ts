@@ -27,14 +27,14 @@ import { installationSaysCanPush, viewerCanPush } from "./lib/githubRest";
 import { appPushAsk, appPushRefusal, type AppPushAsk } from "./lib/hostPushAccess";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
-import { enqueueStartSession } from "./lib/startQueue";
+import { enqueueStartSession, startOnCloudHost } from "./lib/startQueue";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { releasePreviousOwner } from "./sessionRelease";
 import { requireClaudeProfileOn } from "./sessionLaunch";
-import { checkoutInUseMessage, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, CLOUD_LEAVE_OUT_MAX, CLOUD_PLACEMENT_LINE_CHARS, CLOUD_PLACEMENT_LINES_MAX, CLOUD_PLACEMENT_STEPS, cloudStartWrongLaptop, deviceDisplayName, fromConvexAgentType, isHttpOrigin, LOCAL_MIRROR_MODES, LOCAL_MIRROR_STATUSES, mirrorLaptops, parseOwnerRepo, type CloudPlacementProgress, type CloudWorkspaceMode, type LocalMirrorMode, type MirrorResolve } from "@codecast/shared/contracts";
 import { resolveConversationRefRanked } from "./conversationSessionLookup";
 import { cloudHostReportValidator, cloudPlacementProgressValidator, hostReadinessValidator, localMirrorFields } from "./lib/cloudHostValidators";
-import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, placementFailureText, spawnerNotice } from "./cloudPlacement";
+import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, placementFailureText, refusedStartNext, spawnerNotice } from "./cloudPlacement";
 import { githubAccessAdvice, githubAccessGap } from "@codecast/shared/contracts/githubScopes";
 import { githubTokenFor } from "./lib/sealedPlaces";
 import { handleCancelPeerBrowserExec, handleRequestPeerBrowserExec, handleRequestPeerBrowserLink } from "./lib/peerBrowser";
@@ -252,6 +252,9 @@ export function placementFence(
  * The stamp is what stops the retry loop: a failed park is not re-issued by
  * the heartbeat when a laptop comes online (reissueStrandedCloudSpawns), so a
  * host that cannot be prepared is woken once, not once per laptop wake.
+ *
+ * A start refused because it reached the wrong laptop is handed on once
+ * instead (cloudPlacement.refusedStartNext), before anything is stamped.
  */
 export const reportPlacementFailure = mutation({
   args: {
@@ -274,6 +277,11 @@ export const reportPlacementFailure = mutation({
     if (!conv || conv.user_id.toString() !== userId.toString()) return { recorded: false as const, reason: "not_yours" };
     const fence = placementFence(conv, args.placement_token);
     if (fence) return { recorded: false as const, reason: fence };
+    const next = cloudStartWrongLaptop(args.error) ? await refusedStartNext(ctx, userId, conv) : null;
+    if (next) {
+      await startOnCloudHost(ctx, userId, conv, conv.owner_device_id!, next);
+      return { recorded: true as const, handed_on: true as const };
+    }
     const progress = conv.cloud_placement_progress?.token === args.placement_token ? conv.cloud_placement_progress : undefined;
     const error = await placementFailureText(ctx, userId, progress as CloudPlacementProgress | undefined, args.error);
     const notice = await spawnerNotice(ctx, conv, error, args.placement_token);
@@ -1079,7 +1087,10 @@ export const reportCloudHost = mutation({
     // An action the web just asked for stays "running" until its own outcome arrives.
     const lastAction = prev?.last_action?.status === "running" && (!args.report.last_action || args.report.last_action.at < prev.last_action.at) ? prev.last_action : args.report.last_action;
     const growth = growthAfter((host as any).pool_growth, lastAction);
-    await ctx.db.patch(host._id, { ...(growth ? { pool_growth: growth } : {}), cloud_host: { ...args.report, images: args.report.images.slice(0, 20), logins_held: args.report.logins_held.slice(0, 30), ...(lastAction ? { last_action: lastAction } : {}) } });
+    // The report it replaces may be another laptop's: both stay known as able to prepare this host (cloudPlacement.cloudStartRoute).
+    const known = host.cloud_host_reporters ?? [];
+    const reporters = [...new Set([...known, ...(prev ? [prev.managed_by] : []), args.report.managed_by])];
+    await ctx.db.patch(host._id, { ...(growth ? { pool_growth: growth } : {}), ...(reporters.length > known.length ? { cloud_host_reporters: reporters } : {}), cloud_host: { ...args.report, images: args.report.images.slice(0, 20), logins_held: args.report.logins_held.slice(0, 30), ...(lastAction ? { last_action: lastAction } : {}) } });
     return { recorded: true as const };
   },
 });

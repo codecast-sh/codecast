@@ -8,9 +8,9 @@ import { workspaceHasFeature } from "./teamFeatureGuard";
 import { limitLeft, repin } from "./modelRoom";
 import { startRank } from "./startQueueRank";
 import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot } from "../deviceRouting";
-import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, machineHoldRow, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
+import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, fromConvexAgentType,isClosedSession, localAgentTypeOf, machineHoldRow, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
 import { assertNotRegisterOnly } from "./registerOnly";
-import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
+import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant, takePlainlyOnCloudHost, type ParkOpts } from "../cloudPlacement";
 import { PIN_NEEDS_NEWER_DAEMON, claudeProfileStart, noMemoryDeviceProblem } from "../sessionLaunch";
 import { codexProfileStart } from "../codexProfileLaunch";
 import { opencodeProfileStart } from "../opencodeProfileLaunch";
@@ -365,6 +365,44 @@ export function commandModelArgs(conv: Stamped, model: string | undefined): { mo
 }
 
 /**
+ * Start a session on a cloud host someone picked, or a default that is one: the one writer for every such pick. A laptop
+ * prepares the host and places the row (parkOnCloudHost), except when no laptop that has the folder can: then an online
+ * host takes the start as it is, in a worktree of its own unless the shared checkout was asked for. `launch` adds what
+ * the caller knows beyond the row, or has just changed.
+ */
+export async function startOnCloudHost(
+  ctx: Ctx,
+  userId: Id<"users">,
+  conv: Doc<"conversations">,
+  hostId: string,
+  opts: ParkOpts = {},
+  launch: Partial<StartOpts> = {},
+): Promise<Id<"daemon_commands"> | null> {
+  const took = await takePlainlyOnCloudHost(ctx, userId, conv, hostId, opts);
+  if (took === "laptop") return await parkOnCloudHost(ctx, userId, conv, hostId, opts);
+  if (took === "busy") return null;
+  const gitRoot = opts.gitRoot ?? conv.git_root;
+  const model = launchModelKeyOf(conv.agent_type, conv.model);
+  return await enqueueStartSession(ctx, userId, {
+    conversationId: conv._id,
+    agentType: fromConvexAgentType(conv.agent_type),
+    projectPath: opts.projectPath ?? conv.project_path ?? gitRoot,
+    gitRoot,
+    sessionId: conv.session_id,
+    ...(model ? { model } : {}),
+    ...(conv.effort ? { effort: conv.effort } : {}),
+    ...(conv.cc_account ? { ccAccount: conv.cc_account, ccAccountAuto: conv.cc_account_auto === true } : {}),
+    ...launch,
+    isolated: (opts.workspace ?? conv.cloud_workspace) !== "shared",
+    targetDeviceId: hostId,
+    targetIsDefault: false,
+    // It is decided: no second look at placement, and a host that was picked is not queued for.
+    callerUserId: undefined,
+    queueable: false,
+  });
+}
+
+/**
  * Enqueue a `start_session` command routed to the device that owns the session,
  * and stamp that ownership on the conversation so it stays in sync with routing.
  * Single chokepoint for every start_session producer — replaces ad-hoc inserts
@@ -499,7 +537,7 @@ export async function enqueueStartSession(
     if (cloudTarget && conv) {
       // Asked here first: parkOnCloudHost refuses by throwing, which would take back an automatic start's whole mutation.
       if (cloudTarget.device_id !== conv.owner_device_id && await refused(cloudTarget.device_id)) return null;
-      return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot, machineDefault: !!(opts.targetUnnamed || opts.targetIsDefault) });
+      return await startOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot, machineDefault: !!(opts.targetUnnamed || opts.targetIsDefault) }, opts);
     }
   }
 

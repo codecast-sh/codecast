@@ -13,6 +13,11 @@ import {
   resolveCloudDevice,
   supersedeCloudSpawns,
 } from "./cloudPlacement";
+import { reportCloudHost, reportPlacementFailure } from "./cloud";
+import { createQuickSession, reconfigureSession } from "./conversations";
+import { resumeConversationSession } from "./daemonCommandUtils";
+import { dispatch } from "./dispatch";
+import { enqueueStartSession } from "./lib/startQueue";
 
 const ME = "users_me" as any;
 const BOT = "users_bot" as any;
@@ -22,6 +27,8 @@ const online = () => now() - 10_000;
 const asleep = () => now() - DEVICE_ONLINE_MS - 60_000;
 
 const host = () => ({ _id: "dev_host", user_id: ME, device_id: "host", label: "Linux - ip-172-31-40-243", platform: "linux", is_remote: true, last_seen: asleep(), local_project_roots: ["/home/ubuntu/work/app"], cloud_host: { managed_by: "laptop", state: "stopped", at: now() } });
+/** A host no laptop reports on, so nothing says which laptop manages it. */
+const unreported = () => ({ ...host(), cloud_host: undefined });
 const laptop = (over: Record<string, any> = {}) => ({ _id: "dev_laptop", user_id: ME, device_id: "laptop", label: "macOS - MacBook", platform: "darwin", is_remote: false, last_seen: online(), local_project_roots: ["/Users/me/src/app"], ...over });
 const oldLaptop = (over: Record<string, any> = {}) => ({ _id: "dev_old", user_id: ME, device_id: "old-laptop", label: "macOS - Old", platform: "darwin", is_remote: false, last_seen: online() - 5_000, local_project_roots: [], ...over });
 
@@ -102,10 +109,10 @@ describe("enqueueCloudSpawn — which laptop prepares", () => {
   });
 
   test("with no checkout holder the most recent online local wins; offline falls to the most recent local", async () => {
-    const db = fixture({ devices: [host(), laptop({ last_seen: online() - 20_000, local_project_roots: [] }), oldLaptop({ last_seen: online() })] });
+    const db = fixture({ devices: [unreported(), laptop({ last_seen: online() - 20_000, local_project_roots: [] }), oldLaptop({ last_seen: online() })] });
     const r = await enqueueCloudSpawn({ db }, ME, { conversationId: "conv_1" as any, cloudDeviceId: "host", projectPath: "/Users/me/src/other" });
     expect((await db.get(r.commandId)).target_device_id).toBe("old-laptop");
-    const offline = fixture({ devices: [host(), laptop({ last_seen: asleep() - 1000 }), oldLaptop({ last_seen: asleep() })] });
+    const offline = fixture({ devices: [unreported(), laptop({ last_seen: asleep() - 1000 }), oldLaptop({ last_seen: asleep() })] });
     const r2 = await enqueueCloudSpawn({ db: offline }, ME, { conversationId: "conv_1" as any, cloudDeviceId: "host" });
     expect(r2.preparerOnline).toBe(false);
     expect((await offline.get(r2.commandId)).target_device_id).toBe("old-laptop");
@@ -117,7 +124,7 @@ describe("enqueueCloudSpawn — which laptop prepares", () => {
     const r1 = await enqueueCloudSpawn({ db: holder }, ME, { conversationId: "conv_1" as any, cloudDeviceId: "host", projectPath: "/Users/me/src/app", preparerDeviceId: "old-laptop" });
     expect(r1.preparer.device_id).toBe("laptop");
     // Nobody holds the checkout: the nominated laptop beats the more recent one.
-    const nobody = fixture({ devices: [host(), laptop({ local_project_roots: [], last_seen: online() + 1_000 }), oldLaptop()] });
+    const nobody = fixture({ devices: [unreported(),laptop({ local_project_roots: [], last_seen: online() + 1_000 }), oldLaptop()] });
     const r2 = await enqueueCloudSpawn({ db: nobody }, ME, { conversationId: "conv_1" as any, cloudDeviceId: "host", projectPath: "/Users/me/src/app", preparerDeviceId: "old-laptop" });
     expect(r2.preparer.device_id).toBe("old-laptop");
     // A nominated laptop that is not online is not preferred over one that is.
@@ -301,5 +308,251 @@ describe("reissueStrandedCloudSpawns — a laptop's offline→online catch-up", 
     expect((await db.get("stranded")).session_error).toBeUndefined();
     // Idempotent: the fresh command is now live.
     expect(await reissueStrandedCloudSpawns({ db }, ME, "laptop")).toBe(0);
+  });
+});
+
+// Jan 2 2027, twice: a start went to a laptop that could only refuse it, and the session never began. jx72ksez: the
+// laptop with the folder was overloaded and two minutes late, so another online laptop without the folder was asked.
+// jx79nerq: the folder's laptop has never managed any cloud host, and the host itself was online all along.
+describe("a start never goes to a laptop that is known to refuse it", () => {
+  const WAITING = "Waiting for MacBook to come online to prepare the cloud host";
+  const late = () => now() - DEVICE_ONLINE_MS - 30_000;
+  const admin = (over: Record<string, any> = {}) => ({ _id: "dev_admin", user_id: ME, device_id: "admin", label: "macOS - Admin", platform: "darwin", is_remote: false, last_seen: online(), local_project_roots: ["/Users/administrator/src/app"], ...over });
+  const awake = (over: Record<string, any> = {}) => ({ ...host(), last_seen: online(), ...over });
+  const starts = (db: any) => db._tables.daemon_commands.filter((c: any) => c.command === "start_session");
+  const handlerCtx = (db: any) => ({ db, scheduler: { runAfter: async () => null }, auth: { getUserIdentity: async () => ({ subject: `${ME}|session` }) } });
+  const web = (db: any, over: Record<string, any> = {}) => (createQuickSession as any)._handler(handlerCtx(db), { project_path: "/Users/administrator/src/app", git_root: "/Users/administrator/src/app", cloud_device_id: "host", ...over });
+  const expire = (db: any) => db.patch(spawns(db).at(-1)._id, { created_at: now() - COMMAND_TTL_MS - 1, executed_at: now(), error: "expired_ttl" });
+
+  test("the folder's laptop is minutes late: the row waits for it, not for another online laptop, and goes on when it is back", async () => {
+    const db = fixture({ devices: [host(), laptop({ last_seen: late() }), admin()], conversations: [blankRow()] });
+    await parkOnCloudHost({ db }, ME, await db.get("conv_1"), "host");
+    expect(spawns(db).map((c: any) => c.target_device_id)).toEqual(["laptop"]);
+    expect((await db.get("conv_1")).session_error).toBe(WAITING);
+
+    // Another laptop coming online changes nothing, before and after the command has expired.
+    expect(await reissueStrandedCloudSpawns({ db }, ME, "admin")).toBe(0);
+    await expire(db);
+    expect(await reissueStrandedCloudSpawns({ db }, ME, "admin")).toBe(0);
+    expect(spawns(db)).toHaveLength(1);
+    expect((await db.get("conv_1")).session_error).toBe(WAITING);
+
+    await db.patch("dev_laptop", { last_seen: online() });
+    expect(await reissueStrandedCloudSpawns({ db }, ME, "laptop")).toBe(1);
+    expect(spawns(db).at(-1).target_device_id).toBe("laptop");
+    expect((await db.get("conv_1")).session_error).toBeUndefined();
+  });
+
+  test("back before the command expired: the same command serves, and the row stops saying it waits", async () => {
+    const db = fixture({ devices: [host(), laptop({ last_seen: late() }), admin()], conversations: [blankRow()] });
+    await parkOnCloudHost({ db }, ME, await db.get("conv_1"), "host");
+    await db.patch("dev_laptop", { last_seen: online() });
+    expect(await reissueStrandedCloudSpawns({ db }, ME, "laptop")).toBe(0);
+    expect(spawns(db)).toHaveLength(1);
+    expect((await db.get("conv_1")).session_error).toBeUndefined();
+  });
+
+  test("a folder only its home's laptop could have waits for that laptop too; one gone for a day yields to an online one of the same home", async () => {
+    const db = fixture({ devices: [host(), laptop({ last_seen: late() }), admin()], conversations: [blankRow({ project_path: "/Users/me/src/new", git_root: "/Users/me/src/new" })] });
+    await parkOnCloudHost({ db }, ME, await db.get("conv_1"), "host");
+    expect(spawns(db)[0].target_device_id).toBe("laptop");
+    const gone = fixture({ devices: [{ ...host(), cloud_host_reporters: ["old-laptop"] },laptop({ last_seen: now() - 2 * 24 * 60 * 60_000 }), oldLaptop({ local_project_roots: ["/Users/me/src/other"] })], conversations: [blankRow()] });
+    await parkOnCloudHost({ db: gone }, ME, await gone.get("conv_1"), "host");
+    expect(spawns(gone)[0].target_device_id).toBe("old-laptop");
+  });
+
+  test("of two online laptops with the folder, the one that manages the host prepares it", async () => {
+    const db = fixture({ devices: [host(), laptop({ last_seen: online() - 20_000 }), oldLaptop({ last_seen: online(), local_project_roots: ["/Users/me/src/app"] })], conversations: [blankRow()] });
+    await parkOnCloudHost({ db }, ME, await db.get("conv_1"), "host");
+    expect(spawns(db)[0].target_device_id).toBe("laptop");
+  });
+
+  test("the folder's laptop manages no host and the host is online: every explicit pick starts plainly there, in a worktree of its own", async () => {
+    const db = fixture({ devices: [awake(), laptop(), admin()] });
+    const id = await web(db);
+    const row = await db.get(id);
+    expect(row.owner_device_id).toBe("host");
+    expect(row.cloud_placement).toBeUndefined();
+    expect(row.cloud_placement_token).toBeUndefined();
+    expect(row.session_error).toBeUndefined();
+    expect(spawns(db)).toEqual([]);
+    expect(starts(db).map((c: any) => c.target_device_id)).toEqual(["host"]);
+    expect(spawnArgs(starts(db)[0])).toMatchObject({ conversation_id: id, agent_type: "claude", project_path: "/Users/administrator/src/app", isolated: true });
+
+    const shared = fixture({ devices: [awake(), laptop(), admin()] });
+    await web(shared, { cloud_workspace: "shared" });
+    expect(spawnArgs(starts(shared)[0]).isolated).toBeUndefined();
+  });
+
+  test("the new-session page, a re-pick of a blank session, the retry of a failed one and a start that names the host do the same", async () => {
+    const path = "/Users/administrator/src/app";
+    const fleet = () => [awake(), laptop(), admin()];
+    const plain = async (db: any, id: any) => {
+      expect(spawns(db).filter((c: any) => !c.executed_at)).toEqual([]);
+      expect(starts(db).map((c: any) => c.target_device_id)).toEqual(["host"]);
+      expect(spawnArgs(starts(db)[0])).toMatchObject({ isolated: true, model: "opus", effort: "high" });
+      const row = await db.get(id);
+      expect(row).toMatchObject({ owner_device_id: "host" });
+      for (const gone of ["cloud_placement", "cloud_placement_token", "cloud_placement_failed_at", "session_error"]) expect(row[gone]).toBeUndefined();
+    };
+    const created = fixture({ devices: fleet() });
+    await plain(created, await (dispatch as any)._handler(handlerCtx(created), { action: "createSession", args: [{ session_id: "stub-1", agent_type: "claude_code", project_path: path, git_root: path, cloud_device_id: "host", target_device_id: "host", model: "opus", effort: "high" }] }));
+
+    const row = (over: Record<string, any> = {}) => blankRow({ agent_type: "claude_code", project_path: path, git_root: path, model: "claude-opus", effort: "high", ...over });
+    const parked = { owner_device_id: "host", cloud_placement: "pending", cloud_placement_token: "tok", cloud_workspace: "isolated" };
+    for (const pick of [{ cloud_device_id: "host" }, { target_device_id: "host" }]) {
+      const repicked = fixture({ devices: fleet(), conversations: [row(parked)], commands: [{ _id: "cmd_old", user_id: ME, command: "cloud_spawn", args: JSON.stringify({ conversation_id: "conv_1", placement_token: "tok" }), created_at: now() - 1000, target_device_id: "admin" }] });
+      await (reconfigureSession as any)._handler(handlerCtx(repicked), { conversation_id: "conv_1", ...pick });
+      await plain(repicked, "conv_1");
+    }
+
+    const failed = fixture({ devices: fleet(), conversations: [row({ ...parked, cloud_placement_failed_at: 5, session_error: "cloud host preparation failed (exit 1)" })] });
+    await resumeConversationSession(handlerCtx(failed) as any, ME, "conv_1" as any);
+    await plain(failed, "conv_1");
+
+    const named = fixture({ devices: fleet(), conversations: [row()] });
+    await enqueueStartSession({ db: named }, ME, { conversationId: "conv_1" as any, agentType: "claude", projectPath: path, gitRoot: path, sessionId: "sess-1", model: "opus", effort: "high", callerUserId: ME, targetDeviceId: "host" });
+    await plain(named, "conv_1");
+  });
+
+  test("a plain start in the host's own checkout is refused while another session holds it, and goes on once that one is done", async () => {
+    const path = "/Users/administrator/src/app";
+    const root = "/home/ubuntu/work/app";
+    for (const holder of [{ cloud_workspace: "shared", cloud_checkout_path: root }, {}]) {
+      const db = fixture({
+        devices: [awake(), laptop(), admin()],
+        conversations: [
+          blankRow({ agent_type: "claude_code", project_path: path, git_root: path, owner_device_id: "admin" }),
+          blankRow({ _id: "holder", short_id: "jxhold1", title: "Holder", owner_device_id: "host", project_path: root, git_root: root, ...holder }),
+        ],
+      });
+      await (reconfigureSession as any)._handler(handlerCtx(db), { conversation_id: "conv_1", cloud_device_id: "host", cloud_workspace: "shared" });
+      expect(starts(db)).toEqual([]);
+      expect(spawns(db)).toEqual([]);
+      const row = await db.get("conv_1");
+      expect(row).toMatchObject({ owner_device_id: "host", cloud_workspace: "shared", cloud_placement: "pending" });
+      expect(row.session_error).toContain(`the host checkout ${root} is in use by session jxhold1`);
+
+      // Try again: still held, then free.
+      await resumeConversationSession(handlerCtx(db) as any, ME, "conv_1" as any);
+      expect(starts(db)).toEqual([]);
+      await db.patch("holder", { status: "completed" });
+      await resumeConversationSession(handlerCtx(db) as any, ME, "conv_1" as any);
+      expect(starts(db).map((c: any) => c.target_device_id)).toEqual(["host"]);
+      expect((await db.get("conv_1")).session_error).toBeUndefined();
+    }
+  });
+
+  test("a laptop that may manage the host still prepares it: another laptop's report came last, or it reports other hosts", async () => {
+    const other = { ...host(), _id: "dev_host2", device_id: "host2", cloud_host: { managed_by: "admin", state: "running", at: now() } };
+    for (const devices of [
+      [awake({ cloud_host_reporters: ["admin", "laptop"] }), laptop(), admin()],
+      [awake(), laptop(), admin(), other],
+    ]) {
+      const db = fixture({ devices });
+      await web(db);
+      expect(starts(db)).toEqual([]);
+      expect(spawns(db).map((c: any) => c.target_device_id)).toEqual(["admin"]);
+    }
+  });
+
+  test("every laptop that reports on a host stays known, whoever reported last", async () => {
+    const db = fixture({ devices: [host(), laptop(), admin()] });
+    const report = (managed_by: string) => (reportCloudHost as any)._handler(handlerCtx(db), { host_device_id: "host", report: { managed_by, instance_id: "i-1", provider: "aws", state: "running", images: [], logins_held: [], at: now() } });
+    await report("admin");
+    expect(await db.get("dev_host")).toMatchObject({ cloud_host: { managed_by: "admin" }, cloud_host_reporters: ["laptop", "admin"] });
+    await report("laptop");
+    expect((await db.get("dev_host")).cloud_host_reporters).toEqual(["laptop", "admin"]);
+  });
+
+  test("the folder's laptop manages the host but is away: the row waits for its files, though the host is online", async () => {
+    const db = fixture({ devices: [awake(), laptop({ last_seen: late() }), admin()] });
+    const id = await web(db, { project_path: "/Users/me/src/app", git_root: "/Users/me/src/app" });
+    expect(starts(db)).toEqual([]);
+    expect(await db.get(id)).toMatchObject({ cloud_placement: "pending", session_error: WAITING });
+  });
+
+  test("a laptop kept for its records or switched off is never asked, though it alone has the folder", async () => {
+    for (const reserved_for of ["records, until lifted", "off: account blocked"]) {
+      const db = fixture({ devices: [{ ...host(), cloud_host_reporters: ["old-laptop"] },laptop({ reserved_for }), oldLaptop({ local_project_roots: ["/Users/me/src/other"] })], conversations: [blankRow()] });
+      await parkOnCloudHost({ db }, ME, await db.get("conv_1"), "host");
+      expect(spawns(db).map((c: any) => c.target_device_id)).toEqual(["old-laptop"]);
+    }
+  });
+});
+
+describe("a start a wrong laptop refused", () => {
+  const NO_FOLDER = "cloud host preparation failed (exit 1): the conversation's project (/Users/me/src/app) is not on this machine — nothing to send to the host";
+  const NOT_ITS_HOST = "cloud host preparation failed (exit 1): device host is not a cloud host registered on this machine (cast hosts ls); start it there directly";
+  const handlerCtx = (db: any) => ({ db, scheduler: { runAfter: async () => null }, auth: { getUserIdentity: async () => ({ subject: `${ME}|session` }) } });
+  const starts = (db: any) => db._tables.daemon_commands.filter((c: any) => c.command === "start_session");
+  const second = (over: Record<string, any> = {}) => oldLaptop({ local_project_roots: ["/Users/me/src/app"], ...over });
+  const fail = async (db: any, error: string, token?: string) => (reportPlacementFailure as any)._handler(handlerCtx(db), { conversation_id: "conv_1", placement_token: token ?? (await db.get("conv_1")).cloud_placement_token, error });
+  async function parked(devices: any[]) {
+    const db = fixture({ devices, conversations: [blankRow({ agent_type: "claude_code" })] });
+    await parkOnCloudHost({ db }, ME, await db.get("conv_1"), "host", { startFrom: "origin_main" });
+    await db.patch(spawns(db)[0]._id, { claimed_at: now() });
+    return db;
+  }
+
+  test("goes to the other laptop that has the folder, under a token of its own, and fails for good when that one refuses too", async () => {
+    for (const error of [NO_FOLDER, NOT_ITS_HOST]) {
+      const db = await parked([{ ...host(), cloud_host_reporters: ["old-laptop"] }, laptop(), second()]);
+      const token = (await db.get("conv_1")).cloud_placement_token;
+      expect(await fail(db, error)).toMatchObject({ recorded: true });
+      expect(spawns(db).map((c: any) => c.target_device_id)).toEqual(["laptop", "old-laptop"]);
+      expect(spawnArgs(spawns(db)[1]).start_from).toBe("origin_main");
+      const row = await db.get("conv_1");
+      expect(row.cloud_placement_failed_at).toBeUndefined();
+      expect(row.session_error).toBeUndefined();
+      // The first laptop's report arriving twice is about a start that is over.
+      expect(await fail(db, error, token)).toEqual({ recorded: false, reason: "superseded" });
+      await fail(db, error);
+      expect(spawns(db)).toHaveLength(2);
+      expect(await db.get("conv_1")).toMatchObject({ cloud_placement: "pending", session_error: error });
+    }
+  });
+
+  test("sent again after a night away, it keeps the files left out of it and never returns to the laptop that refused it", async () => {
+    const db = fixture({ devices: [{ ...host(), cloud_host_reporters: ["old-laptop"] }, laptop(), second()], conversations: [blankRow({ agent_type: "claude_code" })] });
+    await parkOnCloudHost({ db }, ME, await db.get("conv_1"), "host", { leaveOut: [".claude/big.jsonl"] });
+    await fail(db, NO_FOLDER);
+    const carried = { leave_out: [".claude/big.jsonl"], refused_by: "laptop" };
+    expect(spawnArgs(spawns(db)[1])).toMatchObject(carried);
+
+    const night = now() - 10 * 60 * 60_000;
+    for (const c of spawns(db)) await db.patch(c._id, { created_at: night, _creationTime: night, executed_at: night + COMMAND_TTL_MS, error: "expired_ttl" });
+    await db.patch("dev_old", { last_seen: night });
+    // The refusing laptop has the folder and is online: the start still waits for the other one.
+    expect(await reissueStrandedCloudSpawns({ db }, ME, "laptop")).toBe(0);
+    expect((await db.get("conv_1")).session_error).toBe("Waiting for Old to come online to prepare the cloud host");
+
+    await db.patch("dev_old", { last_seen: online() });
+    expect(await reissueStrandedCloudSpawns({ db }, ME, "old-laptop")).toBe(1);
+    expect(spawns(db).at(-1).target_device_id).toBe("old-laptop");
+    expect(spawnArgs(spawns(db).at(-1))).toMatchObject(carried);
+    // Refused there too, it has had its second try.
+    await fail(db, NO_FOLDER);
+    expect(spawns(db)).toHaveLength(3);
+    expect((await db.get("conv_1")).session_error).toBe(NO_FOLDER);
+  });
+
+  test("starts plainly on the host when no other laptop is right for it and the host is online", async () => {
+    const db = await parked([{ ...host(), last_seen: online() }, laptop()]);
+    await fail(db, NOT_ITS_HOST);
+    expect(starts(db).map((c: any) => c.target_device_id)).toEqual(["host"]);
+    expect((await db.get("conv_1")).cloud_placement).toBeUndefined();
+  });
+
+  test("stays failed with its reason when nothing else can take it, or when it failed for any other reason", async () => {
+    for (const [devices, error] of [[[host(), laptop()], NO_FOLDER], [[host(), laptop(), second({ last_seen: asleep() })], NO_FOLDER], [[{ ...host(), last_seen: online() }, laptop(), second()], "cloud host preparation failed (exit 1): i-1 is full"]] as const) {
+      const db = await parked([...devices]);
+      await fail(db, error);
+      expect(spawns(db)).toHaveLength(1);
+      expect(starts(db)).toEqual([]);
+      const row = await db.get("conv_1");
+      expect(row.session_error).toBe(error);
+      expect(row.cloud_placement_failed_at).toBeGreaterThan(0);
+    }
   });
 });

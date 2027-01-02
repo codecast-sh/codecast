@@ -28,8 +28,8 @@ import { clipText } from "./lib/wellFormed";
 import { resolveFirstMessageTitles } from "./lib/provisionalTitle";
 import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
-import { fixedPinRefusal, leaveStartQueue, pinKeptFrom, startQueuedForResume } from "./lib/startQueue";
-import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
+import { fixedPinRefusal, leaveStartQueue, pinKeptFrom, startOnCloudHost, startQueuedForResume } from "./lib/startQueue";
+import { CLOUD_UNPARK_PATCH, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
   checkoutInUseMessage,
@@ -1857,7 +1857,7 @@ export const createQuickSession = mutation({
 
     if (args.cloud_device_id) {
       const inserted = await ctx.db.get(conversationId);
-      await parkOnCloudHost(ctx, userId, inserted, args.cloud_device_id, {
+      await startOnCloudHost(ctx, userId, inserted!, args.cloud_device_id, {
         projectPath: args.project_path,
         gitRoot: args.git_root,
         workspace: cloudWorkspace,
@@ -12886,7 +12886,7 @@ export const reconfigureSession = mutation({
     // the host already holds starts there plainly, anything else re-parks.
     target_device_id: v.optional(v.string()),
     // "Run in the cloud" for a (blank) existing row: park it on this host
-    // (cloudPlacement.parkOnCloudHost). Runner-only — co-owners are refused.
+    // (lib/startQueue startOnCloudHost). Runner-only — co-owners are refused.
     cloud_device_id: v.optional(v.string()),
     // With cloud_device_id: the workspace the park should prepare (absent =
     // the row's own stamp, else isolated).
@@ -13086,21 +13086,21 @@ export const reconfigureSession = mutation({
         await enqueueStartSession(ctx, conv.user_id, { ...launch, targetDeviceId: args.cloud_device_id });
         return;
       }
-      await parkOnCloudHost(ctx, conv.user_id, updated, args.cloud_device_id, {
+      await startOnCloudHost(ctx, conv.user_id, updated, args.cloud_device_id, {
         projectPath: updated.project_path,
         gitRoot: updated.git_root,
         force: pathChanged,
         workspace: args.cloud_workspace,
         startFrom: args.cloud_start_from,
-      });
+      }, launch);
       return;
     }
     if (hostTarget && !unparkToHost) {
-      await parkOnCloudHost(ctx, conv.user_id, updated, hostTarget.device_id, {
+      await startOnCloudHost(ctx, conv.user_id, updated, hostTarget.device_id, {
         projectPath: updated.project_path,
         gitRoot: updated.git_root,
         force: pathChanged,
-      });
+      }, launch);
       return;
     }
     await enqueueStartSession(ctx, conv.user_id, {

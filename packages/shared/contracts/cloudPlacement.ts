@@ -310,6 +310,24 @@ export function deviceServesPath(d: { local_project_roots?: string[] }, paths: s
   });
 }
 
+/**
+ * Can we tell that this machine does NOT have the folder? Only for a path in
+ * somebody's home, on a machine whose projects are all in other homes. A
+ * machine that reported no projects, or a path outside any home, says nothing.
+ */
+export function deviceLacksPath(d: { local_project_roots?: string[] }, paths: string[]): boolean {
+  return paths.length > 0 && paths.every((p) => !!pathHome(p)) && (d.local_project_roots ?? []).some((r) => !!pathHome(r)) && !deviceServesPath(d, paths);
+}
+
+/**
+ * Did `cast cloud start` fail because it ran on the wrong laptop: one without
+ * the folder, or one that does not manage the host (the CLI's cloud/cli.ts
+ * prints both)? Another machine may take such a start.
+ */
+export function cloudStartWrongLaptop(error: string): boolean {
+  return /the conversation's project\b.* is not on this machine|is not a cloud host registered on this machine/.test(error);
+}
+
 export type PlacementDevice = { platform?: string; local_project_roots?: string[] };
 
 export type CloudPlacement = "park" | "native" | "ambiguous";
