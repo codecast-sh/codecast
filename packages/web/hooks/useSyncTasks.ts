@@ -17,7 +17,7 @@ import { isConvexId } from "../lib/entityLinks";
 import { pinDetailRows, taskCommentsRow, taskThreadStale, type TaskCommentsRow } from "../lib/detailRows";
 import { useServerAuthState } from "./useServerAuthSettled";
 import { useWatchEffect } from "./useWatchEffect";
-import { TASK_THREADS_PER_CALL } from "./useSyncChangeFeed";
+import { TASK_THREADS_PER_CALL } from "./changeFeedFetch";
 
 const api = _api as any;
 
