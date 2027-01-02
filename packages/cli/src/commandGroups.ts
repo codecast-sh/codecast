@@ -601,9 +601,7 @@ Subcommands:
   cast pr show [ref]             Everything known about one
   cast pr events [ref]           Its timeline
   cast pr watch [ref]            Live state changes, one line each
-  cast pr shepherd on|off|status Bind a session to a PR until it merges
-  cast pr shepherd polling on|off|status
-                                 Let this machine's gh watch PRs the GitHub App does not serve
+  cast pr shepherd on|off|status Bind a session to a PR until it merges (polling on|off|status: this machine's gh watches PRs the App does not serve)
   cast pr open [ref]             Its codecast page
   cast pr comment [ref] "text"   Comment on GitHub from here
   cast pr threads [ref]          Its review threads, open ones first
