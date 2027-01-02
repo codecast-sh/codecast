@@ -4675,14 +4675,14 @@ describe("inboxStore fork stub lifecycle", () => {
 describe("dismiss/kill advances in the ACTIVE view order, like j/k", () => {
   // Three waiting-for-input sessions whose grouped order and time order
   // DISAGREE, so the test can tell which ordering the advance used.
-  // Grouped (needsInput: the queue, oldest state start first): A, B, C → next after A = B.
+  // Grouped (needsInput: the queue, oldest activity first): A, B, C → next after A = B.
   // Time view (started_at desc):                                A, C, B → next after A = C.
   const A = "a".repeat(32);
   const B = "b".repeat(32);
   const C = "c".repeat(32);
-  // A settled row, with the status stamped when the turn ended: the grouped
-  // queue orders by that stamp (shared inboxSortTime, ct-49550), the time view
-  // by started_at, and the two fixtures below disagree on purpose.
+  // A settled row: the grouped queue orders by its last activity (shared
+  // inboxSortTime, ct-49550), the time view by started_at, and the two
+  // fixtures below disagree on purpose.
   const waiting = (id: string, updated_at: number, started_at: number): InboxSession => ({
     ...baseSession,
     _id: id,

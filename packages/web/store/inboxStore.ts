@@ -5086,10 +5086,8 @@ export function placeInboxRows(
   const sortTimeOf = (s: InboxSession) => sessionSortTime(s, placements.get(s._id) ?? null, now).at;
   const sortKeyOf = (s: InboxSession) => sessionSortTime(s, placements.get(s._id) ?? null, now).key;
   // Queues you clear top-down: oldest first; defer sinks below the group. The
-  // time is the CLASS's own event stamp (shared inboxSortTime, ct-49550) — when
-  // a needs-input row started needing you, when a done row's turn ended — not
-  // conversations.updated_at, which a late-syncing message or a heartbeat moves
-  // long after the row settled.
+  // time is the CLASS's own stamp (shared inboxSortTime, ct-49550): a needs-input
+  // row's last activity, the time its card shows; when a done row's turn ended.
   const settledQueueOrder = (a: InboxSession, b: InboxSession) =>
     compareDeferred(a, b) || sortTimeOf(a) - sortTimeOf(b);
   questions.sort(settledQueueOrder);
