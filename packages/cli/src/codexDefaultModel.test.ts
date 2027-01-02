@@ -43,6 +43,27 @@ describe("the synced default model on this machine", () => {
     }
   });
 
+  test("gives way when this ChatGPT sign-in is not offered it, and only on a list that speaks for that sign-in", async () => {
+    const fetched = Date.parse("2027-01-02T12:00:00Z");
+    const here = async (cache: unknown, { auth = { tokens: {} } as object, signedIn = fetched - 60_000, asked = DEFAULT as object } = {}) => {
+      const home = homeWith();
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+      fs.utimesSync(path.join(home, "auth.json"), signedIn / 1000, signedIn / 1000);
+      if (cache !== undefined) fs.writeFileSync(path.join(home, "models_cache.json"), typeof cache === "string" ? cache : JSON.stringify(cache));
+      return launchModelHere("codex", asked, "/p", server(null), home);
+    };
+    const list = (...slugs: string[]) => ({ fetched_at: new Date(fetched).toISOString(), models: slugs.map((slug) => ({ slug })) });
+    const without = list("gpt-6-astra", "gpt-6-sol");
+    expect(await here(without)).toBeUndefined();
+    expect(await here(list("gpt-6-astra", DEFAULT.model))).toBe(DEFAULT.model);
+    // No list, a broken or an empty one.
+    for (const cache of [undefined, "{", {}, list()]) expect(await here(cache)).toBe(DEFAULT.model);
+    // A list from before the sign-in changed, one under an API key, and a model somebody named.
+    expect(await here(without, { signedIn: fetched + 60_000 })).toBe(DEFAULT.model);
+    expect(await here(without, { auth: { OPENAI_API_KEY: "k" } })).toBe(DEFAULT.model);
+    expect(await here(without, { asked: { model: DEFAULT.model } })).toBe(DEFAULT.model);
+  });
+
   test("asks Codex for the config of the session's folder", async () => {
     const app = new CodexAppServer({ log: () => {} });
     const asked: unknown[] = [];
