@@ -3,10 +3,9 @@
 // queue (orgLine.ts), the live flow (liveFlows.ts) and every start outside
 // them admit through these.
 import type { Id } from "../_generated/dataModel";
-import { recordedRepoForFolder } from "./checkoutRepository";
 import { flowRepository } from "./flowRoute";
 import { graphOfVersion, versionToPin } from "./runGraph";
-import { findLinePool, flowNeeds as needsOfNodes, ROUND_NEED, seatRefuses, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
+import { findLinePool, flowNeeds as needsOfNodes, recordedOfSeat, ROUND_NEED, seatRefuses, holdsSlot, poolCap, poolDeviceIds, poolFree, poolWorking, runsWaitingOnAPerson, takeSlot, WORKING_RUN_STATUSES, type LinePool, type LineSlot, type PoolGap } from "./linePlacement";
 import { readOnce } from "./ownDevice";
 import { outWords, poolGapWords } from "./poolGap";
 import { PUSH_NEED } from "./pushAccess";
@@ -57,9 +56,8 @@ export async function askOfFlow(ctx: Ctx, flow: any): Promise<RunAsk> {
 
 /** The pool a role's runs take, or why it has none (linePlacement.findLinePool). */
 export async function rolePool(ctx: Ctx, role: any, now: number, { needs, repository }: RunAsk = {}, known?: Map<string, LineSlot>, at?: Awaited<ReturnType<typeof seatOf>>): Promise<LinePool | PoolGap> {
-  const { runner, project_path, standing } = at ?? await seatOf(ctx, role);
-  const recorded = async () => (standing?.git_remote_url ? standing : recordedRepoForFolder(ctx, runner as Id<"users">, project_path ?? null));
-  return findLinePool(ctx, { runner, project_path, now, team_id: role.team_id ? String(role.team_id) : null, needs, repository, known, recorded });
+  const seat = at ?? await seatOf(ctx, role);
+  return findLinePool(ctx, { runner: seat.runner, project_path: seat.project_path, now, team_id: role.team_id ? String(role.team_id) : null, needs, repository, known, recorded: () => recordedOfSeat(ctx, seat) });
 }
 
 // LE6: the line runs working now on `runner`'s own machine: every run a role

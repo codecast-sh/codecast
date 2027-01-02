@@ -14,8 +14,26 @@ import { canReadRun, ownsRun, resumeRunAt } from "./workflow_runs";
 import { goesOnRefusal } from "./lib/changeLock";
 import { keptForRecords, runMachine } from "./lib/runMachine";
 import { resumableRun } from "./lib/runHold";
+import { ownDevice } from "./lib/ownDevice";
+import { placeName } from "./lib/runDevicePlace";
+import { PUSH_NEED, cannotPush, landsChange } from "./lib/pushAccess";
+import { runWorkflowOf } from "./lib/runGraph";
+import { askedCheckout } from "./runPlacement";
 
 type Ctx = { db: any };
+
+/** Why a run that still has its change to land waits rather than resumes on `machine`, or null: the repository refuses that
+ *  machine's pushes (lib/pushAccess), and a resume goes on there. One whose change is landed already goes on. */
+export async function resumeCannotLand(ctx: Ctx, run: Doc<"workflow_runs">, at: string, machine: string): Promise<string | null> {
+  const device: any = await ownDevice(ctx, run.user_id, machine);
+  // Read first, as most machines never said no: the run's repository and graph are more to read.
+  if (!device?.git_plane?.some((g: any) => g.push_ok === false)) return null;
+  const origin = (await askedCheckout(ctx, device, run.user_id, run.project_path)) ?? run.flow_repository;
+  if (!cannotPush(device, [PUSH_NEED], origin)) return null;
+  const landed = (run.node_statuses ?? []).some((n) => n.status === "completed" && n.outcome === "success" && landsChange([{ id: n.node_id }]));
+  if (landed && !landsChange([{ id: at }])) return null;
+  return landsChange((await runWorkflowOf(ctx as any, run))?.nodes) ? `${placeName(device)} cannot push to ${origin}, so the run could never land its change there` : null;
+}
 
 /**
  * `cast workflow resume <task> --at <station>`: a failed run tried again from a station of its graph, on its own
@@ -42,6 +60,8 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
   // Queued, it waits until the machine is released (orgLine.planQueuedResumes).
   const kept = opts.queue ? null : await keptForRecords(ctx, run.user_id, machine);
   if (kept) throw new ConvexError(`${kept}. Add --queue to resume it once the machine is released, or start a new run on another machine`);
+  const stuck = opts.queue ? null : await resumeCannotLand(ctx, run, node, machine);
+  if (stuck) throw new ConvexError(`${stuck}. Add --queue to resume it once the machine can push, or start a new run on another machine`);
   // A run reads the flow versions it started on, resume included; --current-flow moves it onto the current ones first
   // (a queued resume moves when it resumes, onto the versions current then).
   if (opts.currentFlow) await repinRunForResume(ctx, run, node, { check: opts.check || opts.queue });
@@ -60,7 +80,7 @@ export async function resumeFailedRunCore(ctx: Ctx, userId: Id<"users">, runId: 
 
 /**
  * A queued resume (resumeFailedRunCore's `queue`), carried out by the line's sweep once the run's machine has a free
- * slot; on a machine kept for its records it stays queued. It no longer applies to a run that moved since (resumed
+ * slot; on a machine kept for its records, or one its repository refuses, it stays queued. It no longer applies to a run that moved since (resumed
  * some other way, or its change or problem closed), or whose change another run is shipping by now: the queue is
  * cleared and nothing starts. A current flow that lost the station also clears it, and the run stays failed.
  */
@@ -70,6 +90,7 @@ export async function resumeQueuedRun(ctx: Ctx, runId: Id<"workflow_runs">, now 
   if (!run || !queued) return null;
   const machine = await runMachine(ctx, run);
   if (machine && (await keptForRecords(ctx, run.user_id, machine))) return null;
+  if (machine && (await resumeCannotLand(ctx, run, queued.at, machine))) return null;
   const task = run.task_id ? await ctx.db.get(run.task_id) : null;
   const drop = async () => { await ctx.db.patch(run._id, { resume_queued: undefined }); return null; };
   if (!resumableRun(run) || !machine || (await goesOnRefusal(ctx, run, task, queued.at))) return drop();
