@@ -76,11 +76,14 @@ const NOISE = /^(?:(?:npm )?warn\b|warning\b|==> run \S+: failed$|exited \d+: |a
 const CAUSE = /\b(?:required|not found|denied|missing|unauthori[sz]ed|forbidden|permission|no such|not set|expired|already in flight|still waiting|error|failed|fatal|cannot|could not|refused)\b/i;
 const CAUSE_MAX = 240;
 
-/** Forward only the resource diagnosis from a private CI log. Exit 137 is a
- * possible OOM kill. It cannot tell us who sent SIGKILL. */
+/** Forward only the machine's own diagnosis from a private CI log: no disk or
+ * memory, or a git store that could not complete a fetch (dp-11434, which lost a
+ * CLI release). Another machine has its own. Exit 137 is a possible OOM kill. It
+ * cannot tell us who sent SIGKILL. */
 export function sendResourceFailure(output: string, code?: number): string | null {
   if (/\bENOSPC\b|no space left on device/i.test(output)) return "ENOSPC: no space left on device";
   if (/JavaScript heap out of memory/i.test(output)) return "JavaScript heap out of memory";
+  if (/did not send all necessary objects/i.test(output)) return "git fetch: did not send all necessary objects";
   if (code === 137 || /^exited 137(?:$|: )|##\[error\]Process completed with exit code 137\.|SIGKILL \(exit 137\)/m.test(output)) return "SIGKILL (exit 137)";
   return null;
 }

@@ -81,14 +81,15 @@ describe("a runner's wrapper lines are never the cause", () => {
   });
 });
 
-test("only resource diagnostics and SIGKILL identify a stopped Send", () => {
+test("only resource diagnostics, a failed git fetch and SIGKILL identify a stopped Send", () => {
   for (const text of ["ENOSPC: write", "printf: write error: No space left on device"]) {
     expect(sendResourceFailure(text)).toContain("ENOSPC");
   }
   for (const text of ["##[error]Process completed with exit code 137.", "Stopped at Send.\nexited 137\n", "SIGKILL (exit 137)"]) {
     expect(sendResourceFailure(text)).toBe("SIGKILL (exit 137)");
   }
-  for (const text of ["error: lockfile had changes, but lockfile is frozen", "bundle failed", "compile error", "exited 1370", "Killed", "exit code 143"]) {
+  expect(sendResourceFailure("error: https://github.com/acme/app.git did not send all necessary objects")).toBe("git fetch: did not send all necessary objects");
+  for (const text of ["error: lockfile had changes, but lockfile is frozen", "fatal: Not a valid commit name abc", "bundle failed", "compile error", "exited 1370", "Killed", "exit code 143"]) {
     expect(sendResourceFailure(text)).toBeNull();
   }
 });
