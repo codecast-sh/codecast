@@ -21,7 +21,7 @@ import { Journey, Writers } from "./ChangeListRow";
 import { TargetStrip } from "./TargetStrip";
 import "./changeTrack.css";
 
-/** Cards a column opens with, and adds on each press. */
+/** Cards a column opens with. Each press doubles them. */
 const SLICE = 8;
 
 const Card = memo(function Card({ change, reading, away, now }: { change: RepoChange; reading: boolean; away: boolean; now: number }) {
@@ -42,7 +42,7 @@ const Card = memo(function Card({ change, reading, away, now }: { change: RepoCh
       </p>
       <p className="ctk-meta">
         {word ? <HoverCard card={<Journey change={change} />} side="bottom" align="start" className="w-[340px] p-0" triggerClassName="ctk-word">{word}</HoverCard> : null}
-        <span className="ctk-from"><Writers change={change} title={title} /></span>
+        <span className="ctk-from"><Writers change={change} title={title} />{!change.writers.length && change.where ? <span className="chl-place" title={change.where}>{change.where}</span> : null}</span>
         {at ? <time dateTime={new Date(at).toISOString()}>{formatRelativeTimeFor(at, now, locale)}</time> : null}
       </p>
     </li>
@@ -60,7 +60,7 @@ function Column({ column, list, picked, now }: { column: TrackColumn; list: Chan
     <section className="ctk-col" data-place={column.id} data-moves={changes.length > column.stuck ? "" : undefined} aria-label={t(column.label)} data-change-column={column.id}>
       <h2>{t(column.label)}{changes.length ? <span>{changes.length}</span> : null}</h2>
       <ul>{drawn.slice(0, limit).map((c) => <Card key={c.key} change={c} reading={list.reading.has(c.key)} away={!inTarget(c, picked)} now={now} />)}</ul>
-      {hidden > 0 ? <More hidden={hidden} onPress={() => setLimit(limit + SLICE)} /> : null}
+      {hidden > 0 ? <More hidden={hidden} onPress={() => setLimit(limit * 2)} /> : null}
     </section>
   );
 }

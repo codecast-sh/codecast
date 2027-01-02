@@ -9,7 +9,7 @@ import { recordRow } from "../joinRecords";
 import { changeLifecycle } from "../lifecycle";
 import { groupList, listGroupOf } from "../listGroups";
 import type { CodeChangeView } from "../record";
-import { landTurn, placeOfChange, withStand } from "../stand";
+import { landTurn, placeOfChange, withStand, type Asked } from "../stand";
 import { inTarget, projectTiles, targetTiles } from "../targetStrip";
 import { trackColumns } from "../trackColumns";
 
@@ -32,10 +32,19 @@ describe("what signs of life say of a change", () => {
   test("an account limit lifts by itself, a hold folds away, a person's turn is theirs, and silence claims no motion", () => {
     expect(says(stood(checking(), status("limit")))).toEqual(["account limit", "orange", "check"]);
     expect(says(stood(checking(), status("held")))).toEqual(["on hold", "muted", "parked"]);
-    expect(says(stood(checking(), status("person")))).toEqual(["needs an answer", "blue", "you"]);
+    expect(says(stood(checking(), status("person")))).toEqual(["asks a person", "muted", "you"]);
     expect(says(stood(checking(), status("unknown")))).toEqual(["checking", "muted", "check"]);
     // Until its signs are read, what the facts say stands.
     expect(says(stood(checking(), status("reading")))).toEqual(["checking", "yellow", "check"]);
+  });
+
+  test("a question names whom it asks, the reader's own first, and lets go once answered", () => {
+    const asks = (n: number, asked: Asked) => withStand(checking(n), { status: status("person"), live: null, asked });
+    const [theirs, mine] = [asks(1, { decision: "sd-1", who: "Dana", mine: false }), asks(2, { decision: "sd-2", who: "Ana", mine: true })];
+    expect([says(theirs), says(mine)]).toEqual([["asks Dana", "muted", "you"], ["asks you", "blue", "you"]]);
+    expect(groupList([theirs, mine], now)[0].changes.map((c) => c.stand!.decision)).toEqual(["sd-2", "sd-1"]);
+    const over = asks(3, { decision: "sd-3", who: "Ana", mine: true, over: true });
+    expect([says(over), over.stand!.decision]).toEqual([["checking", "yellow", "check"], undefined]);
   });
 
   test("what a run is at decides the group even when the facts already say it", () => {

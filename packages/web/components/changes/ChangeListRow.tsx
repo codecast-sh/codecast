@@ -103,6 +103,7 @@ export const ChangeListRow = memo(function ChangeListRow({ change, task, face, r
         {record ? <span className="chl-num">{record.short_id}</span> : null}
         <Where change={change} title={title} repository={repository} />
         {task?.short_id ? <Link href={entityRoute("task", task.short_id)!} className="chl-task" title={task.title ?? undefined}>{task.short_id}</Link> : null}
+        {!reading && change.stand?.decision ? <Link href={entityRoute("decision", change.stand.decision)!} className="chl-task" title={t("The decision it waits for")} data-change-decision>{change.stand.decision}</Link> : null}
       </span>
       <span className="chl-state">
         {reading ? <Skeleton className="chl-cold-state" data-change-reading /> : (

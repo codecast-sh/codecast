@@ -21,19 +21,22 @@ export type LifeSign =
   /** Nothing says either way whether it moves. */
   | "silent";
 
-const SAYS: Record<Exclude<LifeSign, "silent">, { stage?: "land"; state: StageState; word: string; tone: ChangeTone }> = {
+const SAYS: Record<Exclude<LifeSign, "silent" | "asked">, { stage?: "land"; state: StageState; word: string; tone: ChangeTone }> = {
   stalled: { state: "waiting", word: "stalled", tone: "orange" },
   limited: { state: "waiting", word: "account limit", tone: "orange" },
   held: { state: "waiting", word: "on hold", tone: "muted" },
-  asked: { state: "you", word: "needs an answer", tone: "blue" },
   landing: { stage: "land", state: "active", word: "landing", tone: "yellow" },
   in_line: { stage: "land", state: "waiting", word: "in line", tone: "muted" },
 };
 
-/** The lifecycle with what the sign says as its now. */
-export function withSign(l: Lifecycle, sign: LifeSign, o: { since?: number | null; place?: number | null } = {}): Lifecycle {
+/** A question, in the words its facts would give it: the reader's own, or the name of whoever it waits on. */
+const asks = (who: string | null | undefined, mine: boolean | undefined): (typeof SAYS)["held"] =>
+  mine ? { state: "you", word: "asks you", tone: "blue" } : { state: "waiting", word: `asks ${who ?? "a person"}`, tone: "muted" };
+
+/** The lifecycle with what the sign says as its now. `who` and `mine`: whom an `asked` one waits on. */
+export function withSign(l: Lifecycle, sign: LifeSign, o: { since?: number | null; place?: number | null; who?: string | null; mine?: boolean } = {}): Lifecycle {
   if (sign === "silent") return l.now.tone === "muted" ? l : { ...l, now: { ...l.now, tone: "muted" } };
-  const { stage = l.now.stage, state, word, tone } = SAYS[sign];
+  const { stage = l.now.stage, state, word, tone } = sign === "asked" ? asks(o.who, o.mine) : SAYS[sign];
   const now: LifecycleNow = { stage, state, word, tone, detail: sign === "in_line" && o.place ? ordinal(o.place) : null, since: o.since ?? l.now.since };
   const order = l.stages.findIndex((s) => s.id === stage);
   return {
