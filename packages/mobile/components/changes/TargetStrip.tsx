@@ -17,7 +17,7 @@ function Mark({ tone }: { tone: TargetTile['tone'] }) {
   if (tone === 'going') return <ActivityIndicator size="small" color={Theme.yellow} style={styles.spinner} />;
   if (tone === 'paused') return <FontAwesome name="pause" size={10} color={Theme.orange} />;
   if (tone === 'failed') return <FontAwesome name="times" size={12} color={Theme.red} />;
-  return <RNView style={[styles.dot, { backgroundColor: tone === 'unknown' ? Theme.textDim : Theme.green }]} />;
+  return <RNView style={[styles.dot, { backgroundColor: tone === 'unknown' ? Theme.textDim : tone === 'asked' ? Theme.yellow : Theme.green }]} />;
 }
 
 /** `opens`: the targets have a screen here. A personal workspace's projects have none. */

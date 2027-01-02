@@ -847,7 +847,8 @@ reads as landed.
   go there (`target=` in the address). A change not yet on main has no known
   target, so it dims too. Nothing in the page acts on a change or a target: a
   tile's arrow opens the target's own page, where Roll back, Pause and Deploy
-  are (deploys.md DP12). `/deploys` with nothing named goes to `/changes`.
+  are (deploys.md DP12). The strip stands with no change to list, or
+  none readable, since it is the one way to those pages. `/deploys` with nothing named goes to `/changes`.
 - **Track is the second view of the same rows** (`view=track`, remembered for
   the viewer): a column each for work, check, land and going live, and the
   targets at the end (`lib/changes/trackColumns.ts`). What needs someone leads

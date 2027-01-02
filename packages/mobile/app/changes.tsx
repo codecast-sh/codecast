@@ -97,6 +97,8 @@ function Changes({ filters, onFilters, retry }: { filters: ChangeListFilters; on
       <ScreenHeader leading="back" title={t('Changes')} count={list.groups.reduce((n, g) => n + (OPEN.has(g.id) ? saidCount(g, list.reading) : 0), 0)} right={list.total && !list.answered ? <ActivityIndicator size="small" color={Theme.textMuted} accessibilityLabel={t('Loading')} testID="changes-more-coming" /> : null} testID="changes-header">
         {list.total || narrowed ? <ChangeFilterBar filters={filters} onChange={onFilters} list={list} /> : null}
       </ScreenHeader>
+      {/* The one way to the targets, so it stands whatever became of the changes. With changes it scrolls with them. */}
+      {list.total ? null : <RNView><TargetStrip tiles={list.tiles} opens={!list.personal} /></RNView>}
       {body}
       <ChangeListFeeds feeds={list.feeds} report={reads.report} />
     </RNView>

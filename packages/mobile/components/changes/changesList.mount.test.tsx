@@ -319,3 +319,16 @@ test("a task's runs that no change holds each open their own screen", async () =
   await press(/^task-run-/);
   expect(pushed).toEqual([`/run/${run(1)._id}`]);
 });
+
+test('with no change at all, or none readable, a target still opens the targets', async () => {
+  answers['deployTargets:view'] = { targets: [{ _id: 't1', name: 'web', repository: 'acme/app', policy: 'auto', queue: { groups: [] } }] };
+  for (const [changes, said] of [[[], 'changes-empty'], [new Error('down'), 'changes-error']] as const) {
+    answers['codeChanges:list'] = changes;
+    await open();
+    await until(said);
+    expect([has(said), has('changes-target-web')]).toEqual([true, true]);
+    await press('changes-target-web');
+    expect(pushed.at(-1)).toBe('/deploys');
+    await reopen();
+  }
+});

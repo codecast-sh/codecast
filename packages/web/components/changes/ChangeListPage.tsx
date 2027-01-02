@@ -113,6 +113,8 @@ export function ChangeListPage() {
 
   const sure = useStays(!list.total && list.answered);
 
+  const tracked = view === "track" && list.shown > 0;
+
   let body: React.ReactNode;
   if (!list.total && !sure) body = <Cold />;
   else if (!list.total && !narrowed) body = lost ? <Unread /> : <NoneYet />;
@@ -125,14 +127,9 @@ export function ChangeListPage() {
             <button type="button" onClick={() => retryFailedQueries()} aria-label={t("Try again")} title={t("Try again")} data-change-retry><RotateCw aria-hidden /></button>
           </p>
         ) : null}
-        {view === "track" && list.shown
+        {tracked
           ? <ChangeTrackView list={list} now={now} picked={picked} onPick={setTarget} onList={() => setView("list")} />
-          : (
-            <>
-              <TargetStrip tiles={list.tiles} picked={picked?.key ?? null} onPick={setTarget} now={now} />
-              <Groups key={`${filters.mine}|${filters.repository}|${filters.task}`} list={list} filters={filters} now={now} picked={picked} onClear={() => setFilters(NO_FILTERS)} />
-            </>
-          )}
+          : <Groups key={`${filters.mine}|${filters.repository}|${filters.task}`} list={list} filters={filters} now={now} picked={picked} onClear={() => setFilters(NO_FILTERS)} />}
       </>
     );
   }
@@ -145,7 +142,11 @@ export function ChangeListPage() {
       legacyScroll="h-full min-h-0 overflow-y-auto bg-sol-bg" legacyScrollProps={{ "data-main-scroll": "" }}
       legacyColumn={column} column={column}
     >
-      <div ref={root} className="chl" data-change-list data-faceless={list.personal ? "" : undefined}>{body}</div>
+      <div ref={root} className="chl" data-change-list data-faceless={list.personal ? "" : undefined}>
+        {/* The one way to a target's own page, so it stands whatever became of the changes. The track draws its own. */}
+        {tracked ? null : <TargetStrip tiles={list.tiles} picked={picked?.key ?? null} onPick={setTarget} now={now} />}
+        {body}
+      </div>
       <ChangeListFeeds feeds={list.feeds} report={reads.report} />
     </PageFrame>
   );
