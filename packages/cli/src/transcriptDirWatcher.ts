@@ -50,6 +50,8 @@ export interface TranscriptDirWatcherConfig {
    *  Prunes sibling trees a client keeps next to its transcripts. */
   dirFilter?: (rel: string) => boolean;
   debounceMs?: number;
+  /** See RecursiveWatcher. */
+  retryFirstMs?: number;
 }
 
 export interface TranscriptDirWatcherEvents {
@@ -100,6 +102,7 @@ export class TranscriptDirWatcher extends EventEmitter {
       onExisting: (files) => this.emitExistingFilesSorted(files),
       maxDepth: this.cfg.maxDepth,
       debounceMs: this.cfg.debounceMs,
+      retryFirstMs: this.cfg.retryFirstMs,
     });
 
     this.watcher.on("error", (err: Error) => this.emit("error", err));

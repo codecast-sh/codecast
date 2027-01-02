@@ -17,6 +17,17 @@ const supportsRecursiveWatch = process.platform === "darwin" || process.platform
 // warm, so this cadence is a few percent of one core while sessions stream.
 const DEFAULT_RESCAN_INTERVAL_MS = 2_000;
 
+// All watches of a process share one inotify instance, and a user has a fixed
+// number of them (fs.inotify.max_user_instances, 128 on many systems), one per
+// running agent. With none left, every path fails on its own: one daemon start
+// logged 17,582 errors in 12 seconds and then ran without a single watch. So
+// the first failure ends the attempt, and the watch is opened again once one is
+// free. Until then each wait ends in one walk of the tree for what changed: most
+// clients' transcripts have no other way in.
+const RETRY_FIRST_MS = 30_000;
+const RETRY_MAX_MS = 60_000;
+const noInstanceLeft = (err: unknown): boolean => (err as NodeJS.ErrnoException)?.code === "EMFILE";
+
 /** Whether `relDir` and every ancestor of it pass `dirFilter`. */
 export function dirAllowedUnder(dirFilter: (relativeDirPath: string) => boolean, relDir: string): boolean {
   if (!relDir || relDir === ".") return true;
@@ -65,6 +76,13 @@ export class RecursiveWatcher extends EventEmitter {
   // start() checks it and drops its results instead of writing into a fresh
   // watcher's state.
   private generation = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryWaitMs = 0;
+  // Opening again after a stretch without a watch: what changed since the last walk is news.
+  private resuming = false;
+  private retryFirstMs: number;
+  // The walk that recorded what was there: later walks compare with it.
+  private walked: Promise<void> = Promise.resolve();
   private primed: Promise<void> = Promise.resolve();
   private isPrimed = false;
   private primingStartedAt = 0;
@@ -106,6 +124,8 @@ export class RecursiveWatcher extends EventEmitter {
     maxDepth?: number;
     debounceMs?: number;
     rescanIntervalMs?: number;
+    /** First wait before a watch refused for want of an instance is tried again. */
+    retryFirstMs?: number;
   }) {
     super();
     this.scanPolicy = opts.scanPolicy;
@@ -118,10 +138,12 @@ export class RecursiveWatcher extends EventEmitter {
     this.maxDepth = opts.maxDepth ?? Infinity;
     this.debounceMs = opts.debounceMs ?? 100;
     this.rescanIntervalMs = opts.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
+    this.retryFirstMs = opts.retryFirstMs ?? RETRY_FIRST_MS;
   }
 
   start(): void {
     if (this.fsWatcher || this.chokidarWatcher) return;
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
 
     if (!fs.existsSync(this.watchPath)) {
       fs.mkdirSync(this.watchPath, { recursive: true });
@@ -314,7 +336,7 @@ export class RecursiveWatcher extends EventEmitter {
   private startChokidar(): void {
     const gen = ++this.generation;
     this.isPrimed = false;
-    this.chokidarWatcher = chokidarWatch(this.watchPath, {
+    const opened = this.chokidarWatcher = chokidarWatch(this.watchPath, {
       persistent: true,
       ignoreInitial: true,
       depth: this.maxDepth,
@@ -326,6 +348,10 @@ export class RecursiveWatcher extends EventEmitter {
         pollInterval: Math.max(20, this.debounceMs / 2),
       },
     });
+
+    // The priming walk below needs no watch, so it finishes without one.
+    let giveUp = () => {};
+    const gaveUp = new Promise<void>((resolve) => { giveUp = resolve; });
 
     this.chokidarWatcher.on("add", (filePath) => {
       if (gen !== this.generation) return;
@@ -346,7 +372,16 @@ export class RecursiveWatcher extends EventEmitter {
     });
 
     this.chokidarWatcher.on("error", (err: unknown) => {
-      if (gen !== this.generation) return;
+      if (gen !== this.generation || this.chokidarWatcher !== opened) return;
+      if (noInstanceLeft(err)) {
+        this.chokidarWatcher = null;
+        void opened.close();
+        giveUp();
+        const first = this.retryWaitMs === 0;
+        this.scheduleReopen();
+        if (first) this.emit("error", new Error(`no file watches on ${this.watchPath}: this user's inotify instances are all in use (fs.inotify.max_user_instances); trying again until one is free`, { cause: err }));
+        return;
+      }
       this.emit("error", err instanceof Error ? err : new Error(String(err)));
     });
 
@@ -356,18 +391,59 @@ export class RecursiveWatcher extends EventEmitter {
       this.chokidarWatcher!.once("ready", done);
       signal.addEventListener("abort", done, { once: true });
     });
+    const opening = Promise.race([ready, gaveUp]);
+    const resuming = this.resuming;
+    this.resuming = false;
     const existing: WalkFile[] = [];
-    this.primed = this.walkTree(gen, false, this.onExisting ? f => existing.push(f) : undefined).then(async () => {
-      await ready;
+    // Resuming walks once every watch is open, so no change falls between the two.
+    this.walked = (async () => {
+      if (resuming) await opening;
+      if (gen === this.generation) await this.walkTree(gen, resuming, this.onExisting && !resuming ? f => existing.push(f) : undefined);
+    })();
+    const prime = async () => {
+      await this.walked;
+      await opening;
       if (gen !== this.generation) return;
       this.isPrimed = true;
-      await this.onExisting?.(existing);
-      if (gen === this.generation) this.emit("ready");
-    }).catch(error => { if (gen === this.generation) this.emit("error", error); });
+      if (!resuming) await this.onExisting?.(existing);
+      if (gen !== this.generation || this.chokidarWatcher !== opened) return;
+      this.retryWaitMs = 0;
+      this.emit("ready");
+    };
+    this.primed = prime().catch(error => { if (gen === this.generation) this.emit("error", error); });
+  }
+
+  // One watch on the root tells whether an instance is free. While none is, the
+  // tree is walked instead, and the next wait starts when that walk has ended.
+  private scheduleReopen(): void {
+    const gen = this.generation;
+    this.retryWaitMs = Math.min(this.retryWaitMs ? this.retryWaitMs * 2 : this.retryFirstMs, RETRY_MAX_MS);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.reopenOrWalk(gen).catch((error) => { if (gen === this.generation) this.emit("error", error); })
+        .then(() => { if (gen === this.generation && !this.chokidarWatcher) this.scheduleReopen(); });
+    }, this.retryWaitMs);
+    this.retryTimer.unref?.();
+  }
+
+  private async reopenOrWalk(gen: number): Promise<void> {
+    await this.walked.catch(() => {}); // reported by the start that began it
+    if (gen !== this.generation) return;
+    try { fs.watch(this.watchPath, () => {}).close(); }
+    catch { return this.walkTree(gen, true); }
+    const seen = new Map(this.knownMtime), waited = this.retryWaitMs;
+    this.stop();
+    this.knownMtime = seen;
+    this.retryWaitMs = waited;
+    this.resuming = true;
+    this.start();
   }
 
   stop(): void {
     this.generation++;
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+    this.retryWaitMs = 0;
+    this.resuming = false;
     this.scanController.abort();
     if (this.fsWatcher) {
       this.fsWatcher.close();
