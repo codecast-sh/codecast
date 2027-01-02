@@ -207,3 +207,25 @@ test("Ship it and Ephemeral turn each other off, and leave Isolated alone", () =
   st.setStubTemporary(STUB, true);
   expect([!!row()._fireAndForget, row()._temporary, row().no_memory]).toEqual([false, true, true]);
 });
+
+test("Ship it after Ephemeral keeps the session private, whatever the team saw before, until the person shares it", () => {
+  const sent = () => createOptionsFromStub(st(), STUB) as any;
+  st().setStubFireAndForget(STUB, false);
+  for (const share of [() => st().setStubVisibility(STUB, "full"), () => st().setStubTeam(STUB, "team")]) {
+    share();
+    expect(sent().private).toBeUndefined();
+    st().setStubTemporary(STUB, true);
+    expect(sent().private).toBe(true);
+    st().setStubFireAndForget(STUB, true);
+    expect(sent().private).toBe(true);
+    expect(sent().team_visibility).toBeUndefined();
+    expect(sent().team).toBeUndefined();
+    st().setStubFireAndForget(STUB, false);
+    expect(sent().private).toBe(true);
+  }
+  st().setStubVisibility(STUB, "full");
+  expect(sent()).toMatchObject({ team_visibility: "full" });
+  expect(sent().private).toBeUndefined();
+  st().setStubFireAndForget(STUB, true);
+  expect(sent().private).toBeUndefined();
+});

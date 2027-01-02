@@ -675,9 +675,10 @@ export function ProjectSwitcher({ conversation, handleRef, headline = false, mod
     onJoin: () => useInboxStore.getState().openSettingsModal("devices"),
     cloudRefusal,
   };
-  // The cloud placement already names its host or pool; the machine in front of the person goes without saying.
+  // The cloud placement names its host or pool, unless the agent has a cloud of its own: then that row is the provider's, and the host
+  // is named here. The machine in front of the person goes without saying.
   const lacksHere = !!(routedMachine && currentProject && machineLacksProject(routedMachine, currentProject));
-  const machineWords = routedMachine && !cloudMode && offersMachines(machineMenu) && (pickedPool || routedMachine.device_id !== localDeviceId || lacksHere)
+  const machineWords = routedMachine && (cloudMode ? !!cloudAgent : offersMachines(machineMenu) && (pickedPool || routedMachine.device_id !== localDeviceId || lacksHere))
     ? <MachineTriggerWords machine={routedMachine} pool={pickedPool} missing={lacksHere ? currentName : undefined} />
     : undefined;
   const machineUi = (
