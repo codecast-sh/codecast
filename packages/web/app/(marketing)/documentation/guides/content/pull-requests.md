@@ -43,7 +43,7 @@ GitHub doesn't let you approve or request changes on your own pull request; you 
 
 ### The shepherd
 
-The **Shepherd** line names the session that owns the pull request. Agents that open a pull request through codecast usually take this on themselves. On a pull request without one, click **Assign a shepherd session** and pick a session. The menu on the same line sets what wakes it: **Paused**, **What needs work** or **Everything**. The command line does the same: `cast pr shepherd on --wake everything`.
+The **Shepherd** line names the session that owns the pull request. Agents that open a pull request through codecast usually take this on themselves. On a pull request without one, click **Assign a shepherd session** and pick a session. The small menu beside the session sets what wakes it: **What needs work** (the default, which the line says nothing about), **Everything** or **Paused**. The line names only the last two. The command line does the same: `cast pr shepherd on --wake everything`.
 
 The shepherd wakes for things that need the author's hands, and stays quiet otherwise:
 

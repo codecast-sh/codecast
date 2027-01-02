@@ -15,6 +15,8 @@ import { cleanUserMessage } from "../sessionMessage";
 import { SessionMark } from "../identity";
 import { SessionStatusMark, SessionStatusWord } from "../inbox/SessionStatusMark";
 import { ModernBranchChip, ModernProjectChip } from "../inbox/ModernCardParts";
+import { PrCount } from "../PrStatusChip";
+import { chooseCardPrs } from "../../lib/prCardChoice";
 
 // The fleet board in the Modern style (FleetBoard chooses it by the person's
 // style). Its bands are the rail's sections and its tiles say the rail's words
@@ -58,6 +60,8 @@ const ModernFleetTile = memo(function ModernFleetTile({ session, status, bandSay
   const meta = SESSION_STATUS[status];
   const title = sessionCardTitle(session) || "Untitled";
   const project = getProjectName(session.git_root, session.project_path);
+  // The one pull request that most needs something, and the count of the rest (lib/prCardChoice): the tile reads no link rows.
+  const prs = chooseCardPrs(session.pr_status, []);
   // One row of the board's list: the mark; the title; the state's word with
   // the one line about the work; the project and branch; the time on the
   // right edge. A list scans down at fleet size where a grid of tiles made
@@ -90,7 +94,8 @@ const ModernFleetTile = memo(function ModernFleetTile({ session, status, bandSay
           </span>
           <span className="mt-1 flex min-w-0 items-center gap-1 overflow-hidden empty:hidden">
             <ModernProjectChip project={project} label={null} directory={session.git_root || session.project_path} className="shrink-[100] min-w-[3rem]" />
-            <ModernBranchChip session={session} showBranch={false} className="shrink min-w-[3rem]" />
+            <ModernBranchChip session={session} showBranch={false} lead={session.pr_status ? prs.lead : undefined} className="shrink min-w-[3rem]" />
+            <PrCount prs={prs} />
           </span>
         </span>
       </span>

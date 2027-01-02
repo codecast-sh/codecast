@@ -879,9 +879,7 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!body?.trim());
-    const heard = worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association);
-    if (!heard && changed && event.action !== "dismissed") await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
-    if (heard) {
+    if (worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association)) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
       const detail = `${author} ${stateWords}`;
       // A reviewer with a codecast account may have sent this review through
@@ -900,7 +898,7 @@ export const processReviewEvent = internalMutation({
       } else {
         await wakeShepherd(ctx, updated._id, reason, detail);
       }
-    }
+    } else if (changed && event.action !== "dismissed") await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
 
     return { success: true };
   },
@@ -2229,16 +2227,15 @@ async function handleCommentEdited(ctx: any, payload: any, arrived: number): Pro
     return false;
   }
 
-  const reworded = existing.content !== comment.body;
   await ctx.db.patch(existing._id, {
     content: comment.body,
     updated_at: editedAt,
     github_edited_at: editedAt,
     github_arrived: arrived,
     // An edited ask is a new ask: the next wake lists it again, whoever spoke since.
-    ...(reworded ? { shepherd_listed_at: undefined } : {}),
+    ...(existing.content !== comment.body ? { shepherd_listed_at: undefined } : {}),
   });
-  if (reworded) await wakeForEdit(ctx, existing.pull_request_id, comment);
+  if (existing.content !== comment.body) await wakeForEdit(ctx, existing.pull_request_id, comment);
 
   return true;
 }

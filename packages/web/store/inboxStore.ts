@@ -112,7 +112,7 @@ for (const [storeKey, cfg] of Object.entries(DISPATCH_TABLE_MAP)) {
   (TABLE_TO_STORE_KEYS[cfg.table] ??= []).push(storeKey);
 }
 import { makeCollectionSig } from "./wakeSig";
-import { prStatusSig } from "../lib/prStatusOthers";
+import { prStatusSig, type PrStatus } from "../lib/prStatusOthers";
 import { inboxFoldsOf, legacyInboxFoldsToAdopt, toggledInboxFolds } from "./inboxFolds";
 import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessage } from "./gestureBridge";
 import { rideLeadStashInDraft } from "./stashRide";
@@ -671,15 +671,7 @@ export type ProjectItem = {
   updated_at: number;
 };
 
-export type PrStatus = {
-  pr_id: string;
-  repository: string;
-  number: number;
-  title?: string;
-  state: string;
-  at: number;
-  others?: { pr_id: string; repository: string; number: number; title?: string; state: string }[];
-};
+export type { PrStatus };
 
 /** The role a session row belongs to, as the server snapshots it on the row. */
 export type SessionRoleSnapshot = { _id: string; short_id: string; name: string; handle: string; avatar: string; status: string; tenure_kind: "standing" | "program"; given_name?: string | null; icon?: RoleIcon | null };
