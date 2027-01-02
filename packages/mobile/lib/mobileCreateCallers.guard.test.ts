@@ -70,10 +70,21 @@ describe("mobile result-dependent create callers", () => {
   // (lib/startLinkShare).
   test("the start-link notice's Share summary, for the folder and machine picked now, is what shares the create", () => {
     const submit = sourceBetween("const handleSubmit", "\n  return (");
-    expect(submit).toContain("...(shareSummary ? { team_visibility: 'summary' as const } : {})");
+    expect(submit).toContain("...launchSwitchArgs(launch, shareSummary, withMemory)");
+    expect(readFileSync(`${import.meta.dir}/../components/session/temporaryStart.ts`, "utf8")).toContain("shareSummary ? { team_visibility: 'summary' }");
     expect(sheetSource).toMatch(/const \[sharePressedFor, setSharePressedFor\] = useState<string \| null>\(null\)/);
     expect(sheetSource).toContain("const shareSummary = sharesSummary(sharePressedFor, projectPath, deviceId);");
     expect(sheetSource).toContain("shared={shareSummary} onShare={(on) => setSharePressedFor(on ? shareKeyOf(projectPath, deviceId) : null)}");
+  });
+
+  // The Temporary switch makes the session private at the create (startSharing) and marks it once the create has an id: the mark is
+  // this line, behavior-tested in the store (markWhenCreated), so without it the switch would start an ordinary session.
+  test("a create with the Temporary switch on is marked once it has an id", () => {
+    const submit = sourceBetween("const handleSubmit", "\n  return (");
+    expect(submit).toContain("return markedWhenCreated(launch, store, stubId, made);");
+    const launchSource = readFileSync(`${import.meta.dir}/../components/session/launchSwitches.ts`, "utf8");
+    expect(launchSource).toContain("return launch.temporary ? markWhenCreated(store, stubId, made) : made;");
+    expect(launchSource).toContain("import { markWhenCreated } from '@codecast/web/store/temporarySlice';");
   });
 
   // A refused create must not vanish silently once the sheet is gone: it is
@@ -83,7 +94,7 @@ describe("mobile result-dependent create callers", () => {
     const watchSource = readFileSync(`${import.meta.dir}/../components/session/watchSessionCreate.ts`, "utf8");
     const watch = sourceBetween("export function watchSessionCreate", "\n}\n", watchSource);
     expect(watch).toContain("mobileCreateFailureDisposition(error)");
-    expect(watch).toContain("create(stubId)");
+    expect(watch).toContain("create(stubId, memory)");
     expect(watch).toContain("trackSessionCreate(stubId, retry)");
     expect(watch).toContain("resolveSessionId(stubId, convexId)");
   });
@@ -122,9 +133,15 @@ describe("mobile new-session launch options", () => {
     expect(sheetSource).toContain("devices.length > 0 &&");
 
     const builder = sourceBetween("const launchStampsForCreate", "const finishSessionCreate");
-    // A pick equal to the heuristic default is left to routing; intent is stamped.
-    expect(builder).toContain("(deviceId && deviceId !== defaultDeviceId ? deviceId : intendedDeviceId) ?? undefined");
-    expect(builder).toContain('model: model !== "default" ? model : undefined');
+    // newSessionMachine decides the target from the pick and the intent; its
+    // rules (a heuristic default is left to routing) are in newSessionMachine.test.ts.
+    expect(sheetSource).toMatch(/const \{[^}]*\btargetDeviceId\b[^}]*\} = useMemo\(\s*\(\) => newSessionMachine\(rawDevices, \{ picked: pickedId, intended: intendedDeviceId, projectPath, team: sessionTeam, pool: !!pool \}\)/);
+    // The pick, unless it came from a pool of another team than the folder's.
+    expect(sheetSource).toContain("const pickedId = poolPick && !pool ? null : deviceId;");
+    expect(builder).toContain("target_device_id: targetDeviceId,");
+    expect(builder).toContain("...(pool ? { target_picked: true, target_pool: pool } : {}),");
+    // An orchestrator's model is fixed; anything else stamps only a pick.
+    expect(builder).toContain('model: orchestrates ? PRIORITY_SESSION_MODEL : model !== "default" ? model : undefined');
     expect(builder).toContain('effort: effort !== "default" ? effort : undefined');
     expect(builder).toContain('stable_mode: stableMode !== "auto" ? stableMode : undefined');
     expect(builder).toContain("isolated: isolated || undefined");
@@ -237,6 +254,15 @@ describe("mobile principal outbox binding", () => {
   test("memory clears on principal change, never on the boot subject transition", () => {
     expect(authSource).toContain("shouldClearMemoryFor(memoryPrincipal.current, trustedPrincipalId)");
     expect(authSource).not.toMatch(/lastTrustedSubject\.current !== trustedSubject\) \{\s*\n\s*clearProtectedInboxMemory/);
+  });
+
+  // A clear leaves the store reading as still loading. Nothing else marks it
+  // ready before the next launch, so a new account's inbox sat on placeholders.
+  test("persistence starts again for the account that signed in, after the old cache is purged", () => {
+    const purge = authSource.indexOf("purgeLocalCache({ keepPendingInputFor: trustedPrincipalId })");
+    const reboot = authSource.indexOf("if (memoryPrincipal.current === trustedPrincipalId) rebootPersistence({ outbox: false });");
+    expect(purge).toBeGreaterThan(0);
+    expect(reboot).toBeGreaterThan(purge);
   });
 
   test("surfaces an outbox-open failure with an in-place retry while writes stay gated", () => {

@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessDoc, canAccessProject } from "./lib/access";
+import { canAccessConversation, canAccessDoc, canAccessProject } from "./lib/access";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { effectiveSessionProjectId, projectDefaultSessionId } from "./sessionProjects";
 import { memoryGist, PROJECT_MEMORY_SHOWN, type ProjectContext } from "@codecast/shared/contracts/projectContext";
@@ -18,12 +18,14 @@ type Ctx = { db: any };
 const MEMORY_SCAN = 60;
 
 /** The project's context as `userId` may read it, for `conv` (or no session). Null when unreadable. */
-export async function computeProjectContext(ctx: Ctx, userId: Id<"users">, project: Doc<"projects"> | null, conv: any | null): Promise<ProjectContext | null> {
+/** `withoutMemory`: the caller runs without memory (set by the /cli/ gate, also when the request names a project or another session), so the pinned docs are left out. */
+export async function computeProjectContext(ctx: Ctx, userId: Id<"users">, project: Doc<"projects"> | null, conv: any | null, withoutMemory = false): Promise<ProjectContext | null> {
   if (!project || !(await canAccessProject(ctx as any, userId, project))) return null;
   const memory: ProjectContext["memory"] = [];
   let more = 0;
   // Only the pinned docs, through their index: the project's other docs are never read.
-  const pinned = await ctx.db.query("docs").withIndex("by_project_pinned", (q: any) => q.eq("project_id", project._id).eq("pinned", true)).order("desc").take(MEMORY_SCAN);
+  // A session started without memory is told none of it (lib/noMemory.ts); the goal and instructions below are rules, and stay.
+  const pinned = conv?.no_memory === true || withoutMemory ? [] : await ctx.db.query("docs").withIndex("by_project_pinned", (q: any) => q.eq("project_id", project._id).eq("pinned", true)).order("desc").take(MEMORY_SCAN);
   for (const d of pinned) {
     if (d.archived_at) continue;
     if (!(await canAccessDoc(ctx as any, userId, d))) continue;
@@ -32,6 +34,7 @@ export async function computeProjectContext(ctx: Ctx, userId: Id<"users">, proje
   }
   const mainId = await projectDefaultSessionId(ctx as any, project);
   const main: any = mainId ? await ctx.db.get(mainId) : null;
+  const mainReads = !!main && (await canAccessConversation(ctx as any, userId, main));
   return {
     id: String(project._id),
     short_id: project.short_id ?? null,
@@ -41,7 +44,7 @@ export async function computeProjectContext(ctx: Ctx, userId: Id<"users">, proje
     instructions: project.instructions?.trim() || null,
     memory,
     memory_more: more,
-    main_session: main ? { short_id: main.short_id ?? null, title: main.title ?? null } : null,
+    main_session: main ? { short_id: main.short_id ?? null, title: mainReads ? main.title ?? null : null } : null,
     is_main: !!(main && conv && String(main._id) === String(conv._id)),
   };
 }
@@ -62,6 +65,8 @@ export const forSession = query({
     /** Any reference to the caller's own session. */
     session: v.optional(v.string()),
     project_id: v.optional(v.string()),
+    /** Set by the /cli/ gate for a caller that runs without memory. */
+    no_memory: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<ProjectContext | null> => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -71,6 +76,6 @@ export const forSession = query({
       : null;
     const named = args.project_id ? ctx.db.normalizeId("projects", args.project_id) : null;
     const project = named ? await ctx.db.get(named) : await sessionProject(ctx, auth.userId, conv);
-    return computeProjectContext(ctx, auth.userId, project, conv);
+    return computeProjectContext(ctx, auth.userId, project, conv, args.no_memory === true);
   },
 });

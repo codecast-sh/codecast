@@ -1,0 +1,26 @@
+{
+  "name": "title review-lens-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:review-lens-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:review-lens-by-id",
+    "title": "title review-lens-by-id"
+  },
+  "asOf": "2026-01-15T15:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/review-lens-by-id.json"
+  },
+  "judge": "the title names the work under review (staying signed in, the session cookie, or its rewrite), not the background move to a new domain or one sign-in across web and phone, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "3f97bdae-cf37-5aad-981d-83bb6e437332",
+  "createdAt": "2026-12-31T01:00:00.000Z"
+}

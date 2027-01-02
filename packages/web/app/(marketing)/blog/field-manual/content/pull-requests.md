@@ -26,10 +26,12 @@ With no shepherd yet, the header offers **Assign a shepherd session**. Once boun
 |---|---|
 | A check fails | wakes |
 | A person requests changes, or leaves a review with a body | wakes |
-| A person comments on a line | wakes |
+| A person comments on GitHub, on a line or on the pull request itself | wakes |
 | The branch no longer merges cleanly | wakes |
 | Branch falls behind its base; checks go green; new commits; a review is requested | recorded, no wake |
-| Anything from a bot, or from the PR's own author | ignored |
+| A teammate's comment on the pull request written in codecast | read at the next wake |
+| A line note sent from codecast with **Post now** | goes to GitHub, not to the session |
+| Comments from a bot, from the PR's own author, from the session's own owner, or from someone with no role on the repository | ignored |
 
 Each wake is a new turn in the session, with a briefing rebuilt from where the PR stands *now*, worst news first. A busy session is not interrupted; reasons collect until it is free. The briefing says to fix, answer and push in one pass, reply on every thread, not rebase just because the branch is behind, and **not to merge unless a human asked**. A merge or close retires the shepherd.
 

@@ -1,3 +1,4 @@
+import { mapLimit } from "@codecast/shared/async";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES } from "@codecast/shared/contracts";
@@ -9,7 +10,7 @@ import { spendCompactionVerdict } from "../idleCompactionVerdict.js";
 
 const names = [
   "collectHibernationCandidates", "hibernationCandidate", "hibernateSessionNow", "runHibernationPass",
-  "hibernationPassOnce", "hibernationPasses", "sdkHibernationCandidate", "parkSdkCandidate",
+  "hibernationPassOnce", "hibernationPasses", "paneHibernationPass",
   "attemptHibernation", "previewHibernation", "refuseTarget", "takeTargetRefusal", "hibernationLocalUnchanged",
   "trackSessionPaneForTests", "sessionParkStateForTests", "setSyncServiceForTests",
   "wakeStatusAfterPark", "clearHibernationPark", "forgetHibernationPark", "clearSessionTrackingForKill",
@@ -45,7 +46,7 @@ export function createHibernationHarness() {
   const deps = {
     ...policy, path, ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES,
     // The real hold registry: a settle releases the hold a test placed, and is a no-op otherwise.
-    releasePromptHold,
+    mapLimit, releasePromptHold,
     spendCompactionVerdict,
     isSupersededAppServerSession: () => false,
     keystrokeInference: { cancel: () => {} },
@@ -59,7 +60,7 @@ export function createHibernationHarness() {
     tmuxPaneCwd: forbidden("cwd"), releaseSessionWorktree: forbidden("gc"),
     classifyLivePaneFor: forbidden("classify"), detectSessionAgentType: forbidden("agent-type"),
     injectViaTmuxInner: async (...args: unknown[]) => { record("inject")(...args); },
-    readConversationCache: () => ({}),
+    readConversationCache: () => ({}), vaultSettled: () => true,
     // No hook status files in this world: the status is what the daemon last sent.
     agentStatusOnDisk: () => undefined,
     productionHibernationIo: Object.fromEntries([
@@ -84,6 +85,7 @@ export function createHibernationHarness() {
     let syncServiceRef = null;
     // No SDK backend in this world: every session is a pane.
     let claudeSdkBackend = null;
+    const sdkParking = { sdkHibernationPass: async () => 0 };
     const SUBAGENT_ACTIVITY_MAX_ENTRIES = 500;
     let subagentCoverageLostAt = -Infinity;
     const WORKING_STATUS_THROTTLE_MS = 10_000;

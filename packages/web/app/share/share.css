@@ -24,6 +24,14 @@
   font-family: var(--mono);
 }
 
+/* A change's labels are names, states and dates, none of them code: one sans,
+   and Fraunces for its title and what it says it does. */
+.share-page[data-kind="change"] {
+  --mono: "Instrument Sans Variable", "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.share-page[data-kind="change"] .share-prose :where(code, pre, kbd) { font-family: var(--font-mono), ui-monospace, monospace; }
+
 /* Reading progress: a hairline that fills as the page scrolls. */
 .share-progress {
   position: fixed;
@@ -74,7 +82,7 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .share-kind {
-  color: var(--ink-dim);
+  color: var(--ink-muted);
 }
 .share-copy {
   margin-left: auto;
@@ -92,6 +100,7 @@
 }
 .share-copy:hover { border-color: var(--accent); color: var(--ink); }
 .share-copy:active { transform: scale(0.97); }
+.share-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .share-layout {
   display: grid;
@@ -150,6 +159,7 @@
   letter-spacing: -0.022em;
   color: var(--ink);
   text-wrap: balance;
+  overflow-wrap: break-word;
   margin: 0;
 }
 .share-meta {
@@ -350,6 +360,7 @@
 .share-outline a[data-active] { color: var(--ink); border-left-color: var(--accent); }
 
 .share-foot {
+  text-wrap: balance;
   max-width: 720px;
   margin: 24px auto 0;
   padding: 28px 20px 48px;
@@ -362,7 +373,7 @@
 .share-foot a:hover { color: var(--accent); }
 
 .share-dead {
-  min-height: 100vh;
+  min-height: calc(100vh - 56px);
   display: grid;
   place-items: center;
   text-align: center;
@@ -374,4 +385,5 @@
   font-size: 32px;
   margin: 18px 0 8px;
 }
-.share-dead p { color: var(--ink-muted); font-size: 13px; }
+.share-dead p { margin: 0; color: var(--ink-muted); font-size: 13px; }
+.share-dead .share-copy { margin: 20px 0 0; font-size: 13px; }

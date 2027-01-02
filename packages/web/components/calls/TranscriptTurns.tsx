@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { useLongPress } from "../../hooks/useLongPress";
 import { firstName, speakerColor, speakerShortName } from "./speakers";
 import { formatCallTime } from "@codecast/shared/entities";
@@ -217,7 +217,7 @@ export function CallTranscriptDisclosure({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const { data: call } = useQueryNoThrow(
+  const { data: call } = useStoredQuery(
     api.transcripts.webGetCall,
     open ? { transcript_id: transcriptId as any } : "skip",
   );

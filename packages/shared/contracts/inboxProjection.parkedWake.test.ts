@@ -8,6 +8,7 @@ import {
   inboxEpoch,
   type WorkingSetRow,
 } from "./inboxProjection";
+import { RECORDS_KEPT_NOTE } from "./machineWait";
 import { PARKED_WAKE_TTL_MS, placeProjectableRow, rowLiveDeadlines, rowPinCarried, rowPinPredatesTurn, rowWakeInputs } from "./inboxPlacement";
 
 // The park facts a server-seen wake (parked_wake_kind) and a pin's freshness
@@ -485,6 +486,18 @@ describe("placeProjectableRow — a fleet worker the session waits on", () => {
     expect(settled({ ...unpinned, parked_wake_kind: "worker" })).toBe("dormant");
     // A turn the classifier read as finished parks behind the worker too.
     expect(settled({ ...unpinned, parked_wake_kind: "worker", settle_verdict: "done" })).toBe("dormant");
+  });
+
+  test("a done pin outranks a worker at rest, and only that park (jx7dembm)", () => {
+    const done = { thread_state_status: "done", settle_verdict: "done" };
+    for (const agent_status of ["idle", "stopped", undefined]) {
+      expect(settled({ ...done, agent_status, parked_wake_kind: "worker" })).toBe("done");
+      expect(settled({ ...done, agent_status, parked_wake_kind: "run" })).toBe("dormant");
+    }
+    // A worker that is producing is work in motion.
+    expect(settled({ ...done, parked_wake_kind: "worker", producing_until: EPOCH + HOUR })).toBe("working");
+    // Cut off by a usage limit after it had finished (jx7dctj1).
+    expect(settled({ ...done, settle_verdict: null, parked_wake_kind: "worker", pending_api_error: true, pending_api_error_kind: "limit", session_error: RECORDS_KEPT_NOTE })).toBe("done");
   });
 
   test("a worker never hides an ask, and stops vouching after PARKED_WAKE_TTL_MS of quiet", () => {

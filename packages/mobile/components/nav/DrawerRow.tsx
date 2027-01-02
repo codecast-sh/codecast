@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Text } from '@/components/Themed';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 
 /** A slide-out panel's section heading. */
 export function DrawerHeading({ children }: { children: string }) {
+  useTheme();
   return <Text style={styles.heading} accessibilityRole="header">{children}</Text>;
 }
 
@@ -18,6 +19,7 @@ export function DrawerRow({ icon, name, count, detail, trailing, selected, onPre
   selected?: boolean;
   onPress: () => void;
 }) {
+  useTheme();
   return (
     <TouchableOpacity
       style={[styles.row, selected && styles.rowSelected]}

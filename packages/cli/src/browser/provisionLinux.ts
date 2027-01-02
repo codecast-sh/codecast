@@ -30,16 +30,20 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installHostRelease, type CastRelease, type HostCastSource } from "../hosts/installRelease.js";
 import type { RemoteHost } from "../remote/session-move.js";
+import { withReservation } from "../remote/recordsHost.js";
 import { copyCredentialToRemote, ensureRemoteClaudeReady, shq, sshDestination, sshIdentity } from "../remote/session-move.js";
 import { readInstalledClientVersions } from "../remote/agentAuth.js";
 import { cwdGitRoot } from "../cloud/hostGit.js";
 import { REMOTE_DEVICE_MARKER_REL } from "../remote/device.js";
 import { REMOTE_BUNDLE_DIR } from "./castBundle.js";
 import { bunWrapperScript } from "../bunIsolation.js";
+import { portBlocksOff } from "../portBlock.js";
+import { KEEP_SESSIONS_CONF, KEEP_SESSIONS_FILE, KEEP_SESSIONS_SETTINGS, NO_START_LIMIT } from "../systemdDaemonUnit.js";
 import { addUserRootScript, addUserSelfScript, enableUserDaemonScript, isLinuxUserName, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, USER_DAEMON_UNIT, userToolPath } from "./sharedHost.js";
 import { summarizeHostTools } from "../cloud/hostTools.js";
 import { agentCliInstallScript, parseAgentCliReport } from "./provisionAgents.js";
 import { remoteExec, remoteExecAsync, scpTo } from "./remote.js";
+import { ACCOUNT_MARKS_FILE, reservationsByAccount } from "../ccProfileFlags.js";
 import { isDeviceBoundToken, secretFromStored } from "../bearerToken.js";
 import { presentToken } from "@platform/auth/tokenFormat";
 import { mintTokenForDevice } from "../remote/convexClient.js";
@@ -49,6 +53,7 @@ import { cloudIdleProbeScript } from "../cloud/idleProbe.js";
 import announceA11yBusScript from "../computer/linux/announce-a11y-bus.py" with { type: "text" };
 import { SSHD_KEEPALIVE_SCRIPT } from "../cloud/reach.js";
 import { keychainSigningIdentity } from "../computer/helperApp.js";
+import { HELD_CONFIG, startHostHold, type HostHold } from "../hosts/recordsHold.js";
 import { SCREEN_DISPLAY, SCREEN_SIZE, RTSP_PORT, HLS_PORT, VNC_PORT, NOVNC_PORT } from "./hostScreen.js";
 export { SCREEN_DISPLAY, SCREEN_SIZE, RTSP_PORT, HLS_PORT, VNC_PORT, NOVNC_PORT };
 
@@ -194,8 +199,9 @@ if [ -n "$NEED" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq $
 # everything else, with no browser of its own.
 ARCH=$(dpkg --print-architecture)
 if [ "$ARCH" = amd64 ] && ! command -v google-chrome >/dev/null 2>&1; then
-  wget -qO /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-  sudo apt-get install -y -qq /tmp/chrome.deb && rm /tmp/chrome.deb
+  dl=$(mktemp -d)
+  wget -qO "$dl/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  sudo apt-get install -y -qq "$dl/chrome.deb" && rm -rf "$dl"
 elif [ "$ARCH" != amd64 ]; then
   echo "no Chrome on $ARCH: this host has no browser of its own"
 fi
@@ -235,10 +241,11 @@ UNIT
 
 echo "[4/6] stream (mediamtx ${MEDIAMTX_VERSION}, loopback only)"
 if [ ! -x /usr/local/bin/mediamtx ] || ! /usr/local/bin/mediamtx --version 2>/dev/null | grep -q "${MEDIAMTX_VERSION}"; then
-  wget -qO /tmp/mediamtx.tar.gz "https://github.com/bluenviron/mediamtx/releases/download/${MEDIAMTX_VERSION}/mediamtx_${MEDIAMTX_VERSION}_linux_$(dpkg --print-architecture).tar.gz"
-  tar -xzf /tmp/mediamtx.tar.gz -C /tmp mediamtx
-  sudo install -m 755 /tmp/mediamtx /usr/local/bin/mediamtx
-  rm -f /tmp/mediamtx.tar.gz /tmp/mediamtx
+  dl=$(mktemp -d)
+  wget -qO "$dl/mediamtx.tar.gz" "https://github.com/bluenviron/mediamtx/releases/download/${MEDIAMTX_VERSION}/mediamtx_${MEDIAMTX_VERSION}_linux_$(dpkg --print-architecture).tar.gz"
+  tar -xzf "$dl/mediamtx.tar.gz" -C "$dl" mediamtx
+  sudo install -m 755 "$dl/mediamtx" /usr/local/bin/mediamtx
+  rm -rf "$dl"
 fi
 sudo tee /etc/mediamtx.yml >/dev/null <<'MTX'
 # The screen stream. Loopback only — reached through an SSH tunnel.
@@ -401,6 +408,7 @@ sudo tee /etc/systemd/system/codecast-daemon.service >/dev/null <<'UNIT'
 Description=codecast daemon (${opts.shared ? "shared host owner" : "remote device"})
 After=network-online.target
 Wants=network-online.target
+${NO_START_LIMIT}
 [Service]
 User=ubuntu
 ${env}
@@ -408,7 +416,7 @@ WorkingDirectory=/home/ubuntu
 ExecStart=${cast} _daemon
 Restart=always
 RestartSec=5
-KillMode=process
+${KEEP_SESSIONS_SETTINGS}
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -660,12 +668,13 @@ export const DAEMON_CGROUP_TMUX_SCRIPT =
  * control group, and a tmux server the daemon started lives there with every
  * agent session on the box, so no host daemon could be updated without taking
  * its sessions down. KillMode=process stops the daemon alone; the next one
- * re-adopts the panes it finds. The unit carries it from provisioning; this
- * brings an older unit up to it.
+ * re-adopts the panes it finds. The unit carries it from provisioning, and a
+ * daemon brings its own older unit up to it at start (systemdDaemonUnit.ts);
+ * this does so before a restart from another machine.
  */
 export const DAEMON_KEEP_SESSIONS_SCRIPT =
   "sudo install -d /etc/systemd/system/codecast-daemon.service.d && " +
-  "printf '[Service]\\nKillMode=process\\n' | sudo tee /etc/systemd/system/codecast-daemon.service.d/keep-sessions.conf >/dev/null && " +
+  `printf '${KEEP_SESSIONS_CONF.replaceAll("\n", "\\n")}' | sudo tee /etc/systemd/system/codecast-daemon.service.d/${KEEP_SESSIONS_FILE} >/dev/null && ` +
   "sudo systemctl daemon-reload && systemctl show -p KillMode --value codecast-daemon.service";
 
 /**
@@ -701,23 +710,32 @@ export interface PushCodecastConfigDeps {
   hostDeviceId: (host: RemoteHost) => string | undefined;
   /** Mint a token bound to the host's device, authenticated by this machine's own credential. */
   mintForHost: (deviceId: string, label: string) => Promise<string>;
+  /** The accounts this machine keeps for one job, by email. */
+  accountMarks: () => Record<string, string>;
+  /** Write those marks on the host. */
+  shipMarks: (host: RemoteHost, marks: Record<string, string>) => void;
   /** Write the config file on the host. */
   ship: (host: RemoteHost, remoteCfg: Record<string, unknown>) => void;
+}
+
+/** Write one private JSON file under the host's ~/.codecast, over stdin. */
+function writeHostJson(host: RemoteHost, name: string, value: unknown): void {
+  execFileSync(
+    "ssh",
+    [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
+     "-o", "BatchMode=yes", sshDestination(host),
+     `umask 077; mkdir -p ~/.codecast; cat > ~/.codecast/${name}`],
+    { input: JSON.stringify(value, null, 2), timeout: 30_000 },
+  );
 }
 
 const defaultPushDeps: PushCodecastConfigDeps = {
   localConfig: () => JSON.parse(fs.readFileSync(path.join(defaultConfigDir(), "config.json"), "utf-8")),
   hostDeviceId: (host) => readHostDeviceId(host),
   mintForHost: (deviceId, label) => mintTokenForDevice(deviceId, label),
-  ship: (host, remoteCfg) => {
-    execFileSync(
-      "ssh",
-      [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
-       "-o", "BatchMode=yes", sshDestination(host),
-       "umask 077; mkdir -p ~/.codecast; cat > ~/.codecast/config.json"],
-      { input: JSON.stringify(remoteCfg, null, 2), timeout: 30_000 },
-    );
-  },
+  accountMarks: reservationsByAccount,
+  shipMarks: (host, marks) => writeHostJson(host, ACCOUNT_MARKS_FILE, marks),
+  ship: (host, remoteCfg) => writeHostJson(host, "config.json", remoteCfg),
 };
 
 /**
@@ -733,8 +751,12 @@ const defaultPushDeps: PushCodecastConfigDeps = {
  * machine's credential mints one bound to the box's device, named after the
  * host so it is visible and revocable in the token list. It ships with the
  * device it was minted for, so the host reads it as bound to itself.
+ *
+ * The accounts this machine keeps for one job go first: once the config is
+ * there the box can sign in and draw the pooled accounts, and one it did not
+ * know was reserved would take any session.
  */
-export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<PushCodecastConfigDeps> = {}): Promise<void> {
+export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<PushCodecastConfigDeps> = {}, settings: { auto_update?: boolean } = {}): Promise<void> {
   const deps = { ...defaultPushDeps, ...overrides };
   const cfg = deps.localConfig();
   const secret = typeof cfg.auth_token === "string" ? secretFromStored(cfg.auth_token) : cfg.auth_token;
@@ -758,7 +780,9 @@ export async function pushCodecastConfig(host: RemoteHost, overrides: Partial<Pu
     sync_mode: cfg.sync_mode ?? "all",
     created_at: cfg.created_at,
     updated_at: new Date().toISOString(),
+    ...settings,
   };
+  deps.shipMarks(host, deps.accountMarks());
   deps.ship(host, remoteCfg);
 }
 
@@ -801,7 +825,15 @@ export async function provisionLinuxHost(
   // Before any credential step: from here on the host itself refuses every laptop's pushes.
   if (opts.shared && !runScript(host, sharedHostMarkScript(), 60_000).includes("SHARED-MARK-OK")) throw new Error("could not mark the host shared");
 
-  const { agents, mirror, git, tools } = await provisionHostCast(host, opts, onProgress);
+  // A held machine hands its hold on (hosts/recordsHold.ts): an image's own daemon stays off meanwhile.
+  const hold = startHostHold("linux", (script) => runScript(host, script, 120_000));
+  const { agents, mirror, git, tools } = await provisionHostCast(host, { ...opts, hold }, onProgress);
+
+  // After the config push and the home mirror, which both write files this sets, and before the daemon can take a session.
+  if (hold) {
+    onProgress("keeping every record there, as here: setting it and reading it back…");
+    hold.beforeDaemon();
+  }
 
   let device = "daemon skipped";
   if (!opts.skipDaemon) {
@@ -813,8 +845,10 @@ export async function provisionLinuxHost(
 
   if (opts.shared) {
     onProgress("shared host: per-user daemon units, no links into homes, claude first-run answered…");
-    const shared = runScript(host, sharedHostSetupScript(), 60_000);
+    const shared = runScript(host, sharedHostSetupScript(), 180_000);
     if (!shared.includes("SHARED-HOST-OK")) throw new Error(`shared host setup did not complete:\n${shared.slice(-400)}`);
+    const off = portBlocksOff(shared);
+    if (off) onProgress(`  ${off}`);
   }
 
   const services = remoteExec(
@@ -839,7 +873,7 @@ export async function provisionLinuxHost(
 
 export async function provisionHostCast(
   host: RemoteHost,
-  opts: { gitIdentity?: string },
+  opts: { gitIdentity?: string; /** Set when the host must keep its records. */ hold?: HostHold | null },
   onProgress: (m: string) => void,
 ): Promise<Pick<ProvisionReport, "agents" | "mirror" | "git" | "tools">> {
   onProgress("installing bun runtime…");
@@ -856,6 +890,8 @@ export async function provisionHostCast(
   );
 
   installLinuxCast(host, onProgress);
+  // Before Claude first runs there (the dialog below), since its start deletes old session records.
+  opts.hold?.beforeConfig();
 
   // The agent CLIs at the laptop's versions when missing (claude, codex,
   // gemini, grok) and a user-local Node ≥ 20 that shadows apt's node 18 via
@@ -869,8 +905,8 @@ export async function provisionHostCast(
   // On a shared host this user is its admin (the marker says so), whose home
   // only they can read: their logins go there as on a private host.
   onProgress("pushing codecast identity + claude credential…");
-  await pushCodecastConfig(host);
-  const cred = copyCredentialToRemote(host);
+  await pushCodecastConfig(host, {}, opts.hold ? HELD_CONFIG : {});
+  const cred = copyCredentialToRemote(await withReservation(host));
   if (!cred.pushed) onProgress(`  (claude credential not pushed: ${cred.reason} — sessions there will need a healthy local login)`);
 
   onProgress("agent logins + host tools + host git setup + mirroring instruction files and agent config…");

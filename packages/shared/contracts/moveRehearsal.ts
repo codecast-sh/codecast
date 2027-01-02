@@ -71,3 +71,35 @@ export function rehearsalPending(r: MoveRehearsal, bring: readonly string[] = []
 
 /** A rehearsal speaks for this long; after that the runner's own rehearsal before the move is the check. */
 export const REHEARSAL_TTL_MS = 15 * 60_000;
+
+/**
+ * How the stage of a landed move ends while the session is not known to run at
+ * the destination: the runner writes it, the banner reads it. The runner waits
+ * longer than a command lives (DAEMON_COMMAND_TTL_MS), so a resume nobody took
+ * by then never runs, and a message is what starts the session.
+ */
+export const NOT_STARTED_THERE = "it was not started there; the next message sent to it starts it";
+/** The destination took the resume and has not answered yet. */
+export const STILL_STARTING_THERE = "that machine took its resume and is still starting it";
+/** What runners before those two wrote for both. */
+export const RESUME_STILL_QUEUED = "its resume is queued there until that machine picks it up";
+
+/** A person asked the destination to start it after it had failed to. */
+export const ASKED_TO_START_THERE = "it was asked to start there again";
+
+export const landedStage = (dest: string, claimed: boolean): string => `moved to ${dest}; ${claimed ? STILL_STARTING_THERE : NOT_STARTED_THERE}`;
+
+/** Whether retrying its batch runs this row again. One already handed over is the destination's: it is started there. */
+export const runsAgain = (row: { status: string; handed_off?: boolean }): boolean =>
+  (row.status === "failed" || row.status === "cancelled") && !row.handed_off;
+
+/** Whether a landed move's stage says the session is not known to run there. */
+export const isUnstartedStage = (stage: string | null | undefined): boolean =>
+  !!stage && [NOT_STARTED_THERE, STILL_STARTING_THERE, RESUME_STILL_QUEUED, ASKED_TO_START_THERE].some((end) => stage.endsWith(end));
+
+/** Whether a session has run since `at`, by its daemon's status and that status's own clock. */
+export const ranSince = (s: { agent_status?: string | null; agent_status_updated_at?: number | null }, at: number): boolean =>
+  !!s.agent_status && s.agent_status !== "stopped" && s.agent_status !== "hibernated" && (s.agent_status_updated_at ?? 0) > at;
+
+/** How a move's stage starts while the runner waits for the session's turn, and only then: the banner counts down and offers Move now by it. */
+export const WAITING_FOR_TURN = "waiting for the current turn to finish";

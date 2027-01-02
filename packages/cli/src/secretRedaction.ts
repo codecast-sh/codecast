@@ -56,6 +56,14 @@ export function redactSecrets(text: string): string {
   return redactKnownValues(redactLabeled(result));
 }
 
+/** The same value with every string inside it redacted; keys, numbers and shape stay. */
+export function redactSecretsDeep<T>(value: T): T {
+  if (typeof value === "string") return redactSecrets(value) as T;
+  if (Array.isArray(value)) return value.map(redactSecretsDeep) as T;
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactSecretsDeep(v)])) as T;
+  return value;
+}
+
 /** True if `text` contains at least one high-confidence secret. */
 export function containsSecrets(text: string): boolean {
   if (text == null) return false;

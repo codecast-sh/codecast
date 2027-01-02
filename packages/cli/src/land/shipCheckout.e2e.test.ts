@@ -3,11 +3,15 @@
 // writer typing into the tree while the ship runs. Real git, a bare origin,
 // fake transcripts in an isolated CODECAST_DIR and HOME.
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { runShell } from "./shipCheckout.js";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pollUntil } from "../test-helpers/pollUntil.js";
+import { holdRepoLease } from "./repoLease.js";
 import { makePlan, runPlan, type ShipPlan } from "./shipCheckout.js";
 
 const ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
@@ -88,6 +92,174 @@ const said = (text: string, ms: number) => ({ type: "assistant", timestamp: at(m
 const DIRECT = `[ship]\nmode = "direct"\ncheck = "test ! -e BROKEN"\ntests = false\n\n[[ship.deploy]]\nname = "backend"\nwhen = ["server/**"]\nrun = "git rev-parse HEAD > ../deployed-at && test -z \\"$(git log origin/main..HEAD --format=%s | grep -v . )\\""\nstage = "before_push"\n`;
 
 describe("cast ship checkout, direct mode", () => {
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
+    test(`${signal} to the ship alone stops its deploy group before releasing the turn`, async () => {
+      const command = "trap 'echo stopped >> ../order; exit 0' TERM; bash -c 'touch ../started; sleep 2; touch ../finished'; wait";
+      const w = world({ "server/api.ts": "1\n" }, DIRECT.replace(/^run = .*$/m, `run = "${command}"`));
+      write(w.shared, "server/api.ts", "2\n");
+      const before = w.originLog();
+      const dir = path.dirname(w.shared);
+      const ship = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+        import { makePlan, runPlan } from ${JSON.stringify(path.join(import.meta.dir, "shipCheckout.ts"))};
+        import { appendFile } from "node:fs/promises";
+        await runPlan(await makePlan(process.cwd(), {}), {
+          lease: async () => ({ assertHeld: async () => true, release: async () => {
+            await appendFile("../order", "released\\n");
+          } }),
+        });
+      `], { cwd: w.shared, env: { ...ENV, PATH: process.env.PATH!, HOME: sandbox, CODECAST_DIR: process.env.CODECAST_DIR! }, stderr: "inherit" });
+      await pollUntil(() => fs.existsSync(path.join(dir, "started")), "the detached deploy to start");
+      ship.kill(signal);
+      await ship.exited;
+      await pollUntil(() => fs.existsSync(path.join(dir, "finished")) || fs.existsSync(path.join(dir, "order")), "the deploy to finish or stop");
+      expect(fs.existsSync(path.join(dir, "finished"))).toBe(false);
+      expect(ship.exitCode).toBe(code);
+      expect(read(dir, "order")).toBe("stopped\nreleased\n");
+      expect(w.originLog()).toBe(before);
+    }, 20_000);
+  }
+
+  test("losing the turn stops a running deploy and prevents the push", async () => {
+    const command = "trap 'exit 0' TERM; bash -c 'touch ../started; sleep 1; touch ../finished'; wait";
+    const w = world({ "server/api.ts": "1\n" }, DIRECT.replace(/^run = .*$/m, `run = "${command}"`));
+    const marker = (name: string) => fs.existsSync(path.join(w.shared, "..", name));
+    write(w.shared, "server/api.ts", "2\n");
+    const before = w.originLog();
+    const ops: string[] = [];
+    const result = await runPlan(await makePlan(w.shared, {}), {
+      lease: async (log, onLost) => {
+        const lease = await holdRepoLease(async (_, body) => {
+          const op = String(body.op);
+          ops.push(op);
+          return op === "renew" && marker("started") ? { held: false, holder: "another ship" } : { held: true };
+        }, { repository: "o/r", holder: "ship", log, onLost, renewMs: 20 });
+        return lease;
+      },
+    });
+    expect(marker("started")).toBe(true);
+    expect(marker("finished")).toBe(false);
+    expect(result).toMatchObject({ ok: false, stage: "deploy" });
+    expect(result.reason).toContain("another ship");
+    expect(result.deploys[0]?.ok).toBe(false);
+    expect(w.originLog()).toBe(before);
+    expect(ops.at(-1)).toBe("release");
+  }, 15_000);
+
+  test("a turn already lost when the deploy would start runs nothing", async () => {
+    const w = world({ "server/api.ts": "1\n" }, DIRECT);
+    write(w.shared, "server/api.ts", "2\n");
+    const before = w.originLog();
+    const result = await runPlan(await makePlan(w.shared, {}), {
+      lease: async (_, onLost) => {
+        onLost("another ship holds it");
+        return { release: async () => {}, assertHeld: async () => true };
+      },
+    });
+    expect(result).toMatchObject({ ok: false, stage: "deploy", deploys: [] });
+    expect(fs.existsSync(path.join(w.shared, "..", "deployed-at"))).toBe(false);
+    expect(w.originLog()).toBe(before);
+  });
+
+  // Callable on the old implementation too, for the red checks.
+  const handle = (release: () => Promise<void>, assertHeld = async () => true) => Object.assign(release, { release, assertHeld });
+
+  for (const where of ["next deploy", "push", "push retry"] as const) {
+    test(`an owner change between renewals refuses the ${where}`, async () => {
+      const two = DIRECT + '\n[[ship.deploy]]\nname = "second"\nwhen = ["server/**"]\nrun = "touch ../second"\nstage = "before_push"\n';
+      const w = world({ "server/api.ts": "1\n" }, where === "next deploy" ? two : DIRECT);
+      write(w.shared, "server/api.ts", "2\n");
+      const before = w.originLog();
+      let owner = "ship", asks = 0, pushes = 0, moved = "";
+      write(w.shared, ".git/hooks/pre-push", "#!/bin/sh\necho attempt >> ../pushes\n");
+      fs.chmodSync(path.join(w.shared, ".git/hooks/pre-push"), 0o755);
+      const result = await runPlan(await makePlan(w.shared, {}), {
+        lease: async (log, onLost) => {
+          const lease = await holdRepoLease(async (_, b) => {
+            if (b.op !== "renew") return { held: true };
+            asks++;
+            return { held: owner === "ship" || (where === "push retry" && asks === 2), holder: "another ship" };
+          }, { repository: "o/r", holder: "ship", log, onLost, renewMs: 1e9 });
+          return handle(lease.release, lease.assertHeld);
+        },
+        exec: async (cmd, cwd, log, env, child) => {
+          const r = await runShell(cmd, cwd, log, env, child);
+          if (cmd === "test ! -e BROKEN") return r;
+          if (where === "push retry") { w.upstream({ "other.txt": "moved\n" }); moved = w.originLog(); }
+          owner = "another";
+          return r;
+        },
+      });
+      const attempts = path.join(w.shared, "..", "pushes");
+      if (fs.existsSync(attempts)) pushes = fs.readFileSync(attempts, "utf8").trim().split("\n").length;
+      expect(result.ok).toBe(false);
+      expect(result.reason).toContain("The repository lease was lost (another ship holds it;");
+      expect(fs.existsSync(path.join(w.shared, "..", "second"))).toBe(false);
+      expect(w.originLog()).toBe(moved || before);
+      expect(w.originFile("server/api.ts")).toBe("1");
+      expect(pushes).toBe(where === "push retry" ? 1 : 0);
+    }, 30_000);
+  }
+
+  test("loss waits through TERM and KILL for a redirected worker after its shell closes", async () => {
+    const w = world({ "server/api.ts": "1\n" }, DIRECT);
+    const dir = path.dirname(w.shared);
+    write(w.shared, "server/api.ts", "2\n");
+    write(dir, "worker.sh", "#!/bin/bash\ntrap '' TERM\ntouch ../ready\nsleep 3\ntouch ../escaped\n");
+    let lose: (why: string) => void = () => {};
+    let released = false, group = 0;
+    const result = await runPlan(await makePlan(w.shared, {}), {
+      stepStopMs: 500,
+      lease: async (_, onLost) => { lose = onLost; return handle(async () => {
+        released = true;
+        expect(() => process.kill(-group, 0)).toThrow();
+      }); },
+      exec: async (cmd, cwd, log, env, child) => {
+        if (!child) return runShell(cmd, cwd, log, env);
+        const ran = runShell("trap 'exit 0' TERM; bash ../worker.sh >/dev/null 2>&1 & wait", cwd, log, env,
+          c => { group = c.pid!; child(c); });
+        await pollUntil(() => fs.existsSync(path.join(dir, "ready")), "worker readiness");
+        await new Promise(r => setTimeout(r, 1100));
+        lose("another ship holds it");
+        return ran;
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(released).toBe(true);
+    await new Promise(r => setTimeout(r, 2100));
+    expect(fs.existsSync(path.join(dir, "escaped"))).toBe(false);
+    expect(w.originFile("server/api.ts")).toBe("1");
+  }, 30_000);
+
+  test("a group that cannot be stopped keeps the lease after loss", async () => {
+    const w = world({ "server/api.ts": "1\n" }, DIRECT);
+    write(w.shared, "server/api.ts", "2\n");
+    let lose: (why: string) => void = () => {}, released = false, lives = true;
+    const pid = 2147483000;
+    const original = process.kill.bind(process);
+    const kill = spyOn(process, "kill").mockImplementation(((p: number, sig: any) => {
+      if (p !== -pid) return original(p, sig);
+      if (!lives) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      return true;
+    }) as any);
+    try {
+      const result = await runPlan(await makePlan(w.shared, {}), {
+        stepStopMs: 30,
+        lease: async (_, onLost) => { lose = onLost; return handle(async () => { released = true; }); },
+        exec: async (cmd, cwd, log, env, onChild) => {
+          if (!onChild) return runShell(cmd, cwd, log, env);
+          const c = Object.assign(new EventEmitter(), { pid, exitCode: null, signalCode: null });
+          onChild(c as any);
+          lose("another ship holds it");
+          Object.assign(c, { exitCode: 0 }); c.emit("exit", 0); c.emit("close", 0);
+          return { code: 0, output: "" };
+        },
+      });
+      expect(result.ok).toBe(false);
+      expect(released).toBe(false);
+      expect(w.originFile("server/api.ts")).toBe("1");
+    } finally { lives = false; kill.mockRestore(); }
+  }, 30_000);
+
   test("ships two sessions' work as two commits onto a moved upstream, holds credentials, keeps a live writer's edits", async () => {
     const w = world({ "server/api.ts": "export const api = 1;\n", "web/page.tsx": "export const page = 1;\n", "shared/util.ts": "export const u = 1;\n", "README.md": "# r\n" }, DIRECT);
     const { shared } = w;
@@ -127,7 +299,7 @@ describe("cast ship checkout, direct mode", () => {
     const result = await runPlan(plan, {
       lease: async () => {
         lease.push(`take, deployed: ${fs.existsSync(deployedAt)}`);
-        return async () => { lease.push(`release, main at ${sh(path.join(shared, "..", "origin.git"), "rev-parse", "main").slice(0, 9)}`); };
+        return handle(async () => { lease.push(`release, main at ${sh(path.join(shared, "..", "origin.git"), "rev-parse", "main").slice(0, 9)}`); });
       },
     }).finally(() => clearInterval(typing));
     expect(result.reason).toBeUndefined();

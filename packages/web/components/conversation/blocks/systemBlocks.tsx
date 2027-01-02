@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, memo, type ReactNode } from "react";
-import { getCommandType, cleanContent, extractSkillInfo, isHiddenSystemNotice, isWarningSystemNotice } from "../../../lib/conversationProcessor";
+import { getCommandType, cleanContent, extractSkillInfo, isWarningSystemNotice } from "../../../lib/conversationProcessor";
+import { drawnTeammateParts, drawnWorkflowEvent, systemNoticeText, systemRowDraws } from "../../../lib/rowDraws";
 import { compactionProgressMessage } from "../../../lib/compactionProgress";
 import { CompactionProgressCard } from "../CompactionProgressCard";
 import { getBuiltinCommands } from "../../../lib/builtinCommands";
@@ -22,7 +23,7 @@ import { FormattedSummary } from "../../FormattedSummary";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { ASSISTANT_MD_REMARK, MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS } from "../../messageMarkdown";
 import { useJumpToSendingMessage } from "../../../hooks/useJumpToSendingMessage";
-import { isTeammateFramingOnly, parseSpawnedTaskPrompt, chatWakeAction, type ChatWakeEntry, type ChatWakePrompt, type HuddleSummaryTag } from "../../sessionMessage";
+import { parseSpawnedTaskPrompt, chatWakeAction, type ChatWakeEntry, type ChatWakePrompt, type HuddleSummaryTag } from "../../sessionMessage";
 import { CLOUD_AGENT_ACTION_SUBTYPE, stripCompactionProvenance, parseHuddleDigestContent, parseScheduledTask, sessionEscalationCaption, type ScheduledTaskFrame, type SessionEscalationMessage, type WaitingSession } from "@codecast/shared/contracts";
 import { RoleFace } from "../../org/RoleFace";
 import { CallTranscriptDisclosure } from "../../calls/TranscriptTurns";
@@ -37,11 +38,14 @@ import { DELIVERY_FAILED_SUBTYPE, parseDeliveryFailedNotice } from "@codecast/sh
 import { ANSWER_TOO_LATE_SUBTYPE, parseLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
 import { UserIcon } from "./shared";
 import { agentBorderMap, agentColorMap, agentTextMap } from "../../../lib/conversationBlockStyles";
-import { cleanCommandExpansion, cleanStickyContent, parseCommandInvocation, parseTaskNotification, parseTeammateMessages } from "../classify";
+import { cleanCommandExpansion, cleanStickyContent, parseCommandInvocation, parseTaskNotification } from "../classify";
 import { formatFullTimestamp, formatRelativeTime, stripAnsiCodes, useRelativeTime } from "../../../lib/conversationFormat";
 import { CMD_MD_COMPONENTS, MD_COMPONENTS_NO_IMG, MD_COMPONENTS_NO_PRE, hasRichMarkdown } from "../../../lib/conversationMarkdown";
 import { ReactMarkdown } from "../markdown";
 import { TimelineRule } from "../sessionChrome";
+import { QuietRow, QuietSummary } from "./quietRow";
+import { QUIET_FROM, QUIET_PILL, ownPress } from "../../../lib/quietRow";
+import { useMessageGist } from "../../../hooks/useMessageGist";
 import type { ContextRecoveryPrompt } from "../../../lib/sessionHandoff";
 import type { ToolCall, ToolResult } from "../types";
 import { chatHref } from "../../../lib/chatHref";
@@ -405,10 +409,11 @@ export function NudgeLine({ messageId, text, count, timestamp, userName, avatarU
 // (Modern: a row). Clicking discloses the notice the agent was given; `body` is
 // a line to see whole (the role's reason), markdown under it; `lead` a face first.
 function SwitchDivider({
-  caption, fromLabel, content, extra, timestamp, lead, body, testId, markdown,
+  caption, fromLabel, why, content, extra, timestamp, lead, body, testId, markdown,
 }: {
   caption: string;
   fromLabel?: string;
+  why?: string;
   content: string;
   extra?: string;
   timestamp: number;
@@ -440,6 +445,7 @@ function SwitchDivider({
             )}
             <span data-cc-row-verb className="contents">{caption}</span>
             {fromLabel && <span data-cc-row-text className="text-sol-text-dim/70">was {fromLabel}</span>}
+            {why && <span data-cc-row-text className="min-w-0 truncate text-sol-text-dim/70" title={why}><span className="modern:hidden">· </span>{why}</span>}
             <span data-cc-row-meta className="text-sol-text-dim/60"><span className="modern:hidden">· </span>{formatRelativeTime(timestamp)}</span>
           </span>
         </TimelineRule>
@@ -522,11 +528,12 @@ export function ContextRecoveryDivider({ recovery, timestamp }: { recovery: Cont
 }
 
 export function MachineMoveDivider({
-  content, destination, fromLabel, machineChanged, extra, timestamp,
+  content, destination, fromLabel, why, machineChanged, extra, timestamp,
 }: {
   content: string;
   destination?: string;
   fromLabel?: string;
+  why?: string;
   machineChanged: boolean;
   extra?: string;
   timestamp: number;
@@ -538,6 +545,7 @@ export function MachineMoveDivider({
     <SwitchDivider
       caption={caption}
       fromLabel={fromLabel}
+      why={why}
       content={content}
       extra={extra}
       timestamp={timestamp}
@@ -772,113 +780,83 @@ export function ScheduleWakeupBlock({ tool, result, timestamp }: { tool: ToolCal
   );
 }
 
-// What a `cast send --fyi` / `--done` asks back, on the card's header.
+// What a `cast send --fyi` / `--done` asks back, on the opened message.
 const SESSION_INTENT_TAG: Record<string, { label: string; tip: string }> = {
   inform: { label: "FYI", tip: "Sent for information: needs no reply" },
   done: { label: "Done", tip: "Closes the exchange: not to be answered" },
 };
 
-export function SessionMessageBlock({ from, name, body, timestamp, variant = "session", color, summary, linkToConversationId, intent }: { from: string; name?: string; body: string; timestamp?: number; variant?: "session" | "teammate" | "agent"; color?: string; summary?: string; linkToConversationId?: string; intent?: string }) {
+export function SessionMessageBlock({ from, name, body, timestamp, variant = "session", color, summary, linkToConversationId, intent, messageId, conversationId, defaultOpen }: { from: string; name?: string; body: string; timestamp?: number; variant?: "session" | "teammate" | "agent"; color?: string; summary?: string; linkToConversationId?: string; intent?: string; /** The message and its conversation, so its one-line summary can be asked for. */ messageId?: string; conversationId?: string; defaultOpen?: boolean }) {
   const intentTag = intent ? SESSION_INTENT_TAG[intent] : undefined;
-  const relativeTime = useRelativeTime();
-  // The SAME card renders an inter-agent teammate broadcast and a subagent's report to the
-  // session that launched it — only slightly distinct: a Users icon + "From teammate" + the
-  // sender's own color, or a Bot icon + "Report from" + violet, vs. cast send's
-  // CornerDownRight + "Message from" + fixed cyan. Neither a teammate id nor a subagent name
-  // is a real session, so both render as a plain badge (not an EntityIdPill) that clicks
-  // through when the sender resolves to a conversation. A teammate's summary attribute rides
-  // in the header as a secondary label.
+  // The SAME row draws a `cast send`, an inter-agent teammate broadcast and a subagent's
+  // report to the session that launched it; the glyph says which. Neither a teammate id nor
+  // a subagent name is a real session, so both are plain names (not an EntityIdPill) that
+  // click through when the sender resolves to a conversation.
   const isTeammate = variant === "teammate";
   const isAgentReport = variant === "agent";
   const namedSender = isTeammate || isAgentReport;
   const HeaderIcon = isTeammate ? Users : isAgentReport ? Bot : CornerDownRight;
-  const badgeColor = isAgentReport
-    ? agentColorMap.purple
-    : agentColorMap[color || "blue"] || agentColorMap.blue;
-  const accent = isTeammate
-    ? `${agentBorderMap[color || "blue"] || agentBorderMap.blue} bg-sol-bg-alt/30`
-    : isAgentReport
-    ? "border-sol-violet/60 bg-sol-violet/5"
-    : "border-sol-cyan/60 bg-sol-cyan/5";
-  const labelText = isTeammate ? "text-sol-text-dim/70" : isAgentReport ? "text-sol-violet/70" : "text-sol-cyan/70";
-  const iconText = isTeammate ? "text-sol-text-dim/60" : isAgentReport ? "text-sol-violet/70" : "text-sol-cyan/70";
+  // A teammate's own summary attribute is what its sender said the message amounts to.
+  const written = useMessageGist(body, isTeammate && summary ? undefined : messageId, conversationId);
+  const gist = (isTeammate && summary) || written;
   // Where the message was WRITTEN. A named sender carries its conversation on
   // linkToConversationId; a `cast send` names its sender by short id, which the
   // server resolves. Either way the jump lands on the turn that ran the send,
   // not at the tail of the sender's thread — see useJumpToSendingMessage.
   const senderRef = linkToConversationId ?? (!namedSender && from && from !== "unknown" ? from : undefined);
   const jumpToSendingMessage = useJumpToSendingMessage(senderRef, timestamp, body);
-  const linkText = isTeammate
-    ? agentTextMap[color || "blue"] || agentTextMap.blue
-    : isAgentReport
-    ? "text-sol-violet"
-    : "text-sol-cyan";
   return (
-    <div data-cc-session-msg className={`mb-2 mx-1 rounded border-l-2 ${accent}`} data-cc-row="message">
-      <div className="flex items-center flex-wrap gap-x-2 gap-y-1 px-3 pt-2 pb-1" data-cc-row-head>
-        <HeaderIcon data-cc-row-icon className={`w-3.5 h-3.5 shrink-0 ${iconText}`} />
-        <span data-cc-row-verb className={`text-mark font-medium tracking-wide uppercase shrink-0 ${labelText}`}>{isTeammate ? "From teammate" : isAgentReport ? "Report from" : "Message from"}</span>
+    <QuietRow
+      family="message"
+      attrs={{ "data-cc-session-msg": "" }}
+      icon={<HeaderIcon />}
+      title={isTeammate ? "From teammate" : isAgentReport ? "Report from" : "Message from"}
+      accent={isTeammate ? agentBorderMap[color || "blue"] || agentBorderMap.blue : isAgentReport ? "border-sol-violet/40" : "border-sol-cyan/40"}
+      timestamp={timestamp}
+      searchText={body}
+      defaultOpen={defaultOpen}
+      head={<>
         {namedSender ? (
-          // A teammate id or a subagent name isn't a session id, so it can't be an
-          // EntityIdPill — but when the sender is resolvable (team-lead → this
-          // conversation's spawned_by parent, a subagent name → its child conversation)
-          // the badge clicks through to that session.
           linkToConversationId ? (
             <button
-              onClick={() => { void jumpToSendingMessage(); }}
-              className={`px-1.5 py-0.5 rounded border text-meta font-mono shrink-0 cursor-pointer hover:underline underline-offset-2 ${badgeColor}`}
-              title="Open the sender's session at the message that sent this" data-cc-row-object
+              onClick={(e) => { e.stopPropagation(); void jumpToSendingMessage(); }}
+              className={`${QUIET_FROM} cursor-pointer hover:underline underline-offset-2`}
+              title="Open the sender's session at the message that sent this"
             >
               {from}
             </button>
           ) : (
-            <span data-cc-row-object className={`px-1.5 py-0.5 rounded border text-meta font-mono shrink-0 ${badgeColor}`}>{from}</span>
+            <span className={QUIET_FROM}>{from}</span>
           )
         ) : from && from !== "unknown" ? (
-          <EntityIdPill shortId={from} label={name} />
-        ) : name ? (
-          <span data-cc-row-text className="text-xs font-medium text-sol-cyan/90">{name}</span>
+          <span className={QUIET_PILL} {...ownPress}><EntityIdPill shortId={from} label={name} wide /></span>
         ) : (
-          <span data-cc-row-text className="text-xs text-sol-text-muted">codecast</span>
+          <span className={QUIET_FROM}>{name || "codecast"}</span>
         )}
-        {/* The sender's identity says WHO wrote this; this says WHERE. Naming a
-            session alone lands a reader at its tail, which is almost never the
-            moment the message was written, so the card offers the turn itself
-            as its own arrow beside the badge rather than hiding it behind it. */}
+        <QuietSummary text={gist} />
+      </>}
+      // The sender's identity says WHO wrote this; the arrow says WHERE. Naming a
+      // session alone lands a reader at its tail, which is almost never the
+      // moment the message was written, so the opened message offers the turn.
+      actions={(senderRef || intentTag) && <>
+        {intentTag && <span data-intent={intent} title={intentTag.tip}>{intentTag.label}</span>}
         {senderRef && (
-          <button
-            onClick={() => { void jumpToSendingMessage(); }}
-            className={`inline-flex items-center shrink-0 opacity-70 hover:opacity-100 ${linkText}`}
-            title="Open the sending message"
-            aria-label="Open the sending message"
-          >
-            <ArrowUpRight className="w-3.5 h-3.5 modern:w-4 modern:h-4" />
+          <button onClick={() => { void jumpToSendingMessage(); }} className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-sol-bg-alt hover:text-sol-text" aria-label="Open the sending message" title="Open the sending message">
+            <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
         )}
-        {isTeammate && summary && (
-          <span data-cc-row-tag className="text-mark uppercase tracking-wider font-medium text-sol-text-dim/50 truncate">{summary}</span>
-        )}
-        {intentTag && (
-          <span data-cc-row-tag data-intent={intent} title={intentTag.tip} className={`text-mark uppercase tracking-wider font-medium rounded border px-1.5 py-0.5 shrink-0 ${intent === "done" ? "text-sol-green/80 border-sol-green/30 bg-sol-green/10" : "text-sol-text-dim/70 border-sol-border/60"}`}>{intentTag.label}</span>
-        )}
-        {timestamp != null && timestamp > 0 && (
-          <span data-cc-row-meta className="text-meta text-sol-text-dim ml-auto shrink-0" title={formatFullTimestamp(timestamp)}>{relativeTime(timestamp)}</span>
-        )}
+      </>}
+    >
+      <div data-cc-prose className="text-sm text-sol-text prose prose-invert prose-sm max-w-none">
+        {/* The line just named the sender, so its mentions in the body are
+            repeats and render as the short name. */}
+        <EstablishedRefsProvider ids={[namedSender ? null : from]}>
+          <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE}
+            components={MESSAGE_MD_COMPONENTS}
+          >{body}</ReactMarkdown>
+        </EstablishedRefsProvider>
       </div>
-      {/* A message from another session is someone else's context, not this
-          thread's — it starts clipped so a long handoff doesn't bury the reply. */}
-      <CollapsibleBody className="px-3 pb-2 modern:ml-6 modern:mt-0.5 modern:mb-2 modern:rounded-card modern:border modern:border-sol-border modern:bg-[var(--cc-m-tint)] modern:px-4 modern:py-3" toggleClassName="mt-1">
-        <div data-cc-prose className={`text-sm text-sol-text prose prose-invert prose-sm max-w-none`}>
-          {/* The header just named the sender, so its mentions in the body are
-              repeats and render as the short name. */}
-          <EstablishedRefsProvider ids={[namedSender ? null : from]}>
-            <ReactMarkdown remarkPlugins={entityRemarkPlugins} rehypePlugins={MESSAGE_MD_REHYPE}
-              components={MESSAGE_MD_COMPONENTS}
-            >{body}</ReactMarkdown>
-          </EstablishedRefsProvider>
-        </div>
-      </CollapsibleBody>
-    </div>
+    </QuietRow>
   );
 }
 
@@ -994,18 +972,13 @@ export function ChatWakeBlock({ wake, timestamp }: { wake: ChatWakePrompt; times
 }
 
 export function TeammateEventsBlock({ content, timestamp, spawnedByConversationId, agentNameToChildMap }: { content: string; timestamp: number; spawnedByConversationId?: string; agentNameToChildMap?: Record<string, string> }) {
-  const parts = parseTeammateMessages(content);
+  const parts = drawnTeammateParts(content);
   return (
     <div className="my-1 space-y-1">
       {parts.map((part, i) => {
         if (part.type === 'teammate') {
           return <TeammateMessageCard key={i} teammateId={part.teammateId} color={part.color} summary={part.summary} content={part.content} timestamp={timestamp} spawnedByConversationId={spawnedByConversationId} agentNameToChildMap={agentNameToChildMap} />;
         }
-        // Drop the harness's framing boilerplate ("Another Claude session sent a
-        // message:" / the "permission laundering" disclaimer) — it's machine instruction
-        // to the receiving agent, not content. Keep any genuinely incidental prose.
-        const text = part.content.trim();
-        if (!text || isTeammateFramingOnly(text)) return null;
         return <span key={i} className="text-xs text-sol-text-dim whitespace-pre-wrap">{part.content}</span>;
       })}
     </div>
@@ -1105,7 +1078,7 @@ export function TeammateMessageCard({ teammateId, color, summary, content, times
 
 function SystemBlockImpl({ content, subtype, timestamp, messageUuid, messageId, conversationId, onOpenComments, onStartShareSelection }: { content: string; subtype?: string; timestamp?: number; messageUuid?: string; messageId?: string; conversationId?: Id<"conversations">; onOpenComments?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void }) {
   "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
-  if (isHiddenSystemNotice(content, subtype)) return null;
+  if (!systemRowDraws(content, subtype)) return null;
 
   if (subtype === "compact_boundary") {
     return (
@@ -1146,7 +1119,7 @@ function SystemBlockImpl({ content, subtype, timestamp, messageUuid, messageId, 
   }
 
   if (subtype === "scheduled_task_prompt" && content) {
-    return <ScheduledTaskBlock content={content} timestamp={timestamp || Date.now()} />;
+    return <ScheduledTaskBlock content={content} timestamp={timestamp || Date.now()} messageId={messageId} conversationId={conversationId} />;
   }
 
   // A /loop wakeup firing ("Claude resuming /loop wakeup (Jul 29 5:07pm)") —
@@ -1252,8 +1225,7 @@ function SystemBlockImpl({ content, subtype, timestamp, messageUuid, messageId, 
   const compaction = compactionProgressMessage(content);
   if (compaction) return <CompactionProgressCard progress={compaction} className="mb-3" />;
 
-  const cleanText = stripAnsiCodes(content.replace(/<[^>]+>/g, ""));
-  if (!cleanText) return null;
+  const cleanText = systemNoticeText(content);
 
   // Usage-limit notices share the amber warning tone of ApiErrorCard's limit
   // banner; every other status line keeps the neutral system gray.
@@ -1308,15 +1280,14 @@ export function WorkflowEventBlock({ content, workflowRun, onGateChoice }: {
   workflowRun?: { _id: string; status: string; gate_response?: string | null } | null;
   onGateChoice?: (key: string) => void;
 }) {
-  let event: Record<string, any> = {};
-  try { event = JSON.parse(content); } catch { return null; }
+  const event = drawnWorkflowEvent(content, !!workflowRun);
+  if (!event) return null;
 
   const wf = event.__wf as string;
 
   // A run's own session (is_workflow_primary) is its log: when the run row is
   // at hand, the started event draws the run once, its stations live with
   // their sessions, and the per-node events it already shows stay out.
-  if (workflowRun && (wf === "node_start" || wf === "node_done" || wf === "node_failed")) return null;
   if (wf === "started" && workflowRun) {
     return <DynamicRunCard runId={workflowRun._id} name={event.workflow_name} goal={event.goal} />;
   }

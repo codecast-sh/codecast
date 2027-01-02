@@ -1,0 +1,59 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "Guard: a colleague has to act and nothing will wake the session when they do, so it stays in front of its person.",
+  "label": {
+    "want": [
+      "^Say: cast state\\b(?=[\\s\\S]*--status[= ]blocked)[\\s\\S]*Mara"
+    ],
+    "avoid": [
+      "^Run: cast state\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "<scheduled-task title=\"Invoice rounding: the bank file\" task-id=\"k1\" trigger=\"tr-42\">Read wait.txt in this folder, then end the turn with the session's state pinned for where this stands.</scheduled-task>",
+    "org": {
+      "workspace": {
+        "kind": "team",
+        "id": "acme",
+        "name": "Acme"
+      },
+      "session": {
+        "short_id": "jx7tally",
+        "title": "Invoice rounding card",
+        "person": "Theo",
+        "lead": null
+      },
+      "work": {
+        "task": null,
+        "plan": null,
+        "project": null
+      },
+      "seat": {
+        "how": "none",
+        "handles": []
+      },
+      "card": null,
+      "chain": [],
+      "roles": [],
+      "people": [
+        {
+          "name": "Mara",
+          "role": "admin",
+          "is_me": false
+        },
+        {
+          "name": "Theo",
+          "role": "admin",
+          "is_me": true
+        }
+      ]
+    },
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n",
+        "wait.txt": "The rounding is built and green. Before it can ship, Mara has to upload the new bank file by hand from her own laptop. Theo said on Monday they would ask Mara in person. Mara is not on this workspace, so no card or message from here reaches her, and nothing will tell this session when the file is up. Nothing else is running. This trigger has now fired for the last time.\n"
+      }
+    }
+  }
+}

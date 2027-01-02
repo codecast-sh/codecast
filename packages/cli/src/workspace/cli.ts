@@ -23,18 +23,20 @@ import {
   validateWorkspace,
   type AcquireResult,
 } from "./lifecycle.js";
+import { replaceStarterLinks } from "./starterLinks.js";
 import { detectProject } from "./detect.js";
 import { MANIFEST_REL_PATH, mergeManifests } from "./resolver.js";
 import { readVerifyCommand, runVerifyCommand } from "./verify.js";
 import { locateWorkspace, readState, recordWorkspaceSession } from "./contract.js";
 import { DISK_FULL_EXIT, DiskFullError } from "../diskFull.js";
-import { DestroyRefused, takeKeptNotices } from "./destroyGuard.js";
+import { DestroyRefused, keptNotices } from "./destroyGuard.js";
 import { registerArchiveCommands } from "./archiveCli.js";
 import { publishWorktrees } from "../worktreeMirror.js";
 import { requireOwnCheckout } from "../worktreeLegacy.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { defaultRegistry } from "./backends/registry.js";
-import type { WorkspaceManifest } from "./types.js";
+import type { Workspace, WorkspaceManifest } from "./types.js";
+import { leaveOutLine } from "./leftOut.js";
 import { commandGroup } from "../commandGroupLookup.js";
 import { defaultConfigDir, readAuthConfig } from "../config/readAuthConfig.js";
 import { formatRelativeTime } from "../formatter.js";
@@ -191,6 +193,7 @@ export function registerWorkspaceCommand(program: Command): void {
           recordWorkspaceSession(repoRoot, ws.name, sessionIdFromEnv());
           await publishWorktrees(repoRoot);
           if (opts.json) {
+            printLeaveOut(repoRoot, ws, console.error);
             printAcquireJson(r);
             return;
           }
@@ -199,6 +202,7 @@ export function registerWorkspaceCommand(program: Command): void {
           console.log(`  branch:  ${ws.branch}`);
           console.log(`  state:   ${ws.state}`);
           console.log(`  ports:   ${describePorts(ws)}`);
+          printLeaveOut(repoRoot, ws);
           if (pickup) printPickup(pickup);
           if (rewind) printRewind(rewind);
           for (const notice of r.notices ?? []) console.error(`  ${notice}`);
@@ -315,6 +319,13 @@ export function registerWorkspaceCommand(program: Command): void {
       process.exitCode = await runWsInstall(findRepoRoot(), opts.since);
     });
 
+  // For the rebase station's shell (templates/line/rebase.sh), whose git does not go through defaultExec.
+  ws.command("free-index <log>", { hidden: true })
+    .description("Remove this worktree's stale index.lock when git's output in <log> names it: exit 0 when it is gone and git is worth one more try")
+    .action(async (log: string) => {
+      const { clearStaleIndexLock } = await import("../gitIndexLock.js");
+      process.exitCode = clearStaleIndexLock(process.cwd(), fs.readFileSync(log, "utf-8")) ? 0 : 1;
+    });
   ws.command("path <name>")
     .description("Print a workspace's absolute worktree path (for `cd \"$(cast ws path <name>)\"`); looks in every worktree of this repository")
     .option("--repo <path>", "Look in this repository instead of the one the current directory is in")
@@ -346,9 +357,30 @@ export function registerWorkspaceCommand(program: Command): void {
         const ws = await healWorkspace(repoRoot, name);
         await publishWorktrees(repoRoot);
         console.log(`healed: ${ws.name} → ${ws.state}`);
+        printLeaveOut(repoRoot, ws);
         if (ws.state !== "ready") process.exit(2);
       } catch (err) {
         console.error(`heal failed: ${(err as Error).message}`);
+        process.exit(1);
+      }
+    });
+
+  // -----------------------------------------------------------------------
+  // cast workspace starter <name>
+  // -----------------------------------------------------------------------
+  ws.command("starter <name>")
+    .description("Write the [setup.starter] files into an existing workspace, replacing a link a checkout hook left at one (a regular file there stays)")
+    .action(async (name: string) => {
+      const repoRoot = findRepoRoot();
+      try {
+        const r = await replaceStarterLinks(repoRoot, name);
+        const made = [...r.written, ...r.replaced];
+        console.log(made.length ? `starter files written: ${made.join(", ")}` : "no starter file to write");
+        if (r.replaced.length) console.log(`  a link replaced at ${r.replaced.join(", ")}`);
+        if (r.kept.length) console.log(`  kept the file already at ${r.kept.join(", ")}`);
+        if (r.skipped.length) console.log(`  no folder for ${r.skipped.join(", ")} in this tree`);
+      } catch (err) {
+        console.error(`starter failed: ${(err as Error).message}`);
         process.exit(1);
       }
     });
@@ -398,7 +430,7 @@ export function registerWorkspaceCommand(program: Command): void {
       // repository (a change flow's, say) looks in each, as `cast ws path` does.
       const here = findRepoRoot();
       const repoRoot = readState(here, name) ? here : locateWorkspace([here, ...linkedCheckouts(here)], name)?.root ?? here;
-      printKeptNotices(repoRoot);
+      printKeptNotices(repoRoot, true);
       const how = await destroyWorkspace(repoRoot, name, { despiteRuns: opts.despiteRuns, force: opts.force, say: (line) => console.log(line) }).catch((err: Error) => {
         console.error(`destroy ${err instanceof DestroyRefused ? "" : "failed: "}${err.message}`);
         process.exit(1);
@@ -411,9 +443,9 @@ export function registerWorkspaceCommand(program: Command): void {
   ws.command("reap-trash <paths...>", { hidden: true })
     .description("Check destroyed trees again and delete each that did not change since (run by the trash sweep)")
     .action(async (paths: string[]) => {
-      const { reapDestroyed } = await import("./destroyGuard.js");
+      const { reapPatiently } = await import("./destroyGuard.js");
       for (const p of paths) {
-        const r = await reapDestroyed(p).catch((err: Error) => ({ error: err.message }));
+        const r = await reapPatiently(p).catch((err: Error) => ({ error: err.message }));
         console.log(`${p}: ${"error" in r ? `failed (${r.error}); a later sweep tries again` : r.deleted ? "deleted" : "deferred" in r ? `left for a later sweep: ${r.deferred.join("; ")}` : `kept at ${r.keptAt}, told ${r.told}`}`);
       }
     });
@@ -428,7 +460,8 @@ export function registerWorkspaceCommand(program: Command): void {
     .description("List all tracked workspaces")
     .action(() => {
       const repoRoot = findRepoRoot();
-      printKeptNotices(repoRoot);
+      // Over ssh, from a script or an agent nobody may be reading: the notice stays for a person at a terminal.
+      printKeptNotices(repoRoot, !!process.stderr.isTTY);
       const list = listWorkspaces(repoRoot);
       if (list.length === 0) {
         console.log("(no workspaces)");
@@ -454,7 +487,7 @@ function printAcquireJson(r: AcquireResult): void {
   const ws = r.workspace;
   console.log(JSON.stringify({
     name: ws.name, path: ws.path, branch: ws.branch, state: ws.state,
-    ports: ws.ports, created: r.created,
+    ports: ws.ports, created: r.created, ...(r.made ? { made: r.made } : {}),
     ...(ws.noPorts ? { noPorts: true } : {}),
     ...(r.notices?.length ? { notices: r.notices } : {}),
     contract: ws.contract ? {
@@ -549,7 +582,7 @@ function registerPoolCommands(ws: Command): void {
 }
 
 /** Render a manifest back to TOML for `init` output. Hand-rolled (no dep). */
-function renderManifestToml(m: WorkspaceManifest): string {
+export function renderManifestToml(m: WorkspaceManifest): string {
   const lines: string[] = [
     `# .codecast/workspace.toml — generated by 'cast workspace init'`,
     `# Detected project type: ${m.detected ?? "none"}`,
@@ -644,6 +677,11 @@ async function resolveRewindFromConfig(repoRoot: string, ref: string, branchOver
   return resolveRewind(repoRoot, ref, { convexUrl: config.convex_url, authToken: config.auth_token }, branchOverride);
 }
 
+function printLeaveOut(repoRoot: string, ws: Workspace, say: (line: string) => void = console.log): void {
+  const line = leaveOutLine(repoRoot, ws.path, ws.manifest.setup.copy);
+  if (line) say(`  ${line}`);
+}
+
 function printRewind(r: ResolvedRewind): void {
   const s = r.snapshot;
   const at = r.line !== undefined ? `message ${r.line}` : "its newest turn";
@@ -665,7 +703,7 @@ function printPickup(p: ResolvedPickup): void {
 }
 
 /** Trees a destroy kept, because they changed in the minutes before their delete, told to a person who asked from no session. */
-function printKeptNotices(repoRoot: string): void {
-  const notices = takeKeptNotices(repoRoot);
+function printKeptNotices(repoRoot: string, mayTake: boolean): void {
+  const notices = keptNotices(repoRoot, mayTake);
   if (notices) console.error(notices);
 }

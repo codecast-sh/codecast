@@ -1,6 +1,6 @@
 import type { Device } from "./deviceRow";
 import { cloudHostManaged, cloudHostRetired, cloudPlacementFor, deviceDisplayName, isReservedDevice, type CloudHostReport, type CloudStartFrom } from "@codecast/shared/contracts";
-import { defaultMachineId, intendedMachineId, projectCheckoutOn, type MachineCandidate } from "./machinePicker";
+import { defaultMachineId, intendedMachineId, projectCheckoutOn, projectOfPath, type MachineCandidate } from "./machinePicker";
 import { compactAge } from "./threadState";
 import { launchClaudeProfilePick } from "@codecast/shared/contracts/claudeProfileLook";
 
@@ -168,6 +168,22 @@ export function firstServableProject<T extends { path: string; checkouts?: strin
   selectedDeviceId: string | null,
 ): T | undefined {
   return projects.find((p) => !p.suggested && !routeProjectPick(devices, p, { selectedDeviceId }).moved) ?? projects[0];
+}
+
+/**
+ * Where the phone's sheet opens under a filter down to one project
+ * (filteredProjectPath): routed as a hand pick of it is, so the folder is the
+ * intended machine's own checkout, or the machine moves to one that has it.
+ */
+export function routeFilteredProject(
+  devices: Candidate[],
+  projects: ReadonlyArray<{ path: string; checkouts?: string[] }>,
+  filterPath: string | null | undefined,
+  opts: SelectionOpts & { pickedDeviceId: string | null },
+): ProjectRoute | null {
+  const project = projectOfPath(filterPath, projects);
+  if (!project) return null;
+  return routeProjectPick(devices, project, { ...opts, selectedDeviceId: opts.pickedDeviceId ?? intendedMachineId(devices, { ...opts, projectPath: null }) });
 }
 
 export type MachineSelection = { pickedDeviceId: string | null; cloudMode: boolean };

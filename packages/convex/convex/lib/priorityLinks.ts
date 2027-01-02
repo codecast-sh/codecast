@@ -152,8 +152,7 @@ export async function pathsOf(ctx: Ctx, p: Priority, now: number): Promise<{ cri
  * Bring a priority in line with its work path (shared pathStatus): its counts,
  * and its status. Its work stopped: done at the time it stopped (and a done
  * one's time moves when an item that finished later joins it), or, when its
- * priority session runs it (lib/prioritySessionGate sessionRun: its OWNER in
- * the rollout, never whoever moved the task, and it has its session),
+ * orchestrator runs it (lib/prioritySessionGate sessionRun: a live one),
  * evaluating, its session told and woken (tellFromServer, kind settle) once per
  * entry. Back to active when work is back in flight, which clears its next
  * check (`check_at`); both keep its place, so one that comes back to active is

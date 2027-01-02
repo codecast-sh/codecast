@@ -28,10 +28,12 @@ import {
   type VisibilityChangeMode,
 } from "../../lib/teamVisibility";
 import { modernButton } from "../ui/modernLook";
+import { HideAllReview } from "./ChangesStay";
 
 /** The one control for "how much does this team see of my sessions". A menu
  *  whose items say what each level means, so the choice explains itself at the
- *  moment it is made. Lowering applies at once. Raising asks one question
+ *  moment it is made. Lowering applies at once; Hidden first lists the
+ *  changes the team keeps, when there are any. Raising asks one question
  *  first: only new sessions, or everything, because a raise opens past
  *  sessions teammates could not read before. */
 export function TeamVisibilityControl({ team }: { team: TeamSharingFacts }) {
@@ -39,6 +41,7 @@ export function TeamVisibilityControl({ team }: { team: TeamSharingFacts }) {
   const current = currentMembershipVisibility(team);
   const currentOption = teamVisibilityOption(current);
   const [raiseTo, setRaiseTo] = useState<TeamVisibilityLevel | null>(null);
+  const [hiding, setHiding] = useState(false);
 
   const apply = (level: TeamVisibilityLevel, mode: VisibilityChangeMode) => {
     setTeamMembershipVisibility(String(team._id), level, mode);
@@ -56,6 +59,7 @@ export function TeamVisibilityControl({ team }: { team: TeamSharingFacts }) {
       setRaiseTo(level);
       return;
     }
+    if (level === "hidden") return setHiding(true);
     apply(level, "everything");
   };
 
@@ -97,6 +101,8 @@ export function TeamVisibilityControl({ team }: { team: TeamSharingFacts }) {
           })}
         </DropdownMenuContent>
       </DropdownMenu>
+
+      {hiding ? <HideAllReview team={{ _id: String(team._id), name: team.name }} onHide={() => apply("hidden", "everything")} onClose={() => setHiding(false)} /> : null}
 
       <Dialog open={raiseTo !== null} onOpenChange={(open) => !open && setRaiseTo(null)}>
         <DialogContent className="bg-sol-bg border-sol-border sm:max-w-lg">

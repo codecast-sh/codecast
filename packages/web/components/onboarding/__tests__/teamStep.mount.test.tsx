@@ -88,6 +88,7 @@ test("an unproven address is offered the code before any name, then sees the tea
   await type(document.querySelector("#teamName")!, "Acme Storage");
 
   await click("Email me a code");
+  expect(text()).toContain("signs you out on other devices");
   const code = document.querySelector("input[aria-label=Code]") as HTMLInputElement;
   // The code's form stands alone: nested, its Enter would create the team.
   expect(code.closest("form")!.querySelector("#teamName")).toBeNull();

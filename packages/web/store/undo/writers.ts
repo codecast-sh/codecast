@@ -253,12 +253,17 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
     "Written by setCallAgentFace and the speaker corrections (assignCallSpeaker, confirmCallSpeaker, moveCallLineSpeaker), which are never undoable.",
   myVoiceprint: "Written only by setVoiceIdEnabled and deleteMyVoiceprints, which delete voice samples and are never undoable.",
   myPhone: "Written only by startPhonePairing, unpairPhone and setPhoneTextKinds, which are never undoable.",
+  temporarySessions: "Written only by markTemporary, keepTemporary, deleteTemporaryNow and dismissTemporaryNotice, which are never undoable.",
+  temporarySettings: "Written only by setTemporaryIdle, which is never undoable.",
   orgPersonDetails:
     "Written by setOrgPersonProfile, whose spec carries an inverse with the prior about text; nothing else writes it.",
   anchors: "Written only by setAnchorCleanChat, which re-sends the seat its opening and is never undoable.",
   capabilityBindings: "Written only by bindCapability, a create; creates are never undoable.",
   checkouts: "Written only by askCheckout, which sends a message or files a finding and is never undoable.",
   deployProductions: "Written only by pauseProduction, liftProductionPause and rollbackProduction, which stop, start or roll back production and are never undoable.",
+  codeChanges:
+    "Written by updateCodeChange and linkCodeChangeTask, whose specs carry an inverse naming the prior words or task; dropCodeChange is never undoable.",
+  codeChangeDetails: "Written only by shareCodeChange and setObjectShareLink, sharing changes; never undoable.",
   decisionStacks:
     "Written by reorderStack and setStackPolicy, whose specs carry an inverse naming the prior order or policy; removeFromStack and the stack creates are never undoable.",
   handledDecisions:
@@ -289,7 +294,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   modObjects:
     "Written by createModObject, a create and never undoable, and updateModObject, whose spec carries an inverse naming the prior fields.",
   agentTasks:
-    "Owned triggers. triggerAction pause/resume, setTriggerInterval and editTrigger carry an inverse naming the opposite verb, the prior interval or the prior prompt and schedule; run now, cancel, reactivate and delete are never undoable.",
+    "Owned triggers. triggerAction pause/resume, setTriggerInterval, editTrigger and editTriggerChecked carry an inverse naming the opposite verb, the prior interval or the prior prompt and schedule; run now, cancel, reactivate and delete are never undoable.",
   foreignTriggers: "Triggers the viewer manages but does not own; the same verbs and inverses as agentTasks.",
   agentDefinitions: "Written only by deletes, which are never undoable.",
   teamKitItems: "Written only by shareToKit, a publish that creates the item, and removeKitItem, which uninstalls it on every machine; both never undoable.",
@@ -310,7 +315,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
     "A per-window view of the pictures of a call on public links; written only by deleteCallFrameShare, which takes a picture off its link and is never undoable.",
   roomKnocks:
     "Who is waiting at the door right now; written only by admitGuestKnock, denyGuestKnock and removeCallGuest, answers to a person at the door that are never undoable.",
-  teams: "Team create, delete and membership visibility are never undoable.",
+  teams: "Team create, delete, membership visibility and setVaultAdminsOnly (through a confirm) are never undoable.",
   teamMembers: "Only the viewer's own presence status writes it, a setting; never undoable.",
   bookmarks: "toggleBookmark's spec carries an inverse (the same toggle), which reaches the server as the toggle itself.",
   mcpConnections: "Written only by disconnectAgent, which revokes an outside agent's access (a delete); never undoable.",
@@ -326,7 +331,7 @@ export const LOCAL_ONLY_UNDO_KEYS: Record<string, string> = {
   workflowRuns: "Written only by respondToGate, a gate answer that resumes the run; never undoable.",
   currentUser: "Profile and preference settings; never undoable, and the undo binding ignores the key.",
   migrationBatches:
-    "Written only by startResourceOffload, cancelResourceOffload and retryMigrationBatch, which start, cancel or re-queue a migration batch on hosts; machine control is never undoable.",
+    "Written only by startResourceOffload, cancelResourceOffload, retryMigrationBatch, moveMigrationNow and startMovedSession, which start, cancel, re-queue or hurry a migration batch on hosts; machine control is never undoable.",
   opsSources:
     "Written by createOpsSource, removeOpsSource, setOpsSourceStatus, setOpsSourceProject and the replay import's start and stop: a create, a delete, a setting and a running job, none of them undoable.",
   opsGroups:

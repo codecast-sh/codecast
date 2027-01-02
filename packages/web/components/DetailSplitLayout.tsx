@@ -20,6 +20,7 @@ import { ModernDetailSplit } from "./nav/ModernDetailSplit";
 // Modern draws the list beside its open item when the pane is wide enough,
 // and closes along the trail (components/nav/ModernDetailSplit).
 export function DetailSplitLayout(props: {
+  /** Null when the item is opened on its own: it takes the whole pane. */
   list: ReactNode;
   /** List-root route that close (✕ / Esc) navigates back to with no trail. */
   closeHref: string;
@@ -48,7 +49,7 @@ function ClassicDetailSplit({
 
   return (
     <div className="relative h-full overflow-hidden">
-      <div className="h-full cq-container" inert={hasDetail}>{list}</div>
+      {list != null && <div className="h-full cq-container" inert={hasDetail}>{list}</div>}
       {hasDetail && (
         <div className="absolute inset-0 z-30 bg-sol-bg flex flex-col">
           <div ref={detailRef} className="flex-1 min-h-0">{children}</div>

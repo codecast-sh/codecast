@@ -152,11 +152,11 @@ export const webUpdate = mutation({
     if (args.color !== undefined) patch.color = args.color;
     if (args.team_id !== undefined) patch.team_id = args.team_id;
 
-    if (args.shared !== undefined) {
-      const teamId = (args.team_id ?? row.team_id) as any;
-      patch.shared =
-        args.shared === true && !!teamId && (await isTeamMember(ctx, userId, teamId));
-    }
+    // A view stays shared only with a team its owner is on, whatever this write names: one who left, or who names a
+    // team they are not in, changes a view of their own.
+    const teamId = (args.team_id ?? row.team_id) as any;
+    if (args.shared ?? row.shared) patch.shared = !!teamId && (await isTeamMember(ctx, userId, teamId));
+    else if (args.shared !== undefined) patch.shared = false;
     await ctx.db.patch(args.id, patch);
     return args.id;
   },

@@ -3,9 +3,8 @@
 // clear it, through the real answer path.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { makeFakeDb } from "./testDb";
 import { evaluate, settle } from "./changeApprovals";
-import { actionCtx, gh, github, HEAD, installation, MB, MECHANISM_TEXT, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
+import { approvalDb, actionCtx, gh, github, HEAD, installation, MB, MECHANISM_TEXT, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
 import { answerCore, withdrawCore } from "./sessionDecisions";
 
 useMockedGitHub();
@@ -42,7 +41,7 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
   };
   const people = [{ _id: "u_ashot", name: "Ashot" }, { _id: "u_jason", name: "Jason", github_username: "jason-gh" }];
   const budget = (cap = 100) => ({ _id: "b1", workspace: "team:team1", team_id: "team1", cap_usd: cap, month: new Date().toISOString().slice(0, 7), spent_usd: 0, held_usd: 0, by_purpose: { judge: 0, grouping: 0, call: 0 }, refused: 0, history: [], updated_at: 1 });
-  const world = (tables: Record<string, any[]> = {}) => makeFakeDb(structuredClone({
+  const world = (tables: Record<string, any[]> = {}) => approvalDb(structuredClone({
     // A fresh row: other tests' fake dbs patch the shared prRow in place.
     github_app_installations: [installation], pull_requests: [{ ...prRow, approval: undefined }], workflow_runs: [], change_approvals: [], users: people,
     // Ashot is the workspace's admin; Jason a member.
@@ -57,8 +56,8 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
   const NEXT = "c".repeat(40);
   const ctxOf = (db: any) => ({ db, scheduler: { runAfter: async () => {} } });
   /** A person answers a card through the real answer path (sessionDecisions.answerCore): on the web, or from a session. */
-  const answerAs = (db: any, card: any, userId: string, o: { session_id?: string; for_human?: boolean; answer_index?: number } = {}) =>
-    answerCore(ctxOf(db) as any, { userId: userId as any }, { decision_id: card.short_id, answer_index: o.answer_index ?? 0, ...(o.session_id ? { session_id: o.session_id } : {}), ...(o.for_human ? { for_human: true } : {}) });
+  const answerAs = (db: any, card: any, userId: string, o: { session_id?: string; for_human?: boolean; token?: boolean; answer_index?: number } = {}) =>
+    answerCore(ctxOf(db) as any, { userId: userId as any, signed_in: !o.token }, { decision_id: card.short_id, answer_index: o.answer_index ?? 0, ...(o.session_id ? { session_id: o.session_id } : {}), ...(o.for_human ? { for_human: true } : {}) });
 
   test("no judged file and not a mechanism goes green with no person; the model read the diff, its files and the repo's definition, never the title, body or commits", async () => {
     stubs();
@@ -245,6 +244,9 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
     const { finalizeAnswer } = await import("./sessionDecisions");
     await expect(finalizeAnswer(ctxOf(db) as any, db._tables.session_decisions.find((d: any) => d._id === card._id), { status: "dismissed" } as any, { kind: "user", id: "u_cam", user_id: "u_cam" as any }, { deliver: false })).rejects.toThrow("Only Ashot or Jason answers this approval card");
     stillOpen();
+    // Ashot's token with no session named: any agent on his machine could send it.
+    expect(await answerAs(db, card, "u_ashot", { token: true })).toEqual({ error: expect.stringContaining("press it on the web or the phone") });
+    stillOpen();
     // Ashot himself, on the web: the hold clears and the card closes.
     expect(await answerAs(db, card, "u_ashot")).not.toHaveProperty("error");
     expect(db._tables.pull_requests[0].approval.held).toBeUndefined();
@@ -328,6 +330,15 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
     await (settle as any)._handler(ctxOf(db), nextArgs);
     await (settle as any)._handler(ctxOf(db), nextArgs);
     expect(notice().map((n: any) => n.entity_id)).toEqual([`${REPO}#7@${HEAD}`, `${REPO}#7@${next}`]);
+  });
+
+  test("the no-session notice opens the change that holds the pull request, for a person who may read it", async () => {
+    const change = { _id: "ch4", short_id: "chg-4", user_id: "u_jason", workspace: "team:team1", title: "Reword the guide", source: "pr", repository: REPO, pr_number: 7, started_at: 1, created_at: 1, updated_at: 1 };
+    for (const [row, link, name] of [[change, "/changes/chg-4", "Reword the guide (chg-4)"], [{ ...change, workspace: "user:u_jason" }, `https://github.com/${REPO}/pull/7`, `${REPO}#7`]] as const) {
+      const db = heldWorld({ conversations: [], code_changes: [row] });
+      await (settle as any)._handler(ctxOf(db), heldArgs);
+      expect(db._tables.notifications).toEqual([expect.objectContaining({ recipient_user_id: "u_ashot", link, entity_id: `${REPO}#7@${HEAD}`, message: expect.stringContaining(`${name} waits for your approval`) })]);
+    }
   });
 
   test("a hold reaches past an unreadable pull request: the author's card approval never releases it, and the hold's card bars them (round 6, finding 1)", async () => {

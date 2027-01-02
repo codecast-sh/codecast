@@ -1,0 +1,26 @@
+{
+  "name": "title review-opening-by-id",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:review-opening-by-id"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "title:review-opening-by-id",
+    "title": "title review-opening-by-id"
+  },
+  "asOf": "2026-01-15T15:00:00.000Z",
+  "trigger": {
+    "type": "title"
+  },
+  "meta": {
+    "surface": "title",
+    "visibility": "public",
+    "snapshot": "fixtures/title/review-opening-by-id.json"
+  },
+  "judge": "the title says this is a review and names the sample booking tests or their invented guests, and carries no task, plan, session or pull request id",
+  "notes": null,
+  "tags": [],
+  "id": "0abe4ebc-768e-5cfe-9df3-73d749470516",
+  "createdAt": "2026-12-31T07:30:00.000Z"
+}

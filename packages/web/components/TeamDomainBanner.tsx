@@ -3,7 +3,7 @@ import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { Users, X } from "lucide-react";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { useInboxStore } from "../store/inboxStore";
 import { WorkEmailProof } from "./team/WorkEmailProof";
@@ -17,7 +17,7 @@ const DISMISS_FOR_MS = 7 * 24 * 60 * 60 * 1000;
  * a code. Dismissed for a week at a time.
  */
 export function TeamDomainBanner() {
-  const found = useQueryNoThrow(api.teamDiscovery.teamsForMyDomain, {}).data;
+  const found = useStoredQuery(api.teamDiscovery.teamsForMyDomain, {}).data;
   const dismissedAt = useInboxStore((s) => s.clientState.dismissed?.team_domain ?? 0);
   const dismiss = useInboxStore((s) => s.updateClientDismissed);
   const requestToJoin = useMutation(api.teamDiscovery.requestToJoin);

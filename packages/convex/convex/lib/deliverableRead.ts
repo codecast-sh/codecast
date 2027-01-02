@@ -32,6 +32,7 @@ type DeliverableConversation = ConversationSafetyState & {
   register_only?: boolean;
   ended_at?: number;
   start_queue_key?: number;
+  move_wait?: unknown;
 };
 
 export function canDaemonSeePendingMessage(
@@ -77,6 +78,8 @@ function canDeliverPendingMessage(
   // destination does not own it yet. Nobody delivers; the message waits as
   // pending and rides the resume on the destination once the fence clears.
   if ((conversation as any).migration) return false;
+  // A moved session whose old machine has not ended its agent yet: a delivery would start a second one beside it.
+  if (conversation.move_wait) return false;
   // A session waiting in the work queue (workQueue.ts) has not started, and a
   // delivery would bring it up past the queue. Its messages wait as pending
   // and deliver once the drain starts it.
@@ -186,9 +189,9 @@ async function readDeliverable(
   // slice re-fires the reactive query as rows leave "pending", so a deep backlog
   // drains in waves instead of wedging.
   //
-  // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
+  // This device's and unowned conversations' rows are read first, by the device each is stamped for (target_device_id):
   // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
-  // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
+  // account-wide reads still find rows from before the stamp, or moved before it followed the session (lib/queueWait.ts). At most 400 rows.
   // A full device read adds the oldest row of up to 50 more sessions past spreadAfter and the 12 newest rows people
   // sent (at most 462 rows); each row carries spread_next, where that walk stopped, to pass back as spread_after.
   // The lookups for each session's front row at the end stop once the whole read reaches DELIVERABLE_READ_BYTES.
@@ -234,7 +237,7 @@ async function readDeliverable(
     }
   }
   // Every scan above is capped by insertion order, so a session's front row can lie outside all of them: moved to the
-  // front (queue_at), queued before the device stamp, or queued for a device the session has left. Each session asks for
+  // front (queue_at), queued before the device stamp, or stamped for a device the session left before the stamp followed it. Each session asks for
   // a row ahead of the first moved and the first unmoved row it already has, so one that has its front reads nothing.
   let bytes = 0;
   for (const doc of [...reads.flat(), ...recentHuman, ...spread, ...await Promise.all(conversations.values())]) bytes += readBytes(doc);

@@ -2,7 +2,7 @@
 // A problem opens titled after its first finding, and a line run's refine
 // station retitles it after what it read. Findings then leave (judged again,
 // moved, merged) and others join, until none of the findings a title was
-// written from is still on it: ct-59239 kept "The 30 September email to Sefi
+// written from is still on it: ct-59239 kept "The 30 September email to Runa
 // ..." over eleven calls that quote a fee percentage, ct-59328 a recap-email
 // title over two calls that close on a date. Such a problem is renamed from
 // the findings on it now, by one call charged to the team's grouping budget.

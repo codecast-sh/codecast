@@ -88,6 +88,17 @@ export function selfUpdateBeatPatch(row: Row | null | undefined, beat: Beat): Pa
   return patch;
 }
 
+/**
+ * Whether the machine's daemon keeps a session on its trigger's pin (devices.run_pins). Only the full beat says so, and
+ * the command poll beats without it, so silence clears it only from a daemon older than the one that said it: a machine
+ * moved back to an earlier release.
+ */
+export function runPinsBeatPatch(row: { run_pins?: boolean; cli_version?: string } | null | undefined, beat: { version: string; run_pins?: boolean }): { run_pins?: boolean } {
+  if (beat.run_pins) return row?.run_pins ? {} : { run_pins: true };
+  const back = !!row?.run_pins && !!row.cli_version && isRelease(row.cli_version) && isRelease(beat.version) && compareVersions(beat.version, row.cli_version) < 0;
+  return back ? { run_pins: undefined } : {};
+}
+
 /** A release version (1.2.3), which compareVersions can order. */
 export const isRelease = (version: string): boolean => /^\d+\.\d+\.\d+$/.test(version);
 

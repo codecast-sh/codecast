@@ -5,7 +5,7 @@ import { captureError } from "../lib/analytics";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, InboxSession, classifySession, claimsViewer, isSub, isConvexId } from "../store/inboxStore";
 import { agentStatusAt } from "../lib/liveness";
-import { WORKING_SET_RECENCY_MS, agentAnswersRow } from "@codecast/shared/contracts";
+import { WORKING_SET_RECENCY_MS, agentAnswersRow, dialogAsks, openDialogOf } from "@codecast/shared/contracts";
 import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { startWarmLoop } from "./inboxWarm";
 import { toast } from "sonner";
@@ -29,6 +29,9 @@ import { collectGhostSweepCandidates } from "./ghostSweep";
 import { applyEntityIds, emptyIdsByCollection } from "./useSyncChangeFeed";
 
 import { useMountEffect } from "./useMountEffect";
+
+const LIVE_STATUS_REST_MS = 1_000;
+
 // The completeness floor for the inbox session list. The live listInboxSessions
 // subscription returns only the ~200 most-recently-updated sessions, so idle ones
 // sink below that window and are absent from a cold cache. The floor pages EVERY
@@ -66,6 +69,10 @@ export function waitingSoundKey(session: InboxSession, queued: Set<string>): str
     : status === "permission_blocked"
     ? "permission_blocked"
     : status || (session.is_unresponsive ? "unresponsive" : "idle");
+  // An older message landing late moves the count and leaves a terminal dialog
+  // open, and so does its status going stale, so a dialog's episode is when its
+  // card was written.
+  if (session.dialog_at != null && dialogAsks(session, status)) return `${session._id}:dialog:${session.dialog_at}`;
   return `${session._id}:${session.message_count}:${kind}`;
 }
 
@@ -127,6 +134,14 @@ export function shouldPlayWaitingSound(
   let play = false;
   const keys: string[] = [];
   const nextWaiting = new Map<string, boolean>();
+  // A terminal dialog chimes once per machine while a session that already
+  // rang still shows it, as the server's push does (convex lib/terminalDialog).
+  const rungDialogs = new Set<string>();
+  for (const s of sessions) {
+    const dialog = openDialogOf(s);
+    const key = dialog && currentWaitingKey(s, queued);
+    if (dialog && key && notifiedKeys.get(s._id.toString()) === key) rungDialogs.add(dialog.key);
+  }
 
   for (const session of sessions) {
     // `continue` for a triaged row rather than a falsy key on purpose: leaving
@@ -146,6 +161,9 @@ export function shouldPlayWaitingSound(
     }
 
     if (lastKey !== key) {
+      const dialog = openDialogOf(session);
+      if (dialog && rungDialogs.has(dialog.key)) { notifiedKeys.set(id, key); continue; }
+      if (dialog) rungDialogs.add(dialog.key);
       play = true;
       keys.push(key);
       notifiedKeys.set(id, key);
@@ -309,7 +327,9 @@ export function useSyncInboxSessions() {
   const favorites = useQueryNoThrow(api.conversations.listFavoriteSessions, isSyncHost ? { include_liveness: false } : "skip");
   useFeederError("conversations.listFavoriteSessions", favorites.error);
   const favoriteSessions = favorites.data;
-  const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness");
+  // It rests between answers that come close together, as the list does (INBOX_LIST_REST_MS), but only for a second: it
+  // says who is working and who asks, and asking again takes the largest account 4 to 5 s on top. The largest account ran it back to back, 33 times a minute at 1.5 s each (2027-01-01).
+  const liveness = useSplitQueryNoThrow(api.conversations.sessionsLiveness, isSyncHost ? {} : "skip", "liveness", { rest: LIVE_STATUS_REST_MS });
   useFeederError("conversations.sessionsLiveness", liveness.error);
   const sessionLiveness = liveness.data;
   const clientStateQ = useQueryNoThrow(api.client_state.get, {});

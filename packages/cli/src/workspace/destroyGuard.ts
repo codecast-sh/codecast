@@ -7,10 +7,11 @@
  * while a live run used the tree, and deleted it five minutes later whatever it held; on one Union line host 74 idle
  * trees held commits on no origin branch (pl1327-b, Dec 22). `--force` removes it anyway and says what is lost.
  *
- * "On a remote" means reachable, after a fetch of every remote, from a remote-tracking ref or from one of the remote's
- * `refs/backup/*` refs (where a session parks commits it cannot push to a branch), fetched here under BACKUP_REFS. A
- * fetch that fails refuses: the answer would come from stale refs. A commit checked out in another worktree is held
- * there and counts as kept: a fresh tree cut from a checkout that is ahead of origin holds that checkout's commits.
+ * "On a remote" means reachable, after a fetch of every remote, from a ref the remote has right now: a branch, or one of
+ * its `refs/backup/*` refs (where a session parks commits it cannot push to a branch), fetched here under BACKUP_REFS.
+ * The refs on disk are no proof, since nothing prunes them (remoteNow.ts). A fetch that fails refuses, and so does a
+ * remote that does not answer. A commit checked out in another worktree is held there and counts as kept: a fresh tree
+ * cut from a checkout that is ahead of origin holds that checkout's commits.
  *
  * Squash merges: a change lands on main as a new commit (the PR path squash-merges, the direct path rebases onto main
  * and pushes the rebased commits), so the branch's own commits are never on a remote once it has landed. When merging
@@ -37,9 +38,15 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
-import { fetchRemote, waitAtMost } from "../gitFetch.js";
+import { fetchRemote, gitCommonDir, waitAtMost } from "../gitFetch.js";
+import { gitRead } from "../gitRead.js";
+import { beyond, blockedBranches, remotesNow, type RemotesNow } from "../remoteNow.js";
+import { planPrune } from "./goneNames.js";
+import { fetchHold, knownNotForRecords, noteHoldSeen } from "./ownReservation.js";
 import { procReading } from "../processCwds.js";
-import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
+import { listWorktrees, otherHeads } from "./acquireLeftovers.js";
+import { betweenDeletes, destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, trashHeld, WORKTREES_DIR } from "./trash.js";
+import { heldReason } from "./treePolicy.js";
 import { branchTaken, moveDir, placeGitDir } from "./gitDirPlace.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -116,8 +123,11 @@ const statKey = (file: string) => { try { const s = fs.lstatSync(file); return `
 // ---------------------------------------------------------------------------
 
 /** Fetch every remote of `repoRoot`, its `refs/backup/*` included; null when each answered, else what failed. Every
- *  call fetches: a person who just pushed and asks again must be judged on the remote as it is now. */
-export async function fetchRemotes(repoRoot: string): Promise<string | null> {
+ *  call fetches: a person who just pushed and asks again must be judged on the remote as it is now. Origin is not
+ *  fetched while the repository is held, nor before the names of its deleted branches are saved after a hold
+ *  (goneNames.ts): either is a failure, so the tree is refused as unchecked. `limitMs`: set by tests. */
+export async function fetchRemotes(repoRoot: string, opts: { limitMs?: number; log?: (line: string) => void } = {}): Promise<string | null> {
+  const limitMs = opts.limitMs ?? FETCH_LIMIT_MS;
   let remotes: string[];
   try {
     remotes = (await git(repoRoot, ["remote"])).split("\n").map((r) => r.trim()).filter(Boolean);
@@ -125,15 +135,40 @@ export async function fetchRemotes(repoRoot: string): Promise<string | null> {
     return `git could not list the remotes (${why(err)})`;
   }
   const failed: string[] = [];
+  const unfetched: string[] = [];
   for (const remote of remotes) {
+    let plan: Awaited<ReturnType<typeof planPrune>> | null = null;
+    if (remote === "origin") {
+      const common = (await gitCommonDir(repoRoot, gitEnv())) ?? path.join(repoRoot, ".git");
+      const hold = await fetchHold(repoRoot, common);
+      // A person asked for this one, so a reservation that was never read does not stop it.
+      if (hold && hold.kind !== "unknown") {
+        noteHoldSeen(hold.kind, common);
+        unfetched.push("origin was not fetched, because this repository is held");
+        continue;
+      }
+      // After a hold, the names of origin's deleted branches are saved before a prune; never held, nothing is asked.
+      plan = await planPrune(repoRoot, common, { env: gitEnv(), log: opts.log ?? (() => {}) });
+      if (!plan.saved) {
+        unfetched.push("origin was not fetched: the names of its deleted branches are not saved yet; try again in a few minutes");
+        continue;
+      }
+    }
     const configured = (await git(repoRoot, ["config", "--get-all", `remote.${remote}.fetch`]).catch(() => "")).split("\n").map((s) => s.trim()).filter(Boolean);
     // Refspecs named on the command line replace the configured ones, so those are named too.
     const specs = configured.length ? configured : [`+refs/heads/*:refs/remotes/${remote}/*`];
     // The wait past the limit is for a fetch that first follows another one of this repository.
-    const res = await waitAtMost(fetchRemote(repoRoot, ["--quiet", "--prune", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs: FETCH_LIMIT_MS, fresh: true }), FETCH_LIMIT_MS + 30_000);
+    const fetching = fetchRemote(repoRoot, ["--quiet", "--no-tags", remote, ...specs, `+refs/backup/*:${BACKUP_REFS}${remote}/*`], { env: gitEnv(), limitMs, fresh: true, prune: plan?.prune ?? true });
+    // Hung on the fetch itself, which goes on past this wait, and run whether it worked or not: git prunes before it downloads.
+    const after = plan?.after;
+    const fetched = after ? fetching.then(async (r) => { await after().catch(() => {}); return r; }) : fetching;
+    const res = await waitAtMost(fetched, limitMs + 30_000);
+    // Served, but for branches an old bookmark leaves no place for: what they hold is asked of the remote (remotesNow).
+    if (res?.code === 1 && !res.timedOut && (await blockedBranches(repoRoot, remote, gitEnv()))) continue;
     if (!res?.ok) failed.push(`${remote} (${!res || res.timedOut ? "timed out" : why(res)})`);
   }
-  return failed.length ? `could not fetch ${failed.join(", ")}` : null;
+  const said = [...(failed.length ? [`could not fetch ${failed.join(", ")}`] : []), ...unfetched];
+  return said.length ? said.join("; ") : null;
 }
 
 /** One fetch for the checks of one destroy (before teardown, then as it trashes), seconds apart. */
@@ -142,28 +177,12 @@ export function fetchOnce(repoRoot: string): () => Promise<string | null> {
   return () => (run ??= fetchRemotes(repoRoot));
 }
 
-/**
- * HEAD of every worktree git lists outside `roots`: commits checked out there are held there. One on a branch with no
- * commit lists an all-zero HEAD, which names nothing; passed on, it failed the check of every other tree.
- */
-function otherHeads(list: string, roots: readonly string[]): string[] {
-  const heads: string[] = [];
-  let at = "";
-  for (const line of list.split("\n")) {
-    if (line.startsWith("worktree ")) at = line.slice("worktree ".length);
-    else if (line.startsWith("HEAD ") && !/^HEAD 0+$/.test(line) && !roots.some((r) => at === r || at.startsWith(`${r}/`))) heads.push(line.slice("HEAD ".length));
-  }
-  return heads;
-}
-
-/** True when origin's default branch already holds everything HEAD does (worktreeGc.ts contentAlreadyInBase). */
-async function contentOnDefault(tree: string): Promise<string | null> {
-  const ref = (await git(tree, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).catch(() => "")).trim() || "refs/remotes/origin/main";
-  const oid = (await git(tree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => "")).trim();
-  if (!oid) return null;
+/** Origin's default branch as it is now when it already holds everything HEAD does (worktreeGc.ts contentAlreadyInBase). */
+async function contentOnDefault(tree: string, main: RemotesNow["main"]): Promise<string | null> {
+  if (!main?.here) return null;
   const { contentAlreadyInBase } = await import("../worktreeGc.js");
   const { createGitCapabilityStore } = await import("../gitCapability.js");
-  return (await contentAlreadyInBase(tree, oid, createGitCapabilityStore()).catch(() => false)) ? ref.replace(/^refs\/remotes\//, "") : null;
+  return (await contentAlreadyInBase(tree, main.oid, createGitCapabilityStore()).catch(() => false)) ? main.name : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +315,31 @@ function statusEntries(out: string): Array<[string, string]> {
   return entries;
 }
 
+/** A path of codecast's own in a tree, never work: its destroy mark, the .git link, and the `shared` symlinks. */
+function isOurs(tree: string, shared: readonly string[] | undefined, rel: string): boolean {
+  const bare = rel.replace(/\/+$/, "");
+  if (bare === destroyMarkName || bare === `.git`) return true;
+  if (!shared?.some((s) => s.replace(/^\.\/+|\/+$/g, "") === bare)) return false;
+  try { return fs.lstatSync(path.join(tree, bare)).isSymbolicLink(); } catch { return false; }
+}
+
+/** Tools' machine state (SYNC_MACHINE_DIRS: setup logs, workspace records) is written by tools, never work. A folder in
+ *  a tree root among them is a checkout of its own, which judgeTree names as nested; a file loose there counts. */
+async function machineState(): Promise<(rel: string) => boolean> {
+  const { SYNC_MACHINE_DIRS } = await import("../cloud/syncSide.js");
+  return (rel) => {
+    const root = NESTED_TREE_ROOTS.find((r) => rel.startsWith(`${r}/`));
+    if (root) return rel.slice(root.length + 1).replace(/\/$/, "").includes("/") || rel.endsWith("/");
+    return SYNC_MACHINE_DIRS.some((d) => !NESTED_TREE_ROOTS.includes(d) && (rel === d || rel === `${d}/` || rel.startsWith(`${d}/`)));
+  };
+}
+
+/** The changed and untracked files of a checkout, ignored ones and codecast's own left out. Throws when git status fails. */
+export async function uncommittedPaths(tree: string, shared?: readonly string[]): Promise<string[]> {
+  const machine = await machineState();
+  return statusEntries(await git(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).filter(([code, p]) => !isOurs(tree, shared, p) && !(code === "??" && machine(p))).map(([, p]) => p).sort();
+}
+
 /** Why `tree` must be kept, as lines a person can act on, and what was seen, for the recheck. Never throws. */
 export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptions = {}): Promise<TreeJudgment> {
   const holds: Hold[] = [];
@@ -304,32 +348,17 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
   const seen: TreeSeen = { head: "", files: {}, nested: [], pids: [], unchecked: [] };
   const real = realOr(tree);
   const roots = [...new Set([tree, real, ...(opts.formerPath ? [opts.formerPath, realOr(opts.formerPath)] : [])])];
-  const shared = new Set((opts.shared ?? []).map((s) => s.replace(/^\.\/+|\/+$/g, "")));
-  const isOurs = (rel: string) => {
-    const bare = rel.replace(/\/+$/, "");
-    if (bare === destroyMarkName || bare === `.git`) return true;
-    if (!shared.has(bare)) return false;
-    try { return fs.lstatSync(path.join(tree, bare)).isSymbolicLink(); } catch { return false; }
-  };
-
-  // Installs and build output (SYNC_REBUILT_DIRS) and tools' machine state (SYNC_MACHINE_DIRS: setup logs, workspace
-  // records) are written by tools, never work. A folder in a tree root among them is a checkout of its own, which the
-  // nested check below names; a file loose in a tree root is no checkout, and counts here.
-  const { SYNC_MACHINE_DIRS, SYNC_REBUILT_DIRS } = await import("../cloud/syncSide.js");
+  // Installs and build output (SYNC_REBUILT_DIRS) are written by tools too.
+  const { SYNC_REBUILT_DIRS } = await import("../cloud/syncSide.js");
   const rebuilt = new Set(SYNC_REBUILT_DIRS);
-  const machine = (rel: string) => {
-    const root = NESTED_TREE_ROOTS.find((r) => rel.startsWith(`${r}/`));
-    if (root) return rel.slice(root.length + 1).replace(/\/$/, "").includes("/") || rel.endsWith("/");
-    return SYNC_MACHINE_DIRS.some((d) => !NESTED_TREE_ROOTS.includes(d) && (rel === d || rel === `${d}/` || rel.startsWith(`${d}/`)));
-  };
+  const machine = await machineState();
   const own = await git(tree, ["rev-parse", "--show-toplevel"]).then((s) => realOr(s.trim()), () => null);
   if (own !== real) {
     holds.push({ kind: "unchecked", key: "no-checkout", line: "git does not see it as a checkout of its own (it has no working .git link), so whether it holds uncommitted work or commits cannot be checked" });
   } else {
     try {
-      const changed = statusEntries(await git(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).filter(([code, p]) => !isOurs(p) && !(code === "??" && machine(p)));
-      if (changed.length) {
-        const paths = changed.map(([, p]) => p).sort();
+      const paths = await uncommittedPaths(tree, opts.shared);
+      if (paths.length) {
         holds.push({ kind: "uncommitted", line: `${plural(paths.length, "uncommitted or untracked file")}: ${listed(paths)}`, key: "uncommitted" });
         for (const p of paths) seen.files[p] = statKey(path.join(tree, p));
       }
@@ -341,7 +370,7 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
       // --directory: a wholly ignored directory is one line, never walked.
       const ignored = (await git(tree, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])).split("\0").filter(Boolean);
       const observed = ignored.filter((p) => {
-        if (isOurs(p) || p.startsWith(".codecast/") || machine(p)) return false;
+        if (isOurs(tree, opts.shared, p) || p.startsWith(".codecast/") || machine(p)) return false;
         if (p.split("/").some((seg) => rebuilt.has(seg)) || p.endsWith(".tsbuildinfo")) return false;
         return true;
       }).sort();
@@ -360,19 +389,20 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
     seen.head = head;
     if (head && !opts.noRemote) {
       const fetchFailed = await (opts.fetch ?? (() => fetchRemotes(repoRoot)))();
-      if (fetchFailed) {
-        holds.push({ kind: "unchecked", key: "fetch-failed", line: `${fetchFailed}, so whether its commits are on a remote cannot be told` });
+      const now = fetchFailed ? { failed: fetchFailed } : await remotesNow(repoRoot);
+      if ("failed" in now) {
+        holds.push({ kind: "unchecked", key: "fetch-failed", line: `${now.failed}, so whether its commits are on a remote cannot be told` });
       } else {
         try {
-          const list = await git(repoRoot, ["worktree", "list", "--porcelain"]);
-          const not = ["--not", "--remotes", `--glob=${BACKUP_REFS}*`, ...otherHeads(list, roots)];
-          const count = Number((await git(tree, ["rev-list", "--count", "HEAD", ...not])).trim());
+          const list = await listWorktrees(repoRoot, 60_000, gitEnv());
+          const input = beyond(["HEAD"], [...now.tips, ...otherHeads(list, roots)]);
+          const count = Number(await gitRead(tree, ["rev-list", "--count", "--stdin"], { input }));
           if (count > 0) {
-            const onMain = await contentOnDefault(tree);
+            const onMain = await contentOnDefault(tree, now.main);
             if (onMain) {
               notes.push(`its ${plural(count, "commit")} on no remote ${count === 1 ? "is" : "are"} already on ${onMain} by content (a squash merge or a rebased landing makes new commits), so ${count === 1 ? "it counts" : "they count"} as pushed`);
             } else {
-              const subjects = (await git(tree, ["log", `-n${SHOWN}`, "--format=%h %s", "HEAD", ...not])).split("\n").filter(Boolean).map((s) => (s.length > 70 ? `${s.slice(0, 69)}…` : s));
+              const subjects = (await gitRead(tree, ["log", `-n${SHOWN}`, "--format=%h %s", "--stdin"], { input })).split("\n").filter(Boolean).map((s) => (s.length > 70 ? `${s.slice(0, 69)}…` : s));
               holds.push({ kind: "unpushed", line: `${plural(count, "commit")} on no remote: ${subjects.join("; ")}${count > SHOWN ? ` and ${count - SHOWN} more` : ""}`, key: `unpushed:${count}` });
             }
           }
@@ -387,7 +417,7 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
   // whose registration was pruned), git listing it or not.
   try {
     const nested = new Set<string>();
-    for (const line of (await git(repoRoot, ["worktree", "list", "--porcelain"])).split("\n")) {
+    for (const line of (await listWorktrees(repoRoot, 60_000, gitEnv())).split("\n")) {
       if (!line.startsWith("worktree ")) continue;
       const at = line.slice("worktree ".length);
       const root = roots.find((r) => at.startsWith(`${r}/`));
@@ -662,10 +692,46 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   return { deleted: false, keptAt, changed, told };
 }
 
+const DELETE_RUNNING = "another delete is running on this disk";
+
+/** Whether another delete holds the sweep lock of the disk `trash` lies on. */
+function deleteRunning(trash: string): boolean {
+  try {
+    betweenDeletes(path.dirname(trash), () => {});
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * reapDestroyed for the recheck a sweep starts, in a process of its own. While another delete runs it waits, however
+ * long: the sweep that started this one may itself be deleting for minutes, and on a quiet checkout no later sweep may
+ * come. The tree is judged anew once the lock is free. A wait keeps the claim young, so no other sweep starts a second
+ * recheck of it, and ends when the claim is gone. A check that failed (the processes in the tree could not be read, say)
+ * is asked five times in all, then left for a later sweep.
+ */
+export async function reapPatiently(trash: string, deps: Parameters<typeof reapDestroyed>[1] & { wait?: () => Promise<unknown> } = {}): Promise<ReapResult> {
+  const wait = deps.wait ?? (() => new Promise((r) => setTimeout(r, 1_000)));
+  const gone: ReapResult = { deleted: false, deferred: ["it is no longer there"] };
+  for (let checks = 1; ; ) {
+    if (!fs.existsSync(trash)) return gone;
+    const result = await reapDestroyed(trash, deps);
+    if (!("deferred" in result)) return result;
+    const met = result.deferred.includes(DELETE_RUNNING);
+    if (!met && ++checks > 5) return result;
+    do {
+      await wait();
+      const now = new Date();
+      try { fs.utimesSync(trash, now, now); } catch { return gone; }
+    } while (met && deleteRunning(trash));
+  }
+}
+
 /** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
 async function deleteChecked(trash: string): Promise<ReapResult> {
   if (trashHeld(trash)) return { deleted: false, deferred: ["it is on this host's never-touch list"] }; // held since the sweep claimed it
-  return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: ["another delete is running on this disk"] };
+  return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: [DELETE_RUNNING] };
 }
 
 export function restoreTrash(trash: string, mark: DestroyMark): string {
@@ -709,9 +775,16 @@ async function tellAsker(mark: DestroyMark, body: string): Promise<string> {
   return keptNoticesFile(mark.repoRoot);
 }
 
-/** The kept-tree notices waiting for a person, taken (the file goes) so each prints once. */
-export function takeKeptNotices(repoRoot: string): string | null {
+/**
+ * The kept-tree notices waiting for a person. With `mayTake` they are taken (the file goes), so each prints once; without
+ * it, on a machine kept for its records or whose reservation was never read, or while the never-touch list covers the
+ * file or cannot be read, they are only read and stay for later.
+ */
+export function keptNotices(repoRoot: string, mayTake: boolean): string | null {
   const file = keptNoticesFile(repoRoot);
+  if (!mayTake || !knownNotForRecords() || heldReason(file)) {
+    try { return fs.readFileSync(file, "utf-8").trim() || null; } catch { return null; }
+  }
   const taken = `${file}.${process.pid}`;
   try {
     fs.renameSync(file, taken);

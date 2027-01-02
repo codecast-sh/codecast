@@ -8,12 +8,13 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
-import { CHROME_FONT_CAP, themedStyles } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { HourglassMark } from './PriorityGoalLine';
 import { GAP, RANK } from './timelineParts';
 
 export function EvaluatingSection({ rows, block }: { rows: readonly PriorityRow[]; block: (row: PriorityRow) => ReactNode }) {
+  useTheme();
   if (rows.length === 0) return null;
   return (
     <RNView style={styles.section} testID="priorities-evaluating">

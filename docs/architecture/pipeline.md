@@ -97,7 +97,7 @@ command: passes") rather than passing silently, and a deploy sent outside
 codecast (a GitHub workflow run, `cast ship mark`) says its steps were not
 followed here rather than drawing them as passed.
 
-What runs a release (a person's press, a role's grant, a train on green main)
+What runs a release (a person's press, a train on green main)
 stays the deploy path's (DP4); the pipeline shows it and does not add a
 second driver. Union's train (pl-1075) and its culprit routing land as
 stations of this lane when they exist.
@@ -116,6 +116,10 @@ The same five edits, three ways in, one path out:
   panel, opens the same edit as a form, previews the same object, and hands
   it to a session that makes it.
 - **The CLI**, by hand.
+
+A whole graph file kept elsewhere in a repository is edited in place. For the one
+setting `one_brief`, `cast flow edit <path.cast> set <station> one_brief=true` writes it on a station the file
+declares, changes nothing else, and refuses a result that would not run.
 
 An edit is a change like any other: it ships through the pipeline it edits.
 An edit made from a project's pipeline writes that project's flow file, never
@@ -159,10 +163,12 @@ offers Ship, which asks that session to run its change through the flow.
 A daemon reports its checkouts on change only, within a time budget per pass,
 and never on the path of its own event loop; a checkout whose attribution is
 not warm yet reports its paths unattributed. A level that keeps refusing on
-the same files asks for help once per episode: the session that last wrote one
-of those files hears the conflict and the one way out (bring main's change
-into each file by hand, from its merge file or `git show`), else a finding is
-filed on the repository's project. A refusal is logged when it changes, not every pass.
+the same files settles by itself (`ship-checkout.md`). The session that last
+wrote one of those files, while it is around, hears the conflict and the one way
+out (bring main's change into each file by hand, from its merge file or `git
+show`). With nobody around, or an hour after the ask, the daemon saves the edit
+under a ref and takes main's version. A refusal is logged when it changes, not
+every pass.
 
 ## PL9. What dogfooding taught the design
 

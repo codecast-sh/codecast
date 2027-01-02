@@ -1,6 +1,4 @@
 import { Id } from "./_generated/dataModel";
-import { internal } from "./_generated/api";
-import type { Scheduler } from "convex/server";
 import { makePermanent } from "./lib/accessKeys";
 import { dropViewerTriage, mayBeTeamOwned, viewerTriageFor, viewerTriageMap } from "./lib/viewerTriage";
 import { ownersOf, parentLinkOf, type SessionOwnerFacts } from "@codecast/shared/contracts/sessionOwners";
@@ -365,29 +363,15 @@ export async function removeSessionOwnerRow(
 // two can never drift. This is the one place the cache is written — callers
 // just add/remove rows and then call this.
 export async function syncPrimaryOwnerCache(
-  ctx: { db: any; scheduler?: Scheduler },
+  ctx: { db: any },
   conversationId: Id<"conversations">,
   preferred?: Id<"users">,
 ): Promise<Id<"users"> | undefined> {
   const owners = await listSessionOwnerIds(ctx, conversationId);
   const primary = (preferred && owners.find((id) => id.toString() === preferred.toString())) || owners[0];
-  const conversation = await ctx.db.get(conversationId);
-  const stamp = await ownersModelOn(ctx, conversation) ? { owners_changed_at: Date.now() } : {};
-  await ctx.db.patch(conversationId, { owner_user_id: primary ?? undefined, ...stamp, ...(await redrawPrCard(ctx, conversation)) });
+  const stamp = await ownersModelOn(ctx, await ctx.db.get(conversationId)) ? { owners_changed_at: Date.now() } : {};
+  await ctx.db.patch(conversationId, { owner_user_id: primary ?? undefined, ...stamp });
   return primary;
-}
-
-/**
- * A session's readers changed (its owners here, its visibility in lib/conversationVisibility). Its pull request card is one
- * stored value that holds what they may open (prShepherd.refreshConversationPrStatus): the patch returned here takes the
- * old one off in the caller's own write, so a new reader never sees it, and a scheduled mutation draws it again.
- */
-export async function redrawPrCard(ctx: { db: any; scheduler?: Scheduler }, conversation: { _id: Id<"conversations">; pr_status?: unknown } | null): Promise<{ pr_status?: undefined }> {
-  if (!conversation) return {};
-  const shepherds = conversation.pr_status || await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", conversation._id)).first();
-  if (!shepherds) return {};
-  await ctx.scheduler?.runAfter(0, internal.prShepherd.refreshCard, { conversation_id: conversation._id });
-  return conversation.pr_status ? { pr_status: undefined } : {};
 }
 
 // The session_owners team feature as shared contracts/sessionOwners

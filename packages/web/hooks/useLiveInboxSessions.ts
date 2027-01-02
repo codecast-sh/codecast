@@ -94,10 +94,16 @@ export function applyInboxListPayload(data: any, convex?: any): any[] | null {
 // shapes — the probe and the subscription are byte-identical requests.
 export const LIST_INBOX_SESSIONS_ARGS = { show_all: false, include_liveness: false, fast_fields_in_overlay: true } as const;
 
+// Any write to a listed session re-runs this query. The largest account ran it back to back, 28 times a minute at 2.3 s
+// each (2027-01-01). Between answers that come close together it rests this long; row changes still arrive through the
+// sync log meanwhile, and live status through sessionsLiveness. Kept under INBOX_RECOVERY_STALE_MS, or the recovery
+// poll would fill every rest.
+export const INBOX_LIST_REST_MS = 5_000;
+
 export function useLiveInboxSessions(opts?: { onSync?: (sessions: any[]) => void }) {
   // Follower windows receive `sessions` over replication; only a host feeds it.
   const isSyncHost = useIsSyncHost();
-  const { data: inboxSessions, error } = useSplitQueryNoThrow(api.conversations.listInboxSessions, isSyncHost ? LIST_INBOX_SESSIONS_ARGS : "skip", "list");
+  const { data: inboxSessions, error } = useSplitQueryNoThrow(api.conversations.listInboxSessions, isSyncHost ? LIST_INBOX_SESSIONS_ARGS : "skip", "list", { rest: INBOX_LIST_REST_MS });
   useFeederError("conversations.listInboxSessions", error);
   const convex = useConvex();
   const onSyncRef = useRef(opts?.onSync);

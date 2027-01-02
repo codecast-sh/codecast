@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -67,6 +67,83 @@ describe("a failed or killed acquire", () => {
     expect(retry.workspace.state).toBe("ready");
     expect(fs.existsSync(path.join(tree, "partial.txt"))).toBe(false);
     expect(execSync("git rev-parse --show-toplevel", { cwd: tree, encoding: "utf-8" }).trim()).toBe(fs.realpathSync(tree));
+  });
+});
+
+describe("a failed acquire where the never-touch list covers something in the repository", () => {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const listFile = () => path.join(process.env.CODECAST_DIR!, "host-trees.json");
+  const list = (text: string) => { fs.mkdirSync(path.dirname(listFile()), { recursive: true }); fs.writeFileSync(listFile(), text); };
+  const holdHost = () => list(JSON.stringify({ hold: { host: "kept for now" } }));
+  const treeOf = (name: string) => path.join(repoRoot, ".codecast/worktrees", name);
+  const recordOf = (name: string) => fs.readFileSync(path.join(repoRoot, ".codecast/workspaces", name, "state.json"), "utf-8");
+  const entries = () => fs.readdirSync(path.join(repoRoot, ".git/worktrees")).sort();
+  const install = (command: string) => { fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true }); fs.writeFileSync(path.join(repoRoot, ".codecast/workspace.toml"), `[setup]\ninstall = ["${command}"]\n`); };
+  let said: string[];
+  let errors: ReturnType<typeof spyOn>;
+
+  beforeEach(() => {
+    said = [];
+    errors = spyOn(console, "error").mockImplementation((...a: unknown[]) => { said.push(a.join(" ")); });
+    // Another worktree whose folder is away at this moment: a prune anywhere would drop its entry.
+    git("worktree", "add", "-q", "-b", "away", path.join(repoRoot, "away"));
+    fs.renameSync(path.join(repoRoot, "away"), path.join(repoRoot, "away-for-now"));
+  });
+  afterEach(() => { errors.mockRestore(); });
+  const stays = () => said.filter((l) => l.startsWith("What the failed attempt made stays"));
+
+  test.each([
+    ["the machine is held", holdHost],
+    ["only another tree in the repository is held", () => list(JSON.stringify({ hold: { paths: [treeOf("somebody-elses")] } }))],
+    ["the list cannot be read", () => list("{ not json")],
+  ])("a failed setup leaves its tree, branch and record, and every worktree entry: %s", async (_what, held) => {
+    held();
+    install("echo half > made.txt; exit 9");
+    await expect(acquireWorkspace(repoRoot, "feat-fail", { skipPool: true })).rejects.toThrow(/exit 9|code 9|status 9/);
+    expect(fs.readFileSync(path.join(treeOf("feat-fail"), "made.txt"), "utf-8")).toBe("half\n");
+    expect(git("rev-parse", "codecast/feat-fail")).toBe(git("rev-parse", "main"));
+    expect(readState(repoRoot, "feat-fail")?.state).toBe("broken");
+    expect(entries()).toEqual(["away", "feat-fail"]);
+    expect(stays()).toHaveLength(1);
+    expect(stays()[0]).toContain(`its folder ${treeOf("feat-fail")}, its branch codecast/feat-fail`);
+    expect(stays()[0]).toContain("never-touch list");
+  });
+
+  test("a failure after the branch was made and before the tree leaves the branch and every entry; the record goes", async () => {
+    holdHost();
+    fs.mkdirSync(path.join(repoRoot, ".codecast/worktrees"), { recursive: true });
+    fs.chmodSync(path.join(repoRoot, ".codecast/worktrees"), 0o555);
+    try {
+      await expect(acquireWorkspace(repoRoot, "feat-fail", { skipPool: true, branch: "feat/x", startPoint: "main" })).rejects.toThrow(/git worktree add -b feat\/x/);
+    } finally {
+      fs.chmodSync(path.join(repoRoot, ".codecast/worktrees"), 0o755);
+    }
+    expect(git("rev-parse", "feat/x")).toBe(git("rev-parse", "main"));
+    expect(readState(repoRoot, "feat-fail")).toBeNull();
+    expect(entries()).toContain("away");
+    expect(stays()).toHaveLength(1);
+  });
+
+  test("a retry from the same start point changes nothing and says to take another name", async () => {
+    holdHost();
+    install("echo half > made.txt; exit 9");
+    const request = { skipPool: true, branch: "feat/x", startPoint: "main" };
+    await expect(acquireWorkspace(repoRoot, "feat-fail", request)).rejects.toThrow();
+    const before = [recordOf("feat-fail"), git("rev-parse", "feat/x"), entries(), fs.statSync(path.join(treeOf("feat-fail"), "made.txt")).mtimeMs];
+    install("true");
+    await expect(acquireWorkspace(repoRoot, "feat-fail", request)).rejects.toThrow(/was left unfinished, and what it made stays \(its folder .*, its branch feat\/x, its record\): .*never-touch list.*Take another name/);
+    expect([recordOf("feat-fail"), git("rev-parse", "feat/x"), entries(), fs.statSync(path.join(treeOf("feat-fail"), "made.txt")).mtimeMs]).toEqual(before);
+  });
+
+  test("a retry leaves the half-made folder of a killed attempt and its record as they are", async () => {
+    await acquireWorkspace(repoRoot, "feat-half", { skipPool: true });
+    fs.rmSync(path.join(treeOf("feat-half"), ".git"));
+    const { setState } = await import("./contract.js");
+    setState(repoRoot, "feat-half", "creating");
+    holdHost();
+    const before = [recordOf("feat-half"), entries(), fs.readdirSync(treeOf("feat-half"))];
+    await expect(acquireWorkspace(repoRoot, "feat-half", { skipPool: true })).rejects.toThrow(/is half made .* and stays: .*Take another name/);
+    expect([recordOf("feat-half"), entries(), fs.readdirSync(treeOf("feat-half"))]).toEqual(before);
   });
 });
 

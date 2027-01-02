@@ -20,24 +20,26 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, taskStateLabel } from "./triggerCadence";
+import { describeTaskCadence, fmtClock, fmtDuration, isTaskOverdue, readableTimes, stoppedByCloseText, taskStateLabel } from "./triggerCadence";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import {
-  ARMED_STATUSES,
+  ARMED_STATUSES, runNowOffered,
   isLoopFresh,
+  isSpawnTriggerTask,
   loopTaskRow,
   taskDisplayTitle,
   taskGist,
   type TaskRow,
 } from "./triggerTasks";
-import { isRunOf, liveTriggersFor, pillsShown } from "./triggerStrip";
+import { isRunOf, liveTriggersFor, pillsShown, triggerTriageNote } from "./triggerStrip";
 import type { InboxSession } from "../store/inboxStore";
 import { TriggerRunRail, useTriggerRuns, type TriggerRun } from "./TriggerRunHistory";
-import { SchedFireBadge, SchedHealthDot } from "./TriggerRow";
-import { schedAccent } from "../lib/triggerAccent";
+import { ChipHealthDot, SchedFireBadge, SchedHealthDot } from "./TriggerRow";
+import { accentWhileRunning, schedAccent } from "../lib/triggerAccent";
+import { usePausedRunGoing } from "../hooks/usePausedRunGoing";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { useCoarseNow } from "../hooks/useCoarseNow";
-import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../hooks/useStoredQuery";
 import { useTriggers } from "../hooks/useSyncTriggers";
 import { TriggerPromptView } from "./TriggerPromptView";
 import { RailChip, RailDetail, railChipClass } from "./ContextRail";
@@ -104,7 +106,7 @@ export function TriggerContextPanel({
   // and foreign alike — so the strip never goes missing on the session that
   // created the trigger. No-throw: pure enrichment, and the query is newer
   // than some deployed backends.
-  const { data: convTasks } = useQueryNoThrow(
+  const { data: convTasks } = useStoredQuery(
     api.agentTasks.webListForConversation,
     isConvexId(conversationId) ? { conversation_id: conversationId } : "skip"
   );
@@ -270,6 +272,8 @@ function ProvenanceChip({ id, title }: { id: string; title?: string }) {
 
 // compact: the chip's word, the countdown without "next" and no age.
 function StatusWord({ task, now, compact = false }: { task: TaskRow; now: number; compact?: boolean }) {
+  // A paused trigger whose run is still going wears the running pulse beside the paused word: same dot, no new sentence.
+  const runLive = usePausedRunGoing(task);
   switch (task.status) {
     case "scheduled": {
       if (task.run_at === undefined) return <span className="text-sol-orange">armed</span>;
@@ -287,13 +291,18 @@ function StatusWord({ task, now, compact = false }: { task: TaskRow; now: number
         </span>
       );
     case "paused":
-      return <span className="text-sol-text-dim">paused</span>;
+      return (
+        <span className="flex items-center gap-1 text-sol-text-dim">
+          {runLive && <LivePulseDot className="w-1.5 h-1.5" />}
+          paused
+        </span>
+      );
     case "failed":
       return <span className="text-sol-red">failed</span>;
     default:
       return (
         <span className="text-sol-text-dim">
-          done
+          {stoppedByCloseText(task, now) ? (compact ? "stopped" : stoppedByCloseText(task, now)) : "done"}
           {!compact && task.last_run_at ? ` · ran ${fmtDuration(Math.max(0, now - task.last_run_at))} ago` : ""}
         </span>
       );
@@ -337,10 +346,11 @@ export function SingleHeader({
       <Clock className="w-3.5 h-3.5 text-sol-orange flex-shrink-0" />
       <span className="min-w-0 truncate font-medium text-sol-orange">{title}</span>
       {/* Health at a glance while collapsed: only bad outcomes earn a dot. */}
-      <SchedHealthDot accent={schedAccent(task) === "running" ? "normal" : schedAccent(task)} task={task} />
+      <ChipHealthDot task={task} />
       <span data-rail-full className="flex-shrink-0 text-sol-text-dim">{isLoop ? "self-paced loop" : describeTaskCadence(task)}</span>
       {isRun && <Tag>run</Tag>}
       {isLoop && <Tag>loop</Tag>}
+      {!isLoop && !isRun && isSpawnTriggerTask(task) && task.created_by_conversation_id === conversationId && <Tag>fresh session</Tag>}
       {/* Provenance: on a run's page "where did this come from" is the first
           question, so the full strip answers it without a click. */}
       {provenance.id && <span data-rail-full className="min-w-0 flex"><ProvenanceChip id={provenance.id} title={provenance.title} /></span>}
@@ -412,11 +422,16 @@ export function SetHeader({
 }
 
 export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now: number; active: boolean; onClick: () => void }) {
-  const accent = schedAccent(task);
+  const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
   const alert = task.status === "failed" || isTaskOverdue(task, now);
   const title = taskDisplayTitle(task);
+  const cadenceHint = task.status === "scheduled" && task.run_at !== undefined
+    ? `${describeTaskCadence(task)} · next at ${fmtClock(task.run_at)}`
+    : describeTaskCadence(task);
+  const hint = isSpawnTriggerTask(task) ? `${cadenceHint} · runs in fresh session` : cadenceHint;
   return (
-    <ShortcutTooltip label={title} hint={task.status === "scheduled" && task.run_at !== undefined ? `${describeTaskCadence(task)} · next at ${fmtClock(task.run_at)}` : describeTaskCadence(task)}>
+    <ShortcutTooltip label={title} hint={hint}>
       <button
         data-trigger-pill={task._id}
         aria-pressed={active}
@@ -430,7 +445,7 @@ export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now
             : "border-sol-border/40 bg-sol-bg/40 text-sol-text-muted hover:border-sol-orange/40 hover:text-sol-text"
         } ${accent === "paused" ? "opacity-70" : ""}`}
       >
-        <SchedHealthDot accent={accent} task={task} />
+        <SchedHealthDot accent={accent} task={task} runLive={runLive} />
         <span className="min-w-0 truncate">{title}</span>
         <span
           className={`flex-shrink-0 tabular-nums ${
@@ -446,6 +461,23 @@ export function TriggerPill({ task, now, active, onClick }: { task: TaskRow; now
 
 // The expanded set with nothing focused: one row per trigger, enough to tell
 // them apart (what, when, how it last went) — a click drills into one.
+// The set row's leading mark: the clock (dim once paused), or the health dot. A paused trigger whose run is still going keeps
+// its dim clock and wears the running pulse at its corner.
+export function SetRowMark({ task }: { task: TaskRow }) {
+  const runLive = usePausedRunGoing(task);
+  const accent = accentWhileRunning(schedAccent(task), runLive);
+  return (
+    <span className="relative mt-[3px] flex h-3 w-3 flex-shrink-0 items-center justify-center">
+      {accent === "normal" || accent === "paused" ? (
+        <Clock className={`w-3 h-3 ${task.status === "paused" ? "text-sol-text-dim" : "text-sol-orange/80"}`} />
+      ) : (
+        <SchedHealthDot accent={accent} task={task} />
+      )}
+      {runLive && <span className="absolute -right-1 -top-1"><SchedHealthDot accent="paused" task={task} runLive /></span>}
+    </span>
+  );
+}
+
 function SetList({
   live,
   loopRow,
@@ -473,13 +505,7 @@ function SetList({
               onClick={() => onFocus(t)}
               className="w-full flex items-start gap-2 px-2 py-1.5 rounded-md text-left hover:bg-sol-bg-alt/60 transition-colors"
             >
-              <span className="mt-[3px] flex h-3 w-3 flex-shrink-0 items-center justify-center">
-                {schedAccent(t) === "normal" || schedAccent(t) === "paused" ? (
-                  <Clock className={`w-3 h-3 ${t.status === "paused" ? "text-sol-text-dim" : "text-sol-orange/80"}`} />
-                ) : (
-                  <SchedHealthDot accent={schedAccent(t)} task={t} />
-                )}
-              </span>
+              <SetRowMark task={t} />
               <span className="flex-1 min-w-0">
                 <span className="flex items-center gap-2 min-w-0">
                   <span className="truncate font-medium text-sol-text">{taskDisplayTitle(t)}</span>
@@ -487,6 +513,7 @@ function SetList({
                     {isLoop ? "self-paced loop" : describeTaskCadence(t)}
                   </span>
                   {isLoop && <Tag>loop</Tag>}
+                  {!isLoop && isSpawnTriggerTask(t) && t.created_by_conversation_id === conversationId && <Tag>fresh session</Tag>}
                   {provenance.id && provenance.id !== conversationId && (
                     <span className="truncate text-meta text-sol-cyan/80">from {provenance.title || "session"}</span>
                   )}
@@ -527,7 +554,7 @@ function SetList({
 
 // -- One trigger's detail: briefing, prompt, cadence, last run, verbs --
 
-function TriggerDetail({
+export function TriggerDetail({
   task: primary,
   isLoop,
   now,
@@ -778,7 +805,7 @@ function TriggerDetail({
         )}
         {canManage && ARMED_STATUSES.has(primary.status) && (
           <>
-            <ShortcutTooltip label="Queue a run immediately — doesn't shift the regular cadence">
+            {runNowOffered(primary) && <ShortcutTooltip label="Runs within a minute, without shifting the regular cadence">
               <button
                 onClick={() => act("runNow")}
                 className={`${actionBtn} border-sol-cyan/40 text-sol-cyan bg-sol-cyan/10 hover:bg-sol-cyan/20`}
@@ -787,7 +814,7 @@ function TriggerDetail({
                   <Play className="w-3 h-3" /> Run now
                 </span>
               </button>
-            </ShortcutTooltip>
+            </ShortcutTooltip>}
             {primary.status === "paused" ? (
               <ShortcutTooltip label="Re-arm the trigger — fires resume from now">
                 <button
@@ -854,32 +881,17 @@ function TriggerDetail({
         </span>
       </div>
 
-      {/* The triage-verb contract, stated where the user decides. Stash vs
-          dismiss/kill do different things to a trigger and nothing else in
+      {/* The triage-verb contract, stated where the user decides. Hide and
+          Done do different things to a trigger and nothing else in
           the UI says so at the moment of choice. */}
       {ARMED_STATUSES.has(primary.status) && (
         <p className="text-meta leading-relaxed text-sol-text-dim/80 border-t border-sol-border/20 pt-1.5">
-          {isLoop ? (
-            <>
-              The agent set its own wakeup and controls this loop from inside the session — message it to steer or stop it.{" "}
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps it looping quietly out of your queue;{" "}
-              <span className="text-sol-text-dim font-medium">dismiss/kill</span> tears the session — and its loop — down.
-            </>
-          ) : primary.originating_conversation_id === conversationId ? (
-            <>
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps this session running quietly — the trigger still fires here, out of your queue.{" "}
-              <span className="text-sol-text-dim font-medium">Dismiss/kill</span> retires the session and cancels this trigger.
-            </>
-          ) : isRun ? (
-            <>
-              Dismissing this run leaves the trigger armed — the next run replaces it.{" "}
-              <span className="text-sol-text-dim font-medium">Cancel</span> above stops future runs.
-            </>
-          ) : (
-            <>
-              <span className="text-sol-text-dim font-medium">Stash</span> keeps the target session running quietly.{" "}
-              <span className="text-sol-text-dim font-medium">Dismiss/kill</span> on it cancels this trigger.
-            </>
+          {triggerTriageNote(primary, conversationId, isLoop, isRun).map((part, i) =>
+            part.strong ? (
+              <span key={i} className="text-sol-text-dim font-medium">{part.text}</span>
+            ) : (
+              part.text
+            )
           )}
         </p>
       )}

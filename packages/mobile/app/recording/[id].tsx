@@ -32,7 +32,7 @@ import { wasDispatchFailureReported } from '@codecast/web/lib/dispatchBinding';
 import { useCallDetail, useCallPlaces } from '@codecast/web/hooks/useSyncCalls';
 import { callTitle } from '@codecast/web/lib/calls/roomLabels';
 import { speakerColor, speakerShortName } from '@codecast/web/components/calls/speakers';
-import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useStoredQuery } from '@codecast/web/hooks/useStoredQuery';
 import { useCallRecordings } from '@codecast/web/lib/calls/callRecordingsFeed';
 import { playableFiles, videoAt } from '@codecast/web/lib/calls/callVideo';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
@@ -116,7 +116,7 @@ export default function RecordingDetailScreen() {
   // A short id (`cl-42`, what a pill carries) is resolved to the call's full
   // id, which the store keeps its detail under.
   const byShortId = !!ref && !isConvexId(ref);
-  const resolved = useQueryNoThrow(api.transcripts.webGetCallRef, byShortId ? { ref } : 'skip').data;
+  const resolved = useStoredQuery(api.transcripts.webGetCallRef, byShortId ? { ref } : 'skip').data;
   const id: string | undefined = byShortId ? (resolved?._id ? String(resolved._id) : undefined) : ref;
   // Off the store's persisted call detail; the list row the person tapped
   // names the page while a never-opened recording's detail is on its way.

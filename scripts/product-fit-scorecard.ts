@@ -132,7 +132,7 @@ function convexRows(args: string[]): any[] {
     const file = join(dir, "rows.json");
     const fd = openSync(file, "wx", 0o600);
     try {
-      execFileSync(join(import.meta.dir, "../packages/convex/run.sh"), args, { stdio: ["ignore", fd, "inherit"] });
+      execFileSync(join(import.meta.dir, "../packages/convex/run.sh"), args, { stdio: ["ignore", fd, "inherit"], env: { ...process.env, CODECAST_PROD_RUN: "product-fit" } });
     } finally {
       closeSync(fd);
     }

@@ -9,14 +9,15 @@
 
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+import { firingDriven } from "@codecast/shared/contracts/triggerAgent";
 import { triggerSpent } from "./agentTaskRows";
 import { isCurrentWakeReason } from "./prWakeReasons";
 import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from "./prWakeRetry";
 
 type PR = Doc<"pull_requests">;
-type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at">;
+type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "lease_holder" | "lease_expires_at">;
 /** What a give-back reads of the trigger: its row as it was before the write that ended or paused it. */
-export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at">;
+export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at" | "lease_holder" | "lease_expires_at">;
 type Ctx = { db: any; scheduler?: any };
 
 /** The trigger that carried this pull request's last wake: the lead's when one message covered several. */
@@ -35,7 +36,7 @@ export const triggerBusy = (task: { status: string; run_at?: number } | null | u
  * price is that a comment the session did read may be listed once more there, or after a run that failed late.
  */
 export function holdsUnread(pr: Pick<PR, "shepherd_last_wake_at">, task: Omit<Task, "run_at"> | null | undefined): boolean {
-  if (!task || task.status === "running" || pr.shepherd_last_wake_at == null) return false;
+  if (!task || firingDriven(task, Date.now()) || pr.shepherd_last_wake_at == null) return false;
   return (task.last_run_at ?? 0) < pr.shepherd_last_wake_at;
 }
 

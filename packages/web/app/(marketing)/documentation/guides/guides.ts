@@ -78,6 +78,13 @@ export const ALL_GUIDES: Guide[] = [
     category: "Recall",
   },
   {
+    slug: "stop-claude-code-deleting-sessions",
+    published: "2026-12-29",
+    title: "How to stop Claude Code deleting old sessions",
+    dek: "Claude Code deletes session transcripts after 30 days by default. Set cleanupPeriodDays in ~/.claude/settings.json to keep them longer, and see what to do about sessions that are already gone.",
+    category: "Recall",
+  },
+  {
     slug: "which-session-wrote-this-line",
     published: "2026-09-18",
     title: "See which agent session wrote a line",
@@ -259,6 +266,13 @@ export const ALL_GUIDES: Guide[] = [
     dek: "Type / in a Claude Code session to pick up work, hand it over, get a second opinion or ship a pull request, the same careful way every time.",
     category: "Hands on the machine",
     feature: "skills",
+  },
+  {
+    slug: "continue-claude-code-session-on-another-computer",
+    published: "2027-01-01",
+    title: "Continue a Claude Code session on another computer",
+    dek: "Copy the session's file to the second computer and run claude --resume with its ID. The project path can be different. What to do when Claude Code can't find it, and after renaming a folder.",
+    category: "Machines and accounts",
   },
   {
     slug: "remote-and-cloud-sessions",

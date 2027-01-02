@@ -5,6 +5,7 @@ import { guestDisplayName } from "@codecast/shared/contracts";
 import { Facepile } from "./OccupancyChip";
 import { LiveRoomLabel } from "./LiveRoomLabel";
 import { joinCall, knockRoom } from "../../lib/calls/actions";
+import { JOIN_MEDIA } from "../../lib/calls/joinPrefs";
 import { useGuestsWaiting, useLiveNowRooms, type GuestsWaitingRow, type LiveRoomRow } from "../../hooks/useLiveRooms";
 import { modernButton } from "../ui/modernLook";
 
@@ -58,7 +59,7 @@ export function LiveRoomAction({
         // room. A screen reader reaches this button with the row's name
         // several stops behind it, so the label carries the room itself.
         aria-label={`Join ${row.label}`}
-        title="Join the huddle — you arrive muted"
+        title={`Join the huddle ${JOIN_MEDIA}`}
       >
         join
       </button>

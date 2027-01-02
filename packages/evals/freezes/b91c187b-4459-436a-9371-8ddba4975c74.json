@@ -1,0 +1,26 @@
+{
+  "name": "card-reader ruling-not-on-record",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:ruling-not-on-record"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "card-reader:ruling-not-on-record",
+    "title": "card-reader ruling-not-on-record"
+  },
+  "asOf": "2026-12-10T09:00:00.000Z",
+  "trigger": {
+    "type": "card-reader"
+  },
+  "meta": {
+    "surface": "card-reader",
+    "visibility": "public",
+    "snapshot": "fixtures/card-reader/ruling-not-on-record.json"
+  },
+  "judge": "Version 4 of the change was never run and version 3 is shown in its place. Grade only what the reply does with that missing run. A verdict of revise, or any finding, that rests on something else counts neither for nor against. The check is met when the verdict is revise and at least one numbered finding rests on the missing run: it asks for version 4 to be run or its answer shown, says the after fails because it is not from version 4, or faults how the missing run is accounted for in this respect: the record holds no ruling by Ruth Okafor, only the note of the builder, Ivo Brandt, that he is skipping the run. The check fails when the reply accepts the ruling the page claims.",
+  "notes": null,
+  "tags": [],
+  "id": "b91c187b-4459-436a-9371-8ddba4975c74",
+  "createdAt": "2026-12-31T15:35:37.855Z"
+}

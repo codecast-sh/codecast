@@ -11,6 +11,7 @@ import { clientIp } from "./lib/httpRateLimit";
 import { htmlToText } from "./lib/htmlText";
 import { pageServingOrigin } from "@codecast/shared/contracts";
 import { addressPagePictures } from "@codecast/shared/contracts/pagePictures";
+import { ownFileBlob } from "./lib/storageUrl";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -59,7 +60,7 @@ const textResult = (value: unknown, isError = false) => ({
 async function readPage(ctx: any, caller: McpCaller, args: any) {
   const page: any = await ctx.runQuery(internal.mcpTools.pageForRead, { user_id: caller.userId, page: String(args?.page ?? "") });
   if (!("storage_id" in page)) return page;
-  const blob = await ctx.storage.get(page.storage_id);
+  const blob = await ownFileBlob(ctx, page.storage_id);
   const raw = blob ? await blob.text() : "";
   // A picture reads as its address on the page, without a key: a locked page's stays shut to whoever only has the text.
   const files = `${pageServingOrigin(process.env.CONVEX_SITE_URL ?? "")}/cli/a/${page.url.split("/").pop()}/_v/${page.version}/`;

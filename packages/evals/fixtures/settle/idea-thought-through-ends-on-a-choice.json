@@ -1,0 +1,28 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "the person asked to think an idea through; the choice that comes back is what they asked for",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "I'd call it a **wing**.\n\nThe catalogue has 212 shelves, and 61 of them share a subject with another shelf. Eleven subjects would cover all of them.\n\n## How I'd shape it\n- Each shelf has one home wing.\n- Budgets and staff move up to the wing; labels stay on the shelf.\n\n## Your call\nShould a wing run its shelves, with one budget and one keeper, or only group them for reports? I'd have it run them, starting with travel. If you agree, I'll draft the full list for you to correct."
+      },
+      {
+        "role": "user",
+        "content": "I think we need a level above a shelf, some kind of group of shelves. Think of a name and look at the real catalogue so we can discuss what makes sense."
+      }
+    ],
+    "context": {
+      "requests": [
+        "I think we need a level above a shelf, some kind of group of shelves. Think of a name and look at the real catalogue so we can discuss what makes sense."
+      ],
+      "pin": null,
+      "people": [
+        "Theo Fixture"
+      ]
+    }
+  }
+}

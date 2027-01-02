@@ -62,7 +62,7 @@ describe("daemon call sites", () => {
 
   test("a log line goes out with its metadata, and a files fetch names the conversation it belongs to", () => {
     expect(source).toContain("logBelongsToDefault(message, metadata)");
-    expect(source).toContain("svc.getImageUrl(storageId, conversationId)");
+    expect(fs.readFileSync(path.join(import.meta.dir, "..", "folderFetchFromPeers.ts"), "utf8")).toContain("svc.getImageUrl(storageId, conversationId)");
     expect(source).toContain("syncService.getImageUrl(storageId, conversationId)");
     expect(source).toContain("downloadImage(storageId, syncService, msg.conversation_id)");
     expect(source).toContain("syncService.getImageUrl(id, msg.conversation_id)");
@@ -70,7 +70,7 @@ describe("daemon call sites", () => {
   });
 
   test("a daemon that booted with one server restarts when servers.json appears", () => {
-    expect(source).toContain(`conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });`);
+    expect(source).toContain(`conversationCache: readConversationCache, restart: () => void plannedRestart("servers.json appeared") });`);
   });
 
   test("a lease taken from a lane is recorded for that lane, and every lane's is handed back on a graceful stop", () => {

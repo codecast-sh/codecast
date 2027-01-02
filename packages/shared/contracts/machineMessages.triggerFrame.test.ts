@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatScheduledTask, parseScheduledTask, reportedWorkIds, type ScheduledTaskFrame } from "./machineMessages";
+import { formatScheduledTask, isTriggerFrameOf, parseScheduledTask, reportedWorkIds, type ScheduledTaskFrame } from "./machineMessages";
 
 describe("the trigger run frame", () => {
   test("a role's run carries its card and the waiting session, and reads back whole", () => {
@@ -52,5 +52,34 @@ describe("the trigger run frame", () => {
     expect(reportedWorkIds(wake)).toEqual(["jx75tw6", "jx7b2kd"]);
     expect(reportedWorkIds(formatScheduledTask({ title: "T", body: "B" }))).toEqual([]);
     expect(reportedWorkIds("a person typed this")).toEqual([]);
+  });
+});
+
+describe("isTriggerFrameOf", () => {
+  const plain = (id: string) => `[Codecast Task: Sweep [weekly]]\nTask ID: ${id}\nMode: apply\n\nLook.`;
+  const wrapped = (id: string, claim = "") => `<scheduled-task ${claim}title="Sweep" task-id="${id}">\nLook.\n</scheduled-task>`;
+
+  test("this task's frame is recognised in both forms, with a claim attribute, leading noise or a reminder around it", () => {
+    expect(isTriggerFrameOf(plain("t1"), "t1")).toBe(true);
+    expect(isTriggerFrameOf(wrapped("t1"), "t1")).toBe(true);
+    expect(isTriggerFrameOf(wrapped("t1", 'claim-v1="abc" '), "t1")).toBe(true);
+    expect(isTriggerFrameOf(`\u0001${plain("t1")}\n<system-reminder>x</system-reminder>`, "t1")).toBe(true);
+  });
+
+  test("a title with a bracket or a line break in it does not hide the frame, and does not move it off the start", () => {
+    const titled = (title: string, id: string) => `[Codecast Task: ${title}]\nTask ID: ${id}\nMode: apply\n\nLook.`;
+    expect(isTriggerFrameOf(titled("Sweep [weekly]\nsecond line", "t1"), "t1")).toBe(true);
+    expect(isTriggerFrameOf(titled("Sweep [weekly]\nsecond line", "t2"), "t1")).toBe(false);
+    expect(isTriggerFrameOf(`note\n${titled("Sweep\nline", "t1")}`, "t1")).toBe(false);
+  });
+
+  test("another task's frame, a frame quoted further down and a message that only names the task are not", () => {
+    expect(isTriggerFrameOf(plain("t2"), "t1")).toBe(false);
+    expect(isTriggerFrameOf(wrapped("t2"), "t1")).toBe(false);
+    expect(isTriggerFrameOf(plain("t11"), "t1")).toBe(false);
+    expect(isTriggerFrameOf(`look at this:\n${plain("t1")}`, "t1")).toBe(false);
+    expect(isTriggerFrameOf(`<scheduled-task title="x" task-id="t2">\ntask-id="t1"\n</scheduled-task>`, "t1")).toBe(false);
+    expect(isTriggerFrameOf("continue", "t1")).toBe(false);
+    expect(isTriggerFrameOf(undefined, "t1")).toBe(false);
   });
 });

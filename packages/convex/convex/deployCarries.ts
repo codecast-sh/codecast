@@ -12,19 +12,24 @@ import type { DeployRow } from "@codecast/shared/contracts/causeHistory";
 import { formatSessionMessage } from "@codecast/shared/contracts";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { commitBySha, mainAtOf } from "./deployTargetsState";
+import { landingFiles } from "./lib/commitOnMain";
 import { DAY, carriedBy, normalizeDeployTarget, type DeployMerge } from "@codecast/shared/contracts/deploys";
 import { reachOf } from "./deployReach";
 import { workspaceGrantsAccess } from "./lib/access";
+import { taskStillOf } from "./lib/changeTasks";
 import { runWorkflowOf } from "./lib/runGraph";
 import { patchTask } from "./lib/taskWrite";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { settleRunTask } from "./workflow_runs";
+import { carriedIds, holdsCarried } from "./lib/carriedWork";
+import { settleRunWork } from "./lib/runTaskEnd";
+import { settleWorkOf } from "./lib/taskChanges";
 import { internal } from "./_generated/api";
 import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
 import { HANDED_EXIT } from "@codecast/shared/contracts/mergeOff";
 import { deployStopOf } from "@codecast/shared/contracts/deployStop";
 import { distinctShortRef } from "./conversationSessionLookup";
 import { withdrawWithCard } from "./sessionDecisions";
+import { runBehindPullRequest } from "./lib/runRepository";
 
 /** How far back merges are read for the waiting set and a marker's carries. */
 const MERGE_WINDOW_MS = 90 * DAY;
@@ -62,10 +67,15 @@ export function deployTitle(d: Pick<Doc<"deploys">, "target" | "sha" | "version"
 
 // ── merges: the shipped fixes a deploy can carry ─────────────────────────────
 
+/** Stands for the run of a change that landed with no run's merge. */
+const CHANGE_LANDED = "change:";
+const str = (id: unknown) => (id ? String(id) : undefined);
+const workOf = (change: Id<"code_changes"> | undefined, task: Id<"tasks"> | undefined) => ({ ...(change ? { change_id: String(change) } : {}), ...(task ? { task_id: String(task) } : {}) });
+
 /**
- * Every line run in a workspace with a recorded merge (workflow_runs.merge)
+ * Every run in a workspace with a recorded merge (workflow_runs.merge)
  * over the merge window, with its problem's project and the card that shipped
- * it. A pull request merged by hand outside a run is not here.
+ * it, then the changes and the tasks that landed outside a run's merge.
  */
 export async function workspaceMerges(ctx: any, workspace: string, now: number): Promise<DeployMerge[]> {
   return (await workspaceMergeWindow(ctx, workspace, now)).merges;
@@ -80,30 +90,50 @@ export async function workspaceMergeWindow(ctx: any, workspace: string, now: num
     .order("desc")
     .take(MERGES_SCAN);
   const out: DeployMerge[] = [];
-  const merged = new Set<string>();
   const taskProject = new Map<string, string | undefined>();
+  const projectOf = async (id: Id<"tasks"> | undefined) => {
+    if (!id) return undefined;
+    if (!taskProject.has(String(id))) taskProject.set(String(id), str((await ctx.db.get(id))?.project_id));
+    return taskProject.get(String(id));
+  };
   for (const r of runs) {
-    if (!r.merge?.sha || !r.task_id || r.merge.at < since) continue;
-    const key = String(r.task_id);
-    if (!taskProject.has(key)) {
-      const t = await ctx.db.get(r.task_id);
-      taskProject.set(key, t?.project_id ? String(t.project_id) : undefined);
-    }
+    if (!r.merge?.sha || !(r.change_id || r.task_id) || r.merge.at < since) continue;
     out.push({
       run_id: String(r._id),
-      task_id: key,
+      ...workOf(r.change_id, r.task_id),
       ...(r.gate_decision_id ? { decision_id: String(r.gate_decision_id) } : {}),
-      project_id: taskProject.get(key),
+      project_id: await projectOf(r.task_id),
       sha: r.merge.sha,
       branch: r.merge.branch,
       into: r.merge.into,
       at: r.merge.at,
       ...(r.merge.pr_url ? { pr_url: r.merge.pr_url } : {}),
     });
-    merged.add(key);
+  }
+  // A change that landed with no run's merge (a direct push, a pull request merged by hand, a run that left before its
+  // landing was seen).
+  const changes: Doc<"code_changes">[] = await ctx.db
+    .query("code_changes")
+    .withIndex("by_workspace_landed", (q: any) => q.eq("workspace", workspace).gte("landed_at", since))
+    .order("desc")
+    .take(MERGES_SCAN);
+  for (const c of changes) {
+    if (!c.landed_sha || !c.landed_at || holdsCarried(out, workOf(c._id, c.task_id))) continue;
+    out.push({
+      run_id: `${CHANGE_LANDED}${c._id}`,
+      ...workOf(c._id, c.task_id),
+      project_id: await projectOf(c.task_id),
+      ...(c.repository ? { repository: c.repository } : {}),
+      sha: c.landed_sha,
+      branch: c.branch ?? "",
+      into: "main",
+      at: c.landed_at,
+      ...(c.repository && c.pr_number ? { pr_url: `https://github.com/${c.repository}/pull/${c.pr_number}` } : {}),
+    });
   }
   // A fix that reached the default branch outside a run's merge step (a commit naming the problem, a pull request
   // merged by hand): tasks.landed, the merge the problem's history reads too (web problemPage fixMerges).
+  const merged = new Set(out.map((m) => m.task_id));
   const landed = await ctx.db
     .query("tasks")
     .withIndex("by_workspace_landed", (q: any) => q.eq("workspace", workspace).gte("landed.at", since))
@@ -126,11 +156,12 @@ export async function workspaceMergeWindow(ctx: any, workspace: string, now: num
   let from = since;
   if (runs.length === MERGES_SCAN) from = Math.max(from, runs[runs.length - 1].merge.at);
   if (landed.length === MERGES_SCAN) from = Math.max(from, landed[landed.length - 1].landed.at);
+  if (changes.length === MERGES_SCAN) from = Math.max(from, changes[changes.length - 1].landed_at!);
   return { merges: out, from };
 }
 
 /** A merge's run as a carry stores it: only a real run id. */
-export const runIdOf = (id: string | undefined) => (id && !id.startsWith("landed:") ? (id as Id<"workflow_runs">) : undefined);
+export const runIdOf = (id: string | undefined) => (id && !id.startsWith("landed:") && !id.startsWith(CHANGE_LANDED) ? (id as Id<"workflow_runs">) : undefined);
 
 /** The deploys of a workspace, newest first. */
 export async function workspaceDeploys(ctx: any, workspace: string, take = DEPLOYS_SCAN): Promise<Doc<"deploys">[]> {
@@ -191,7 +222,8 @@ export async function carriesForMarker(ctx: any, row: Doc<"deploys">, now: numbe
   if (self.cut_at == null && row.sha) self.cut_at = await mainAtOf(ctx, row.repository, row.sha);
   const from = self.cut_at != null && row.repository ? await previousCut(ctx, row, cuts) : null;
   const ranged = from != null;
-  // Placed on main, its range's commits name every landing; only run merges add what a commit cannot say (run, card, pull request).
+  // Placed on main, its range's commits name every task's landing; run merges and changes add what a commit cannot say
+  // (run, card, pull request, a change with no task).
   const merges = ranged ? all.filter((m) => !m.run_id.startsWith("landed:")) : all;
   // A merge near or after the cut is held by its commit's own place on main; a time a day or more before it needs no read.
   if (self.cut_at != null) {
@@ -203,7 +235,7 @@ export async function carriesForMarker(ctx: any, row: Doc<"deploys">, now: numbe
   }
   const deploys = (await workspaceDeploys(ctx, row.workspace)).filter(isLiveDeploy).map((d) => (String(d._id) === String(row._id) ? self : withCut(d)));
   const carries: Doc<"deploys">["carries"] = carriedBy(self, merges, deploys).map((c) => ({
-    task_id: c.task_id as Id<"tasks">,
+    ...carriedIds(c),
     ...(runIdOf(c.run_id) ? { run_id: runIdOf(c.run_id) } : {}),
     ...(c.decision_id ? { decision_id: c.decision_id as Id<"session_decisions"> } : {}),
     ...(c.merge_sha ? { merge_sha: c.merge_sha } : {}),
@@ -221,7 +253,7 @@ export async function carriesForMarker(ctx: any, row: Doc<"deploys">, now: numbe
   // only by its branch is a run merge, matched above by sha.
   const linked = new Map<string, Doc<"commits">[]>();
   for (const c of commits) for (const t of c.task_ids ?? []) linked.set(String(t), [...(linked.get(String(t)) ?? []), c]);
-  const held = new Set(carries.map((c) => String(c.task_id)));
+  const held = new Set(carries.flatMap((c) => (c.task_id ? [String(c.task_id)] : [])));
   for (const [taskId, linkedCommits] of linked) {
     if (held.has(taskId)) continue;
     const task: Doc<"tasks"> | null = await ctx.db.get(taskId as Id<"tasks">);
@@ -282,9 +314,10 @@ export function liveRunPatch(run: StoppedRun, prefix: string, to: { live: string
 }
 
 /**
- * A deploy went live: every run on its repository, in any workspace, that stopped at Deploy (failed or stuck, its change
- * merged), or whose pull request was merged outside it (mergedOutside), and whose change is now live on every target it
- * touches that its owner can read is over at Live, as its wait would have ended had it seen this deploy. Its task settles as a completed run's does, the
+ * A deploy went live: every run on its repository, in any workspace, that stopped at Deploy (failed, stuck or paused,
+ * its change merged), or whose pull request was merged outside it (mergedOutside), and whose change is now live on
+ * every target it touches that its owner can read is over at Live, as its wait would have ended had it seen this
+ * deploy. Its task settles as a completed run's does, the
  * blocker its stop left on the task goes, and the session that heard it stop hears that it is over, once. A run that
  * stopped anywhere else, or whose change some target still lacks, stays as it is. Returns the runs completed.
  */
@@ -310,7 +343,7 @@ async function runLiveAt(ctx: any, run: Doc<"workflow_runs">, repository: string
   const commit = await commitBySha(ctx, repository, run.merge!.sha);
   if (!commit?.main_at) return null;
   if (d && !(sameSha(d.sha, commit.sha) || (d.cut_at != null && commit.main_at <= d.cut_at))) return null;
-  const files = commit.files?.map((f) => f.filename) ?? null;
+  const files = await landingFiles(ctx, commit);
   const at = { sha: commit.sha, main_at: commit.main_at, merged_at: commit.main_at };
   const reach = await reachOf(ctx, (w) => workspaceGrantsAccess(ctx, run.user_id, w), repository, at, files);
   if (reach && reach.state !== "live") return null;
@@ -333,12 +366,12 @@ async function completeRunIfLive(ctx: any, run: Doc<"workflow_runs">, repository
   const { stop, graph, prefix, to, line } = at;
   const patch = liveRunPatch(run, prefix, to, line, now);
   await ctx.db.patch(run._id, { ...patch, fail_reason: undefined, updated_at: now });
-  const task = run.task_id ? await ctx.db.get(run.task_id) : null;
+  const task = await taskStillOf(ctx, run);
   if (task) {
     // The stop marked the task blocked with its reason (settleRunTask); that reason no longer stands.
     await clearStopBlocker(ctx, task, run.fail_reason, now);
-    await settleRunTask(ctx, { ...run, ...patch }, "completed", undefined, now);
   }
+  await settleRunWork(ctx, { ...run, ...patch }, "completed", undefined, now);
   const how = stop ? "It had stopped at Deploy; a later deploy took the change live." : `It had ended before its merge, and its pull request was merged outside it${run.merge!.by ? ` by ${run.merge!.by}` : ""}; deploys took the change live.`;
   await tellStoppedSession(ctx, run, task, graph?.label || graph?.name || "change", line, how, run.workspace ?? "");
   return true;
@@ -387,11 +420,7 @@ async function mergedByOf(ctx: any, pr: Doc<"pull_requests">): Promise<string | 
 /** The run a merged pull request's merge is recorded on: the newest run on it, when it ended before its own merge. */
 export async function outsideMergeRun(ctx: any, pr: Doc<"pull_requests">, now: number): Promise<Doc<"workflow_runs"> | null> {
   if (pr.state !== "merged" || !pr.merge_commit_sha) return null;
-  const run: Doc<"workflow_runs"> | null = await ctx.db
-    .query("workflow_runs")
-    .withIndex("by_pr", (q: any) => q.eq("pr.repository", pr.repository).eq("pr.number", pr.number))
-    .order("desc")
-    .first();
+  const run: Doc<"workflow_runs"> | null = await runBehindPullRequest(ctx, pr.repository, pr.number);
   if (!run || run.resume_queued || run.updated_at < now - STOPPED_RUN_WINDOW_MS) return null;
   if (endedBeforeMerge(run)) return run;
   // A card already answered resumes its run, whose Merge station reads the merged pull request itself.
@@ -427,10 +456,12 @@ export async function recordOutsideMerge(ctx: any, pr: Doc<"pull_requests">, nam
     run = (await ctx.db.get(run._id)) as Doc<"workflow_runs">;
   }
   await ctx.db.patch(run._id, { merge, ...(run.status === "failed" ? { fail_reason: words } : {}), updated_at: now });
-  const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+  const task = await taskStillOf(ctx, run);
   if (task) await clearStopBlocker(ctx, task, run.fail_reason, now);
   const merged = { ...run, merge, ...(run.status === "failed" ? { fail_reason: words } : {}), updated_at: now } as Doc<"workflow_runs">;
   await completeRunIfLive(ctx, merged, pr.repository, null, now);
+  // The run says no more of it where nothing waits on a deploy, so the work may be finished here.
+  if (run.change_id) await settleWorkOf(ctx, run, now);
   return run._id;
 }
 
@@ -472,14 +503,16 @@ async function runsMergedInto(ctx: any, d: Doc<"deploys">): Promise<Doc<"workflo
  */
 async function tellStoppedSession(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null, flow: string, line: string, how: string, workspace: string): Promise<void> {
   const subject: Doc<"conversations"> | null = run.primary_conversation_id ? await ctx.db.get(run.primary_conversation_id) : null;
-  const named = runSenderName(flow, task?.short_id).replace(/^the /, "The ");
+  const change: Doc<"code_changes"> | null = run.change_id ? await ctx.db.get(run.change_id) : null;
+  const ref = task?.short_id ?? change?.short_id;
+  const named = runSenderName(flow, ref).replace(/^the /, "The ");
   // The deploy's line opens with "Live:" itself: the end is said once.
   const content = `${named} is over: ${/^Live:/.test(line) ? line : `Live. ${line}`} ${how} Nothing more is waiting on this session for it.`;
   // From the run, as its runner's own messages are: its session when it has one, else the run by the name the runner
   // signs with (runSender.ts).
   const from = subject ? await distinctShortRef(ctx, subject) : "unknown";
-  const tell = { content: formatSessionMessage(from, content, subject ? {} : { name: runSenderName(flow, task?.short_id) }), client_id: `run:${run._id}:live`, from_user_id: run.user_id };
-  const told = await stopHeardBy(ctx, run, task);
+  const tell = { content: formatSessionMessage(from, content, subject ? {} : { name: runSenderName(flow, ref) }), client_id: `run:${run._id}:live`, from_user_id: run.user_id };
+  const told = await stopHeardBy(ctx, run, task, change);
   const subjectHeard = !!subject && !!told && String(told._id) === String(subject._id);
   // Retiring is behind the team's retire_on_live flag; off, the session that heard the stop is told, as before it.
   const retiring = !!subject && !subject.inbox_killed_at && (await workspaceKeyHasFeature(ctx, workspace, "retire_on_live"));
@@ -492,8 +525,8 @@ async function tellStoppedSession(ctx: any, run: Doc<"workflow_runs">, task: Doc
 }
 
 /** The live session that heard the run stop and has not yet heard it is over, or null. */
-async function stopHeardBy(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null): Promise<Doc<"conversations"> | null> {
-  const candidates = [run.spawner_conversation_id, run.primary_conversation_id, task?.created_from_conversation, ...(task?.conversation_ids ?? []).slice(-5)];
+async function stopHeardBy(ctx: any, run: Doc<"workflow_runs">, task: Doc<"tasks"> | null, change: Doc<"code_changes"> | null): Promise<Doc<"conversations"> | null> {
+  const candidates = [run.spawner_conversation_id, run.primary_conversation_id, change?.writer_conversation_id, change?.asked_by_conversation_id, task?.created_from_conversation, ...(task?.conversation_ids ?? []).slice(-5)];
   const ended = `run:${run._id}:end:`;
   for (const id of new Set(candidates.filter(Boolean).map(String))) {
     const told = await ctx.db.query("pending_messages").withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", id).gte("client_id", ended).lt("client_id", `${ended}~`)).first();

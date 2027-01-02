@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { BucketItem, InboxSession } from '@codecast/web/store/inboxStore';
 import type { TriggerRow } from '@codecast/web/components/triggerTasks';
 import { lensGroups } from './inboxLensGroups';
-import { cardBarLines, cardTriggerRows } from './cardBars';
+import { boltAccent, cardBarLines, cardTriggerRows, dockDot } from './cardBars';
 
 const NOW = 1_700_000_000_000;
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -81,8 +81,26 @@ describe('cardBars', () => {
   });
   test('strip speaks for the next to fire; full lists each; hidden none', () => {
     const mine = cardTriggerRows(rows, a);
-    expect(cardBarLines(mine, 'strip')).toEqual([{ key: 'strip', title: '2 triggers · nightly · hourly', accent: 'normal' }]);
+    expect(cardBarLines(mine, 'strip').map(({ tasks, ...line }) => line)).toEqual([{ key: 'strip', title: '2 triggers · nightly · hourly', accent: 'normal' }]);
     expect(cardBarLines(mine, 'full').map((l) => l.title)).toEqual(['nightly', 'hourly']);
     expect(cardBarLines(mine, 'hidden')).toEqual([]);
+  });
+  test('the bolt wears the running accent while a run goes, before a failed last run, and the red is back when it ends', () => {
+    expect(boltAccent('attention', true)).toBe('running');
+    expect(boltAccent('paused', true)).toBe('running');
+    expect(boltAccent('attention', false)).toBe('attention');
+    expect(boltAccent('paused', false)).toBe('paused');
+  });
+  test('a dock row wears one dot: green while a run goes, red after a failed run', () => {
+    expect(dockDot({ status: 'running', last_run_failed: true }, false)).toBe('running');
+    expect(dockDot({ status: 'paused', last_run_failed: true }, true)).toBe('running');
+    expect(dockDot({ status: 'paused', last_run_failed: true }, false)).toBe('failed');
+    expect(dockDot({ status: 'scheduled', last_run_failed: true }, false)).toBe('failed');
+    expect(dockDot({ status: 'paused' }, false)).toBeNull();
+  });
+  test('a line names the triggers it stands for, so the bar can ask which of them have a run going', () => {
+    const mine = cardTriggerRows(rows, a);
+    expect(cardBarLines(mine, 'strip')[0]!.tasks.map((t) => t._id)).toEqual(['nightly', 'hourly']);
+    expect(cardBarLines(mine, 'full').map((l) => l.tasks.map((t) => t._id))).toEqual([['nightly'], ['hourly']]);
   });
 });

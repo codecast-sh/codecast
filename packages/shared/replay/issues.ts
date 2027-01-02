@@ -74,7 +74,7 @@ const ID_SEGMENT = [
   /^(?=.*\d)[0-9a-f]{8,}$/i,
   // A random token: long, letters and digits mixed (`K6DuuR5T0jm7mXWD...`).
   /^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9_-]{16,}$/,
-  // A phone number or a date: digits with a leading + and separators (`+447754757715`, `2026-11-04`).
+  // A phone number or a date: digits with a leading + and separators (`+447700900123`, `2026-11-04`).
   /^\+?\d[\d\s().-]{5,}\d$/,
   // An email address.
   /^[^@\s]+@[^@\s]+\.[^@\s]+$/,

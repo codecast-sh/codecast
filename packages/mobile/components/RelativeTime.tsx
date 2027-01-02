@@ -5,7 +5,7 @@ import { formatRelativeTime } from '@/components/sessionFormat';
 
 /** "3m ago" that keeps itself current on the shared minute clock, so a
  *  memoized row or bubble around it never re-renders to refresh it. */
-export function RelativeTime({ timestamp, style }: { timestamp: number; style?: StyleProp<TextStyle> }) {
+export function RelativeTime({ timestamp, style, testID }: { timestamp: number; style?: StyleProp<TextStyle>; testID?: string }) {
   useCoarseNow(60_000);
-  return <Text style={style}>{formatRelativeTime(timestamp)}</Text>;
+  return <Text style={style} testID={testID}>{formatRelativeTime(timestamp)}</Text>;
 }

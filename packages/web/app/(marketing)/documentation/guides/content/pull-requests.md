@@ -51,13 +51,13 @@ The shepherd wakes for things that need the author's hands, and stays quiet othe
 |----------------------------------|--------------------|
 | A check fails | Yes |
 | A reviewer requests changes, or leaves a review with comments | Yes |
-| Someone comments on a line, or on the pull request page | Yes |
+| Someone comments on GitHub, on a line or on the pull request itself | Yes |
 | The branch no longer merges cleanly | Yes |
 | The branch falls behind main | No, it's only noted |
 | New commits, a review is requested | No |
 | Checks go green, an approval without a comment, a bot's review or comment, an edited comment | Only on **Everything** |
 
-Only a person with a role on the repository (owner, member or collaborator, or a member of your codecast team whose GitHub organization membership is private) wakes it with a comment or a review. Bots, the pull request's own author, people with no role and anything the session itself wrote under its owner's GitHub account don't. When it wakes, the agent fixes what's outstanding in one pass, pushes to the same branch, replies on GitHub to each point it addressed and resolves those threads. Events that land close together reach it as one message, and a session that shepherds several pull requests gets every one that is waiting in the same message (up to five). On **Everything**, the extra events wake a session at most six times an hour. It doesn't merge unless a person asked it to. When the pull request merges or closes, the shepherd is released.
+Only a person with a role on the repository (owner, member or collaborator, or a member of your codecast team whose GitHub organization membership is private) wakes it with a comment or a review. Bots, the pull request's own author, people with no role and anything the session itself wrote under its owner's GitHub account don't. A comment a teammate writes on the pull request in codecast doesn't wake it yet; the agent reads it the next time something else does. If the session is yours, your own comments there are taken for the session's and it never reads them, so submit a review or write to the session itself. A line note sent with **Post now** goes to GitHub but isn't passed to the agent. A review you submit in codecast reaches it right away. When it wakes, the agent fixes what's outstanding in one pass, pushes to the same branch, replies on GitHub to each point it addressed and resolves those threads. Events that land close together reach it as one message, and a session that shepherds several pull requests gets every one that is waiting in the same message (up to five). On **Everything**, the extra events wake a session at most six times an hour. It doesn't merge unless a person asked it to. When the pull request merges or closes, the shepherd is released.
 
 ### On your phone
 
@@ -81,5 +81,5 @@ Under **Settings**, **Integrations**, the Linear and GitHub cards each have an *
 |-----------------|------------|
 | A pull request has no page in codecast | Give the codecast GitHub app access to that repository under **Settings**, **Integrations** |
 | Submitting a review fails with a note about your GitHub account | Connect GitHub to your own codecast account, or review on github.com |
-| The shepherd didn't react to a review | Check its menu reads **What needs work** or **Everything**, not **Paused**. Reviews and comments from bots, from the author and from people with no role on the repository don't wake it |
+| The shepherd didn't react to a review | Check its menu does not read **Paused**. Reviews and comments from bots, from the author and from people with no role on the repository don't wake it, and neither does a comment or a **Post now** note written in codecast: submit it as a review instead |
 | GitHub refuses a merge | The branch is behind, conflicted or blocked by a rule. GitHub's reason is shown; ask the shepherd to update the branch |

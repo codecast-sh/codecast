@@ -18,6 +18,7 @@ import {
 import { isPortFree } from "./ports.js";
 import { freePorts } from "./ports.testkit.js";
 import { loadScaledMs } from "../test-helpers/machineLoad.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 const CHROME_PATH = findChromeBinary();
 const HAVE_CHROME = CHROME_PATH !== null;
@@ -402,7 +403,9 @@ describe.if(!HAVE_CHROME)("launchChrome without Chrome installed", () => {
 describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
   test("spawns Chrome and exposes a listening CDP port", async () => {
     const port = await pickPort();
+    // The machine's first Chrome start: 6 to over 20 s on a CI runner, whose disk has read none of it yet.
     const inst = await launchChrome({
+      readyTimeoutSec: 60,
       cdpPort: port,
       userDataDir: path.join(tmpDir, "single"),
     });
@@ -420,7 +423,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     );
     expect(typeof (res as { Browser?: string }).Browser).toBe("string");
     expect((res as { Browser: string }).Browser).toMatch(/Chrome|Chromium/i);
-  }, loadScaledMs(20000));
+  }, loadScaledMs(75_000));
 
   test("two simultaneous instances get distinct ports and PIDs", async () => {
     const portA = await pickPort(39700);
@@ -464,8 +467,8 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     expect(isPidAlive(inst.pid)).toBe(true);
     await stopChrome(inst.pid, { timeoutMs });
     expect(isPidAlive(inst.pid)).toBe(false);
-    // CDP port released.
-    expect(await isPortFree(port)).toBe(true);
+    // The kernel closes a killed process's sockets a moment after its pid reads as gone.
+    await pollUntil(() => isPortFree(port), "the release of the CDP port");
   }, loadScaledMs(20000));
 
   test("launch errors with explicit bad binary path", async () => {

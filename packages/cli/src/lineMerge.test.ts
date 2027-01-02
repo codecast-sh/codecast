@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { extractSessionTrailer, splitSessionTrailer } from "@codecast/shared/blame";
-import { checksGreen, defaultExec, fetchOrigin, landedSha, mergeBranch, mergePullRequest, runMergeStep, squashBody, undoneChanges, type Exec, type MergeCheck } from "./lineMerge";
+import { checksGreen, defaultExec, fetchOrigin, landedSha, mergeBranch, mergePullRequest, notHeld, runMergeStep, squashBody, type Exec, type MergeCheck } from "./lineMerge";
+import { gitRepo } from "./lineMerge.testkit";
 
 // The line's merge step (the-line.md L12), driven with a scripted git/gh and
 // a scripted server: what it merges, what it leaves to a person, and that a
@@ -53,41 +54,6 @@ describe("checksGreen", () => {
     expect(checksGreen(undefined).green).toBe(false);
   });
 });
-
-/** A bare origin whose main has one commit, and a clone of it (`work`) where the branch `b` is built and pushed. */
-function gitRepo() {
-  const root = mkdtempSync(join(tmpdir(), "line-merge-"));
-  const origin = join(root, "origin.git");
-  const work = join(root, "work");
-  const git = (cwd: string, ...args: string[]): string => {
-    const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf-8" });
-    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
-    return r.stdout.trim();
-  };
-  git(root, "init", "-q", "--bare", "-b", "main", origin);
-  git(root, "clone", "-q", origin, work);
-  for (const [k, v] of [["user.name", "Line Host"], ["user.email", "host@example.com"]]) git(work, "config", k, v);
-  const write = (dir: string, file: string, text: string) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), text); };
-  const commit = (file: string, text: string, message: string, author = "Builder <builder@example.com>") => {
-    write(work, file, text);
-    git(work, "add", file);
-    git(work, "commit", "-q", "--author", author, "-m", message);
-    return git(work, "rev-parse", "HEAD");
-  };
-  commit("a.txt", "one\n", "start");
-  git(work, "push", "-q", "origin", "main");
-  /** main moved on by someone else: a commit pushed from a second clone. */
-  const advanceMain = (file: string, text: string) => {
-    const other = join(root, `other-${file.replace(/\W/g, "-")}`);
-    git(root, "clone", "-q", origin, other);
-    write(other, file, text);
-    git(other, "add", file);
-    git(other, "-c", "user.name=Teammate", "-c", "user.email=t@example.com", "commit", "-q", "-m", `main: ${file}`);
-    git(other, "push", "-q", "origin", "main");
-  };
-  const log = (ref: string) => git(work, "log", "--format=%s|%an", ref).split("\n");
-  return { origin, work, git, commit, advanceMain, log, done: () => rmSync(root, { recursive: true, force: true }) };
-}
 
 describe("mergeBranch", () => {
   test("without a pull request: a branch that contains the default branch lands as a fast forward of its head, then the branch is deleted", () => {
@@ -304,149 +270,6 @@ describe("mergeBranch", () => {
     } finally { r.done(); }
   });
 
-  // ct-116574: deleting a backfill 4a5ade60a had added also took its two lines out of Convex's generated api.d.ts, which
-  // set that file back to its exact earlier content, and Land refused the change three times.
-  describe("a Convex module that landed recently, with its lines in the generated api.d.ts", () => {
-    const API = "convex/_generated/api.d.ts";
-    const moduleFile = (name: string) => `convex/${name}.ts`;
-    const api = (names: string[], header = "/* eslint-disable */") => [header,
-      ...names.map((n) => `import type * as ${n.replace("/", "_")} from "../${n}.js";`),
-      "declare const fullApi: ApiFromModules<{",
-      ...names.map((n) => `  ${n.includes("/") ? `"${n}"` : n}: typeof ${n.replace("/", "_")};`),
-      "}>;", ""].join("\n");
-    type Files = Record<string, string | null>;
-    /** `files` (null deletes) as one commit in `work`. */
-    const change = (r: ReturnType<typeof gitRepo>, files: Files, message: string) => {
-      for (const [file, text] of Object.entries(files)) {
-        if (text === null) { r.git(r.work, "rm", "-q", file); continue; }
-        mkdirSync(dirname(join(r.work, file)), { recursive: true });
-        writeFileSync(join(r.work, file), text);
-        r.git(r.work, "add", file);
-      }
-      r.git(r.work, "commit", "-q", "-m", message);
-      return r.git(r.work, "rev-parse", "HEAD");
-    };
-    const land = (r: ReturnType<typeof gitRepo>, files: Files, message: string) => {
-      const sha = change(r, files, message);
-      r.git(r.work, "push", "-q", "origin", "HEAD:main");
-      return sha;
-    };
-    /** Everything on `b` as one commit on the default branch's head, its tree as it was: what a stale tree lands. */
-    const squashOntoMain = (r: ReturnType<typeof gitRepo>) => {
-      r.git(r.work, "fetch", "-q", "origin");
-      r.git(r.work, "reset", "-q", "--soft", "origin/main");
-      r.git(r.work, "commit", "-q", "-m", "fix: b, squashed");
-    };
-    const merge = (r: ReturnType<typeof gitRepo>) => {
-      r.git(r.work, "push", "-q", "-f", "origin", "b");
-      return mergeBranch({ cwd: r.work, branch: "b", into: "main", pr_url: null });
-    };
-    const expectHeld = (r: ReturnType<typeof gitRepo>, ...named: string[]) => {
-      const main = r.git(r.origin, "rev-parse", "main");
-      const out = merge(r);
-      expect(out.kind).toBe("left");
-      for (const n of named) expect(out.kind === "left" ? out.reason : "").toContain(n);
-      expect(r.git(r.origin, "rev-parse", "main")).toBe(main);
-    };
-    /** Main holds `users`; `b` starts here unless a test lands more first. */
-    const withApi = () => {
-      const r = gitRepo();
-      land(r, { [moduleFile("users")]: "users\n", [API]: api(["users"]) }, "add users");
-      return r;
-    };
-    const branch = (r: ReturnType<typeof gitRepo>) => r.git(r.work, "checkout", "-q", "-b", "b");
-    const onMain = (r: ReturnType<typeof gitRepo>) => r.git(r.work, "checkout", "-q", "-B", "side", "origin/main");
-
-    test("a branch that deletes the modules and only their generated lines lands", () => {
-      const r = withApi();
-      try {
-        land(r, { [moduleFile("backfill")]: "backfill\n", [moduleFile("lib/walk")]: "walk\n", [API]: api(["backfill", "users", "lib/walk"]), "docs.md": "docs\n" }, "add backfill");
-        branch(r);
-        change(r, { [moduleFile("backfill")]: null, [moduleFile("lib/walk")]: null, [API]: api(["users"]) }, "backfill is done");
-        expect(merge(r).kind).toBe("merged");
-        expect(r.git(r.origin, "ls-tree", "-r", "--name-only", "main").split("\n")).toEqual(["a.txt", API, moduleFile("users"), "docs.md"]);
-      } finally { r.done(); }
-    });
-
-    test("a stale tree that drops someone else's module and its generated lines is held, whether its commits are read or squashed away", () => {
-      const r = withApi();
-      try {
-        branch(r);
-        const head = change(r, { "b.txt": "fix\n" }, "fix: b");
-        onMain(r);
-        const theirs = land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["theirs", "users"]) }, "add theirs");
-        r.git(r.work, "checkout", "-q", "b");
-        squashOntoMain(r);
-        const landing = r.git(r.work, "rev-parse", "HEAD");
-        const held = [{ file: API, commit: theirs }, { file: moduleFile("theirs"), commit: theirs }];
-        expect(undoneChanges(defaultExec, r.work, theirs, landing, { head })).toEqual(held);
-        expect(undoneChanges(defaultExec, r.work, theirs, landing)).toEqual(held);
-        expectHeld(r, `${API} from `, `${moduleFile("theirs")} from `);
-      } finally { r.done(); }
-    });
-
-    test("a landing that keeps main's other work is held with both files named when the branch's own commits never deleted the module", () => {
-      const r = withApi();
-      try {
-        branch(r);
-        const head = change(r, { "b.txt": "fix\n" }, "fix: b");
-        onMain(r);
-        const theirs = land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["theirs", "users"]), "docs.md": "docs\n" }, "add theirs");
-        const landing = change(r, { [moduleFile("theirs")]: null, [API]: api(["users"]), "b.txt": "fix\n" }, "fix: b, landed");
-        expect(undoneChanges(defaultExec, r.work, theirs, landing, { head })).toEqual([{ file: API, commit: theirs }, { file: moduleFile("theirs"), commit: theirs }]);
-      } finally { r.done(); }
-    });
-
-    test("a branch that deletes its own module is held when its generated file also loses another module's lines", () => {
-      const r = withApi();
-      try {
-        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"]), "docs.md": "docs\n" }, "add backfill");
-        land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["backfill", "theirs", "users"]), "docs.md": "docs\nmore\n" }, "add theirs");
-        branch(r);
-        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
-        expectHeld(r, `${API} from `);
-      } finally { r.done(); }
-    });
-
-    test("the same, where the stale tree drops the other module's file too", () => {
-      const r = withApi();
-      try {
-        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"]), "docs.md": "docs\n" }, "add backfill");
-        branch(r);
-        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
-        onMain(r);
-        land(r, { [moduleFile("theirs")]: "theirs\n", [API]: api(["backfill", "theirs", "users"]) }, "add theirs");
-        r.git(r.work, "checkout", "-q", "b");
-        squashOntoMain(r);
-        expectHeld(r, `${API} from `, `${moduleFile("theirs")} from `);
-      } finally { r.done(); }
-    });
-
-    test("a stale tree that deletes its own module and drops a file main added since is held", () => {
-      const r = withApi();
-      try {
-        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"]), "docs.md": "docs\n" }, "add backfill");
-        branch(r);
-        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
-        onMain(r);
-        land(r, { "notes.md": "notes\n" }, "add notes");
-        r.git(r.work, "checkout", "-q", "b");
-        squashOntoMain(r);
-        expectHeld(r, `${API} from `, "notes.md from ");
-      } finally { r.done(); }
-    });
-
-    test("a generated file with any other change set back is held, though the branch deleted the module", () => {
-      const r = withApi();
-      try {
-        land(r, { [moduleFile("backfill")]: "backfill\n", [API]: api(["backfill", "users"], "/* eslint-disable */ // codegen 2"), "docs.md": "docs\n" }, "add backfill, new codegen");
-        branch(r);
-        change(r, { [moduleFile("backfill")]: null, [API]: api(["users"]) }, "backfill is done");
-        expectHeld(r, `${API} from `);
-      } finally { r.done(); }
-    });
-  });
-
   test("a branch whose files the default branch also changed is left, naming them, and nothing is pushed", () => {
     const r = gitRepo();
     try {
@@ -511,6 +334,29 @@ describe("mergeBranch", () => {
       r.git(r.work, "fetch", "-q", "origin");
       expect(r.log("origin/main").map((l) => l.split("|")[0])).toEqual(["fix: b", "main: record.txt", "start"]);
     } finally { r.done(); }
+  });
+
+  test("where the repository's own pool runs its CI and GitHub does not, other apps' green checks do not merge a pull request the pool is silent on", () => {
+    const pr = "https://github.com/o/r/pull/5";
+    const on = (checks: unknown[], workflows: { status?: number; stdout?: string } = { stdout: ".github/workflows/release.yml\n" }, toml: { status?: number; stdout?: string } = { stdout: 'name = "app-ci"\n' }) => scripted({
+      "git rev-parse": { stdout: "abc\n" }, "git ls-tree": { stdout: ".codecast/ci.toml\n" }, "git show origin/main:.codecast/ci.toml": toml,
+      "gh api --paginate repos/{owner}/{repo}/actions/workflows": workflows,
+      "gh pr view": { stdout: JSON.stringify({ state: "OPEN", mergeable: "MERGEABLE", statusCheckRollup: checks, mergeCommit: { oid: "squashed" } }) },
+    });
+    const merge = (s: ReturnType<typeof scripted>) => mergeBranch({ cwd: "/repo", branch: "b", into: "main", pr_url: pr, exec: s.exec });
+    const guard = { name: "GitGuardian", conclusion: "SUCCESS" };
+    for (const checks of [[], [guard]]) expect(merge(on(checks))).toEqual({ kind: "left", reason: "checks are not green: codecast/app-ci-landing has not reported" });
+    expect(merge(on([guard], { status: 1 }))).toMatchObject({ kind: "left", reason: expect.stringContaining("GitHub did not say") });
+    expect(merge(on([guard, { context: "codecast/app-ci-landing", state: "SUCCESS" }])).kind).toBe("merged");
+    // A key this CLI does not know hides nothing; a file that cannot be read merges nothing, and one naming no pool requires nothing.
+    const withToml = (toml: { status?: number; stdout?: string }) => merge(on([guard], undefined, toml));
+    expect(withToml({ stdout: 'new_key = 1\nname = "app-ci"\n' })).toEqual({ kind: "left", reason: "checks are not green: codecast/app-ci-landing has not reported" });
+    expect(withToml({ stdout: 'name = "app-ci' })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml does not parse" });
+    expect(withToml({ stdout: "name = 7\n" })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml's name is not a name" });
+    expect(withToml({ status: 128 })).toEqual({ kind: "left", reason: "checks are not green: .codecast/ci.toml on main could not be read" });
+    expect(withToml({ stdout: "parallel_jobs = 4\n" }).kind).toBe("merged");
+    // GitHub still runs ci.yml: its checks are the CI.
+    expect(merge(on([{ name: "test", conclusion: "SUCCESS" }], { stdout: ".github/workflows/ci.yml\n" })).kind).toBe("merged");
   });
 
   test("with a pull request: checks must be green and the PR open, then gh squashes the checked head and the merge commit on main is the sha", () => {
@@ -582,8 +428,8 @@ describe("mergeBranch", () => {
       expect(create.slice(0, 8)).toEqual(["pr", "create", "--head", "b", "--base", "main", "--title", "Add"]);
       expect(create[9]).toContain("GitHub protects main");
       // Left, so the task says where it stands, naming the pull request; nothing is recorded as merged.
-      expect(posts.map((p) => p.path)).toEqual(["/cli/line/merge/check", "/cli/work/comment"]);
-      expect(posts[1].body.text).toContain("https://github.com/acme/app/pull/9");
+      expect(posts.map((p) => p.path)).toEqual(["/cli/line/merge/check", "/cli/line/merge/check", "/cli/workflow-runs/ask-landing", "/cli/workflow-runs/ask-landing", "/cli/work/comment"]);
+      expect(posts[4].body.text).toContain("https://github.com/acme/app/pull/9");
     } finally { r.done(); }
   });
 
@@ -652,8 +498,52 @@ describe("fetchOrigin", () => {
   test("any other fetch failure is not retried", () => {
     const { exec, calls } = scripted({ "git fetch": { status: 128, stderr: "fatal: unable to access origin" } });
     expect(fetchOrigin(exec, "/r", ["main"], () => { throw new Error("no wait expected"); }).status).toBe(128);
-    expect(calls.length).toBe(1);
+    expect(calls.filter((c) => c.args[0] === "fetch").length).toBe(1);
   });
+
+  // A commit landed from this machine sits on others' commits, whose files a partial clone (every host's) never fetched:
+  // git's check of it then reads every fetched pack through, for minutes.
+  test("in a partial clone, a tip made here is taken without the check that reads every pack; one made elsewhere is fetched", () => {
+    const root = mkdtempSync(join(tmpdir(), "fetch-held-"));
+    try {
+      const trace = join(root, "trace"), git = (cwd: string, ...a: string[]) => {
+        const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf-8" });
+        if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const traced: Exec = (cmd, a, cwd, env) => defaultExec(cmd, a, cwd, { ...env, GIT_TRACE: trace });
+      const checked = () => { const t = existsSync(trace) ? readFileSync(trace, "utf-8") : ""; rmSync(trace, { force: true }); return /rev-list .*--exclude-promisor-objects/.test(t); };
+      git(root, "init", "-q", "--bare", "-b", "main", "origin.git");
+      git(join(root, "origin.git"), "config", "uploadpack.allowFilter", "true");
+      git(join(root, "origin.git"), "config", "uploadpack.allowAnySHA1InWant", "true");
+      git(root, "clone", "-q", "origin.git", "other");
+      const other = join(root, "other"), local = join(root, "local");
+      const theirs = (name: string) => { writeFileSync(join(other, name), name); git(other, "add", name); git(other, "commit", "-q", "-m", name); return git(other, "rev-parse", "HEAD"); };
+      theirs("a.txt");
+      git(other, "push", "-q", "origin", "HEAD:main");
+      git(root, "clone", "-q", "--filter=blob:none", `file://${join(root, "origin.git")}`, "local");
+      const below = theirs("b.txt");
+      git(other, "push", "-q", "origin", "HEAD:refs/heads/side");
+      git(local, "fetch", "-q", "--no-write-fetch-head", "--refmap=", "origin", below);
+      const mine = git(local, "commit-tree", `${below}^{tree}`, "-p", below, "-m", "made here");
+      git(local, "push", "-q", "origin", `${mine}:refs/heads/main`);
+      git(local, "update-ref", "refs/remotes/origin/main", `${below}^`);
+
+      expect(notHeld(traced, local, [mine, "dead".repeat(10)])).toEqual(["dead".repeat(10)]);
+      expect(fetchOrigin(traced, local, ["main"]).status).toBe(0);
+      expect(git(local, "rev-parse", "origin/main")).toBe(mine);
+      expect(checked()).toBe(false);
+
+      git(other, "fetch", "-q", "origin");
+      git(other, "reset", "-q", "--hard", "origin/main");
+      const next = theirs("c.txt");
+      git(other, "push", "-q", "origin", "HEAD:main");
+      expect(notHeld(traced, local, [next])).toEqual([next]);
+      expect(fetchOrigin(traced, local, ["main"]).status).toBe(0);
+      expect(git(local, "rev-parse", "origin/main")).toBe(next);
+      expect(checked()).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 30_000);
 });
 
 describe("squashBody", () => {
@@ -696,7 +586,8 @@ describe("runMergeStep", () => {
     const lines: string[] = [];
     const out = await runMergeStep({ cwd: "/repo", run_id: "run_1", branch: "b", into: "main", post, exec, log: (l) => lines.push(l) });
     expect(out.outcome.kind).toBe("merged");
-    expect(posts[1]).toEqual({ path: "/cli/line/merge/record", body: { run_id: "run_1", sha: "abc123", branch: "b", into: "main" } });
+    expect(posts[1]).toEqual({ path: "/cli/line/merge/check", body: { run_id: "run_1", head_sha: "abc123" } });
+    expect(posts[3]).toEqual({ path: "/cli/line/merge/record", body: { run_id: "run_1", sha: "abc123", branch: "b", into: "main" } });
     expect(lines).toEqual(["merged b into main at abc123 (2 of 3 today)"]);
   });
 
@@ -764,6 +655,6 @@ describe("runMergeStep", () => {
     const { exec } = scripted({ "git rev-parse": { stdout: "abc123\n" } });
     const post = async (path: string) => { posts.push(path); return path.endsWith("/check") ? allowed : { used: 2, limit: 3 }; };
     await runMergeStep({ cwd: "/repo", run_id: "run_1", branch: "b", into: "main", task: "ct-7", post, exec });
-    expect(posts).toEqual(["/cli/line/merge/check", "/cli/line/merge/record"]);
+    expect(posts).toEqual(["/cli/line/merge/check", "/cli/line/merge/check", "/cli/workflow-runs/ask-landing", "/cli/line/merge/record"]);
   });
 });

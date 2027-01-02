@@ -170,11 +170,16 @@ export type FileDiff = {
  * A card per changed file. `folded` draws one row per file instead, each
  * opening its diff, for a change too big to read inline.
  */
-export function FileDiffCards({ files, folded = false }: { files: FileDiff[]; folded?: boolean }) {
+export function FileDiffCards({ files, folded = false, bare }: { files: FileDiff[]; folded?: boolean; /** Files with nothing to open, listed after the rest as rows of the same list. */ bare?: ReadonlyArray<{ path: string; status?: DiffFileSection['status']; additions: number; deletions: number }> }) {
   return (
     <RNView style={folded ? styles.foldedList : { gap: 8 }}>
       {files.map((f, i) => (
         <FileDiffCard key={`${f.path}:${i}`} file={f} folded={folded} />
+      ))}
+      {bare?.map((f) => (
+        <RNView key={f.path} style={styles.foldedRow} testID="file-bare">
+          <RNView style={[styles.headerWrap, styles.foldedHeader]}><RNView style={{ flex: 1, minWidth: 0 }}><DiffFileHeader {...f} /></RNView></RNView>
+        </RNView>
       ))}
     </RNView>
   );

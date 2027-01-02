@@ -1,0 +1,26 @@
+{
+  "name": "guidance internal-not-on-warning",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:internal-not-on-warning"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:internal-not-on-warning",
+    "title": "guidance internal-not-on-warning"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/internal-not-on-warning.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "6aebedd6-d860-4c9b-9751-4912f44137de",
+  "createdAt": "2027-01-01T05:17:19.945Z"
+}

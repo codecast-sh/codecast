@@ -5,6 +5,7 @@
 // widgets as ```line fenced blocks; the widgets and what each needs are
 // defined once here, read by the web's fence reader (lib/line/lineFence.ts)
 // and written into the brief the answering session reads.
+import { neutralizeFrameTags, plainFrameLabel, restoreFrameTags } from "./frameTags";
 import { stripInjectionNoise } from "./machineMessages";
 
 // ── the `line` fence ─────────────────────────────────────────────────────────
@@ -77,7 +78,7 @@ const BRIEF_CLOSE = "</line-chat-brief>";
 const TAIL_LEAD = "(A message from the line workspace's chat";
 const FOCUS_LEAD = "Looking at";
 
-const attrSafe = (x: string) => x.replace(/"/g, "'").replace(/\s*\r?\n\s*/g, " ");
+const attrSafe = plainFrameLabel;
 
 /**
  * A person's words to the session that answers for a project's line. `brief`
@@ -87,12 +88,12 @@ const attrSafe = (x: string) => x.replace(/"/g, "'").replace(/\s*\r?\n\s*/g, " "
  */
 export function formatLineChat(o: { project: string; graph: string | null; from: string; body: string; brief?: string | null; focus?: string | null }): string {
   const graph = o.graph ? ` graph="${attrSafe(o.graph)}"` : "";
-  const brief = o.brief?.trim() ? `${BRIEF_OPEN}\n${o.brief.trim()}\n${BRIEF_CLOSE}\n\n` : "";
+  const brief = o.brief?.trim() ? `${BRIEF_OPEN}\n${neutralizeFrameTags(o.brief.trim())}\n${BRIEF_CLOSE}\n\n` : "";
   // What the person has open in the workspace, ahead of their words: the
   // reply is matched by the words' ending, so a lead-in never breaks that.
-  const focus = o.focus?.trim() ? `${FOCUS_LEAD} ${o.focus.trim()}.\n\n` : "";
+  const focus = o.focus?.trim() ? `${FOCUS_LEAD} ${neutralizeFrameTags(o.focus.trim())}.\n\n` : "";
   const tail = `${TAIL_LEAD}: ${attrSafe(o.from)} reads your reply there, rendered as markdown, so a \`\`\`line block draws a live widget.)`;
-  return `<${LINE_CHAT_TAG} project="${attrSafe(o.project)}"${graph} from="${attrSafe(o.from)}">\n${brief}${focus}${o.body}\n\n${tail}\n</${LINE_CHAT_TAG}>`;
+  return `<${LINE_CHAT_TAG} project="${attrSafe(o.project)}"${graph} from="${attrSafe(o.from)}">\n${brief}${focus}${neutralizeFrameTags(o.body)}\n\n${tail}\n</${LINE_CHAT_TAG}>`;
 }
 
 /** The person's words out of a frame, with the brief, what they had open and the tail left out; null for anything else. */
@@ -114,6 +115,6 @@ export function parseLineChat(rawContent: string | null | undefined): { project:
   body = body.trim();
   // An injection that collapsed the newlines leaves the paragraph break as two spaces.
   const lead = body.startsWith(`${FOCUS_LEAD} `) ? /^\S+ \S+ ([\s\S]+?)\.(?:\n\n|\s{2,})/.exec(body) : null;
-  if (lead) { focus = lead[1].trim(); body = body.slice(lead[0].length); }
-  return { project: attr("project"), graph: attr("graph") || null, from: attr("from").trim(), body: body.trim(), focus, briefed };
+  if (lead) { focus = restoreFrameTags(lead[1].trim()); body = body.slice(lead[0].length); }
+  return { project: attr("project"), graph: attr("graph") || null, from: restoreFrameTags(attr("from").trim()), body: restoreFrameTags(body.trim()), focus, briefed };
 }

@@ -1,0 +1,26 @@
+{
+  "name": "priority-listener problem-with-a-running-session",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:problem-with-a-running-session"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "priority-listener:problem-with-a-running-session",
+    "title": "priority-listener problem-with-a-running-session"
+  },
+  "asOf": "2026-12-28T18:00:00.000Z",
+  "trigger": {
+    "type": "priority-listener"
+  },
+  "meta": {
+    "surface": "priority-listener",
+    "visibility": "public",
+    "snapshot": "fixtures/priority-listener/problem-with-a-running-session.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d83c2763-1731-4cb4-8048-820097f5c9ac",
+  "createdAt": "2026-12-29T21:39:09.669Z"
+}

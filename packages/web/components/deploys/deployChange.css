@@ -1,0 +1,13 @@
+/* A change on the Deploys page (DeployChange.tsx): its track on a Shipping card, its row in what a deploy carried. */
+.dpc-track { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; font-size: 12.5px; }
+a.dpc-chip.chg:hover .chg-word { text-decoration: underline; }
+a.dpc-chip.chg:focus-visible, .dpc-row:focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 2px; border-radius: 3px; }
+.dpc-row { color: var(--sol-text); text-decoration: none; }
+.dpc-row:hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+.dpc-id { margin-left: 8px; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.dpc-open { padding: 0; border: 0; background: none; box-shadow: none; }
+.dpc-track .dpc-chip { max-width: 100%; min-width: 0; }
+.dpc-loose { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; font: inherit; color: var(--sol-text-dim); cursor: pointer; }
+.dpc-loose:hover { color: var(--sol-text); }
+.dpc-loose[aria-expanded="true"] .dpp-chev { transform: rotate(90deg); }
+.dpc-loose:focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 2px; border-radius: 3px; }

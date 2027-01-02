@@ -90,6 +90,21 @@ describe("the CI pool's daemon tick", () => {
     expect(started[1]!.slice(started[1]!.indexOf("--before"), started[1]!.indexOf("--before") + 2)).toEqual(["--before", w.c1]);
   });
 
+  test("logs how many wait when more do than it was shown, once, and when all are shown again; an older server says nothing", async () => {
+    const dir = mkdtempSync(path.join(tmp, "more-"));
+    const marker: PoolMarker = { role: "ci", pool: "p", repo: "o/r", host: "codecast-ci-1", slots: 1, mirror: path.join(dir, "none.git"), lanes: ["darwin"] };
+    let waiting: unknown;
+    const post = async (route: string) => (route.endsWith("/pending") ? { leases: [], ...(waiting ? { waiting } : {}) } : {});
+    const lines: string[] = [];
+    const tick = async (w?: unknown) => { waiting = w; lines.length = 0; await tickCiPool({ marker, post, log: (l) => lines.push(l), spawnRun: () => null }); return lines.filter((l) => l.includes("shown")); };
+    const kinds = { landing: { count: 500, at_least: true }, main: { count: 1, at_least: false } };
+    expect(await tick()).toEqual([]);
+    expect(await tick({ ...kinds, more: true })).toEqual(["ci pool: o/r darwin: at least 500 landing(s) and 1 main run(s) wait, 0 shown"]);
+    expect(await tick({ ...kinds, more: true })).toEqual([]);
+    expect(await tick({ ...kinds, more: false })).toEqual(["ci pool: o/r darwin: everything waiting is shown again"]);
+    expect(await tick({ ...kinds, more: false })).toEqual([]);
+  });
+
   test("a queued push that is not on the pool's branch is refused, and a run that never started gives its lease back", async () => {
     const dir = mkdtempSync(path.join(tmp, "refuse-"));
     const origin = path.join(dir, "origin");
@@ -104,13 +119,13 @@ describe("the CI pool's daemon tick", () => {
     // A sha that never landed on main (a fork's pull request head, say) sitting in the queue as a push.
     const elsewhere = "ab".repeat(20);
     const finished: Array<{ sha: string; conclusion: string }> = [];
-    const released: string[] = [];
+    const released: unknown[] = [];
     const post = async (route: string, body: any) => {
       if (route.endsWith("/enqueue") || route.endsWith("/register-pool")) return {};
-      if (route.endsWith("/pending")) return { leases: [{ sha: elsewhere, event: "push" }, { sha: onMain, event: "push" }] };
+      if (route.endsWith("/pending")) return { leases: [{ sha: elsewhere, event: "push" }, { sha: onMain, event: "push" }, { sha: onMain, event: "pull_request" }] };
       if (route.endsWith("/claim")) return { claimed: true };
       if (route.endsWith("/finish")) { finished.push({ sha: body.sha, conclusion: body.conclusion }); return { finished: true }; }
-      if (route.endsWith("/release")) { released.push(body.sha); return { released: true }; }
+      if (route.endsWith("/release")) { released.push([body.sha, body.unstarted]); return { released: true }; }
       throw new Error(`unexpected ${route}`);
     };
     const marker: PoolMarker = { role: "ci", pool: "p", repo: "o/r", host: "codecast-ci-1", slots: 50, mirror, lanes: ["linux"] };
@@ -118,7 +133,8 @@ describe("the CI pool's daemon tick", () => {
     await withHome(path.join(dir, "home"), () => tickCiPool({ marker, post, log: () => {}, spawnRun: (argv) => { started.push(argv); return null; } }));
     expect(finished).toEqual([{ sha: elsewhere, conclusion: "refused" }]);
     expect(started.map((a) => a[a.indexOf("run") + 1])).toEqual([onMain]);
-    expect(released).toEqual([onMain]);
+    // A run that could not start is said to be one, and no other sha is tried on this host now.
+    expect(released).toEqual([[onMain, true]]);
   });
 
   test("a host claims only the runs ci.toml lets it start at once, leaving the rest queued for another host", async () => {
@@ -135,6 +151,33 @@ describe("the CI pool's daemon tick", () => {
     // Five sandboxes, but runs_per_host defaults to 1: the second sha stays unclaimed.
     expect(claims).toEqual([w.sha]);
     expect(started).toHaveLength(1);
+  });
+
+  test("a host that cannot fetch main hands its one claim back as unstarted, and claims no more", async () => {
+    const w = hostWorld("no-origin", "runs_per_host = 2\n");
+    sh("git", ["-C", w.marker.mirror!, "remote", "set-url", "origin", path.join(tmp, "nowhere")]);
+    const claims: string[] = [], released: unknown[] = [], started: string[][] = [];
+    const unknown = ["ab".repeat(20), "cd".repeat(20)];
+    const post = async (route: string, body: any) => {
+      if (route.endsWith("/claim")) claims.push(body.sha);
+      if (route.endsWith("/release")) { released.push([body.sha, body.unstarted]); return { released: true }; }
+      if (route.endsWith("/pending")) return { leases: unknown.map((sha) => ({ sha, event: "push" })) };
+      return w.post(route, body);
+    };
+    await withHome(w.home, () => tickCiPool({ marker: { ...w.marker, slots: 5 }, post, log: () => {}, spawnRun: (x) => { started.push(x); return process.pid; }, readings: () => idle }));
+    expect(claims).toEqual([unknown[0]!]);
+    expect(released).toEqual([[unknown[0], true]]);
+    expect(started).toEqual([]);
+  });
+
+  test("a cleared fork's lease starts its run with the pull request it came from", async () => {
+    const w = hostWorld("fork-pr", "runs_per_host = 1\n");
+    const lease = { sha: "ef".repeat(20), event: "pull_request", landing: "fix", fork_pr: 7 };
+    const post = async (route: string, body: any) => (route.endsWith("/pending") ? { leases: [lease] } : w.post(route, body));
+    const started: string[][] = [];
+    await withHome(w.home, () => tickCiPool({ marker: w.marker, post, log: () => {}, spawnRun: (a) => { started.push(a); return process.pid; }, readings: () => idle }));
+    expect(started).toHaveLength(1);
+    expect(started[0]!.join(" ")).toContain("--event pull_request --landing fix --fork-pr 7");
   });
 
   test("a mirror older than the head the host last saw is fetched before a queued push is refused as not on main", async () => {

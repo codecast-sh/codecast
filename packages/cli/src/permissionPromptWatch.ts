@@ -19,6 +19,25 @@ export interface PendingTool {
 
 export const PROMPT_WATCH_INTERVAL_MS = 3000;
 
+/**
+ * Whether a hook's prompt still wants its card, asked when that card had to
+ * wait. Yes while the hook waits. Once Claude dropped the hook or the call
+ * settled, no. A hook that only ran out of time leaves the prompt to the
+ * terminal, where the card's answer is a key press: yes while `current` (the
+ * session has not left the prompt) and the transcript shows the call pending.
+ */
+export async function hookPromptStillOpen(p: {
+  hookWaits: boolean;
+  ended: boolean;
+  current: boolean;
+  toolName: string;
+  readPending?: () => Promise<PendingTool | null>;
+}): Promise<boolean> {
+  if (p.ended || p.hookWaits) return !p.ended;
+  if (!p.current || !p.readPending) return p.current;
+  return p.readPending().then((pending) => pending?.tool_name === p.toolName, () => true);
+}
+
 /** Calls `onSettled` once the pending call `toolName` has been seen in the
  *  transcript and then stops being the pending call. Until it is first seen
  *  (the transcript may not have flushed it yet) nothing settles. Returns a stop

@@ -82,8 +82,14 @@ export function resolveDeviceSelector(
   const byDisplayName = devices.filter((d) => shownName(d).toLowerCase() === wantedName);
   const shown = onlyDeviceNamed(wanted, byDisplayName, devices);
   if (shown) return shown;
+  // The instance's own name (union-line-1) still names it, however it is shown.
+  const hostName = (d: DeviceSelectorRow) => (d.cloud_host?.name ?? "").trim().toLowerCase();
+  const byHostName = devices.filter((d) => hostName(d) === wantedName);
+  const host = onlyDeviceNamed(wanted, byHostName, devices);
+  if (host) return host;
   const byBoxName = boxes.filter((d) => deviceOwnName(nameSource(d))?.toLowerCase() === wantedName);
-  const box = onlyDeviceNamed(wanted, byBoxName, boxes);
+  const box = onlyDeviceNamed(wanted, byBoxName, boxes)
+    ?? onlyDeviceNamed(wanted, boxes.filter((d) => hostName(d) === wantedName), boxes);
   if (box) return box;
   if (wanted.length >= PRINTED_DEVICE_ID_CHARS) {
     const byIdPrefix = all.filter((d) => d.device_id.toLowerCase().startsWith(wantedName));

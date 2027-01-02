@@ -75,7 +75,7 @@ describe("priority pass prompt", () => {
 
   test("the schema requires every field a proposal needs, and holds no milestones", () => {
     const item = PRIORITY_PASS_SCHEMA.properties.priorities.items;
-    expect(item.required).toEqual(["title", "summary", "status", "serves", "rank", "sessions", "tasks", "plans", "new_tasks"]);
+    expect(item.required).toEqual(["short_id", "title", "summary", "status", "serves", "rank", "sessions", "tasks", "plans", "new_tasks"]);
     // Its critical tasks decide done, never the reply.
     expect(item.properties.status.enum).toEqual(["active", "quiet"]);
     expect(PRIORITY_PASS_SCHEMA.required).toEqual(["priorities", "unassigned"]);
@@ -634,7 +634,7 @@ describe("what a priority links", () => {
     };
     const { output, dropped } = parsePriorityPassOutput(reply, inp);
     expect(output!.priorities[0].merges).toBeUndefined();
-    expect(dropped).toEqual(["priority 1: merge of pri-2, whose status the person set (done, closed, hidden or reopened)"]);
+    expect(dropped).toEqual(["priority 1: merge of pri-2, whose status the person set (done, closed, hidden or reopened) or its own session runs"]);
     // A plan made from an unparsed reply refuses it too, and keeps its done.
     const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"] }), proposal({ short_id: "pri-2", status: "active", rank: 2 })]));
     expect(plan.merges).toEqual([]);
@@ -648,8 +648,8 @@ describe("what a priority links", () => {
     const plan = mergePriorities(inp, out([proposal({ short_id: "pri-2", tasks: [{ id: "ct-1", critical: true }], plans: ["pl-1"] })]));
     expect(plan.unlinks).toBeUndefined();
     expect(plan.links ?? []).toEqual([]);
-    expect(plan.notes).toContain("pri-2: left task ct-1 on pri-1, which the person holds");
-    expect(plan.notes).toContain("pri-2: left plan pl-1 on pri-1, which the person holds");
+    expect(plan.notes).toContain("pri-2: left task ct-1 on pri-1, which holds it");
+    expect(plan.notes).toContain("pri-2: left plan pl-1 on pri-1, which holds it");
   });
 
   test("a sleeping priority still gets links, but no new task, and nothing merges into it", () => {

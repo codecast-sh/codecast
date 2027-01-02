@@ -2,6 +2,7 @@
 import type { Command } from "commander";
 import type { PublishDeps } from "./castApi.js";
 import type { FlowDeps } from "./flowCommand.js";
+import type { GoalDeps } from "./goalCommand.js";
 import type { RestrictionKey } from "./config/managedPolicy.js";
 
 /** Everything any group's register function asks for: the backend deps every
@@ -14,6 +15,8 @@ export interface GroupDeps extends PublishDeps {
   readConfig: () => { convex_url?: string; auth_token?: string } | null;
   /** What `cast flow` reads beyond the backend: the caller's session, its cwd and the team's pool. */
   flow: FlowDeps;
+  /** What `cast goal` reads and prints with. */
+  goal: GoalDeps;
 }
 
 export interface CommandGroup {

@@ -27,10 +27,13 @@ import {
   type PageStateCollection,
 } from "@codecast/shared/contracts/pageData";
 import { accountAdmission, artifactUrl, pageAdmission, type PageAdmission } from "./artifacts";
+import { isMemberGated, isReaderKey, READER_KEY_READS } from "./lib/artifactGates";
+import { pageToUpdate } from "./lib/cardPages";
 import { pageTriggers, scheduleTriggerMatch } from "./lib/triggerMatch";
 import { bumpWindow } from "./ipRateLimit";
 import { teamPolicyRefusal } from "./lib/teamPolicyGuard";
 import { verifyApiToken } from "./apiTokens";
+import { hiddenSessions, sessionLeftOut } from "./lib/searchSelf";
 
 /** What the page presents on every call: the gates it cleared and the keys its fragment carries. */
 const presentedArgs = {
@@ -55,8 +58,9 @@ async function admit(ctx: { db: QueryCtx["db"]; auth: QueryCtx["auth"] }, presen
   const admission = await pageAdmission(ctx, artifact, presented);
   if (admission.blocked) return { error: admission.blocked };
   // A team that turns public sharing off stops its pages' state as it stops
-  // their query data; the owner and teammates who see the page keep it.
-  if (!artifact.team_gate && !admission.role) {
+  // their query data; a page that opens for named accounts alone is not shared publicly, and
+  // the owner and teammates who see the page keep it.
+  if (!isMemberGated(artifact) && !admission.role) {
     const refusal = await teamPolicyRefusal(ctx, { workspace: config.workspace }, "public_sharing_disabled");
     if (refusal) return { error: refusal };
   }
@@ -94,7 +98,8 @@ type RowView = {
   updated_at: number;
 };
 
-async function viewRows(ctx: { db: QueryCtx["db"] }, rows: Doc<"page_state">[], me: Id<"users"> | undefined): Promise<RowView[]> {
+/** `leftOut`: the sessions an agent is not told of (sessionLeftOut): a row one of them wrote shows no agent. */
+async function viewRows(ctx: { db: QueryCtx["db"] }, rows: Doc<"page_state">[], me: Id<"users"> | undefined, leftOut?: (conv: Doc<"conversations">) => boolean): Promise<RowView[]> {
   const people = new Map<string, { name: string; avatar: string | null } | null>();
   const sessions = new Map<string, RowView["agent"]>();
   const out: RowView[] = [];
@@ -113,7 +118,7 @@ async function viewRows(ctx: { db: QueryCtx["db"] }, rows: Doc<"page_state">[], 
       const id = r.author_conversation_id.toString();
       if (!sessions.has(id)) {
         const conv = await ctx.db.get(r.author_conversation_id);
-        sessions.set(id, conv ? { session: id.slice(0, 7), title: conv.title || "agent session" } : null);
+        sessions.set(id, conv && !leftOut?.(conv) ? { session: id.slice(0, 7), title: conv.title || "agent session" } : null);
       }
       agent = sessions.get(id) ?? null;
     }
@@ -355,6 +360,7 @@ export const write = mutation({
   handler: async (ctx, args): Promise<{ key?: string; cleared?: number } | { error: string }> => {
     const caller = await admit(ctx, args);
     if ("error" in caller) return caller;
+    if (isReaderKey(args.m)) return { error: READER_KEY_READS };
     const coll = collectionFor(caller, args.collection);
     if ("error" in coll) return coll;
     if (!canWrite(caller, coll)) {
@@ -386,7 +392,7 @@ async function pageFor(ctx: { db: QueryCtx["db"] }, userId: Id<"users">, target:
   const slug = target.match(/\/a\/([A-Za-z0-9_-]+)/)?.[1] ?? target;
   const bySlug = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
   const artifact = bySlug
-    ?? await ctx.db.query("artifacts").withIndex("by_user_path", (q) => q.eq("user_id", userId).eq("source_path", target)).first();
+    ?? await pageToUpdate(ctx, { user_id: userId, source_path: target, card: false });
   if (!artifact) return { error: `No page matches "${target}" (cast publish ls lists yours)` };
   const admission = await accountAdmission(ctx, artifact, userId);
   if (admission.blocked) return { error: `${artifact.slug} is closed to your account: ${admission.blocked}` };
@@ -451,10 +457,11 @@ async function ownSession(ctx: { db: QueryCtx["db"] }, userId: Id<"users">, ref:
 }
 
 export const accountRead = internalQuery({
-  args: { user: v.id("users"), target: v.string(), collection: v.optional(v.string()) },
+  args: { user: v.id("users"), target: v.string(), collection: v.optional(v.string()), ...hiddenSessions },
   handler: async (ctx, args): Promise<any> => {
     const page = await pageFor(ctx, args.user, args.target);
     if ("error" in page) return page;
+    const leftOut = sessionLeftOut(args);
     const out = [];
     for (const c of page.collections) {
       if (args.collection && c.id !== args.collection) continue;
@@ -469,14 +476,15 @@ export const accountRead = internalQuery({
           .withIndex("by_artifact_collection_key", (q) => q.eq("artifact_id", page.artifact._id).eq("collection", c.id))
           .take(PAGE_STATE_LIMITS.rows)
         : [];
-      out.push({ ...c, can_read: readable, can_write: canWrite(page.admission, c), bytes: counts?.bytes ?? 0, rows: await viewRows(ctx, rows, args.user) });
+      out.push({ ...c, can_read: readable, can_write: canWrite(page.admission, c), bytes: counts?.bytes ?? 0, rows: await viewRows(ctx, rows, args.user, leftOut) });
     }
     if (args.collection && !out.length) return { error: `${page.artifact.slug} declares no state collection "${args.collection}"` };
     // This account's own watches, by trigger, so `cast trigger cancel` can stop one.
     const watches = [];
     for (const t of await pageWatchers(ctx, page.artifact._id)) {
       if (t.user_id !== args.user) continue;
-      const conv = t.originating_conversation_id ? await ctx.db.get(t.originating_conversation_id) : null;
+      const found = t.originating_conversation_id ? await ctx.db.get(t.originating_conversation_id) : null;
+      const conv = found && !leftOut?.(found) ? found : null;
       watches.push({ trigger: t.short_id ?? String(t._id), status: t.status, collections: t.event_filter?.collections ?? null, session: conv ? String(conv._id).slice(0, 7) : null, session_title: conv?.title ?? null });
     }
     return {
@@ -506,7 +514,8 @@ export const accountWrite = internalMutation({
       editor: page.admission.editor,
       author: args.user,
       ...(session ? { session: session._id } : {}),
-      name: session ? `session ${String(session._id).slice(0, 7)} (${session.title || "agent"})` : (page.admission.identity?.name ?? "the page's owner"),
+      // A row's writer is named to whoever the page's watchers wake: a session without memory goes by its short id alone.
+      name: session ? `session ${String(session._id).slice(0, 7)} (${session.no_memory ? "agent" : session.title || "agent"})` : (page.admission.identity?.name ?? "the page's owner"),
     });
   },
 });
@@ -523,6 +532,8 @@ export const forCli = action({
     /** The calling agent's session (its conversation id, or its session uuid): its write is stamped with it and wakes it never. */
     session_id: v.optional(v.string()),
     conversation_id: v.optional(v.string()),
+    // The gate's (lib/noMemory.ts): which sessions the answer leaves unnamed.
+    ...hiddenSessions,
   },
   handler: async (ctx, args): Promise<any> => {
     const user: Id<"users"> | null = await ctx.runQuery(internal.pageState.ownerToken, { api_token: args.api_token });
@@ -534,7 +545,7 @@ export const forCli = action({
       if ("error" in w) throw new Error(w.error);
       wrote = w;
     }
-    const read: any = await ctx.runQuery(internal.pageState.accountRead, { user, target: args.target, collection: args.collection });
+    const read: any = await ctx.runQuery(internal.pageState.accountRead, { user, target: args.target, collection: args.collection, ...(args.agent_read ? { agent_read: true } : {}), ...(args.no_memory ? { no_memory: true } : {}) });
     if (read.error) throw new Error(read.error);
     return { ...read, ...(wrote ? { wrote } : {}) };
   },

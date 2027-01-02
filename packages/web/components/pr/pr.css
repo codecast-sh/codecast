@@ -250,6 +250,11 @@
   color: var(--sol-text-muted);
   min-width: 0;
 }
+.pr-ship-change { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 100%; color: var(--sol-text); text-decoration: none; }
+.pr-ship-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-ship-id { flex: none; color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.pr-ship-change:hover .pr-ship-title { text-decoration: underline; }
+.pr-ship-change:focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 2px; border-radius: 3px; }
 .pr-ship-meta:empty {
   display: none;
 }

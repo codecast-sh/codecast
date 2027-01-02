@@ -8,7 +8,8 @@ import { createTeamFeedFilter, isExpiredTemporary } from "./privacy";
 import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
-import { canAccessTask } from "./lib/access";
+import { canAccessTask, prStatusFor } from "./lib/access";
+import { leavesNoMemory } from "./lib/searchSelf";
 import { featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 
 export const record = internalMutation({
@@ -75,15 +76,16 @@ async function promptFactsOf(ctx: { db: any }, viewer: Id<"users">, canReadPrior
     const t: Doc<"tasks"> | null = await ctx.db.get(c.active_task_id);
     if (t && (await canAccessTask(ctx, viewer, t))) facts.task = t.short_id;
   }
-  if (c.pr_status) facts.pr = `${c.pr_status.repository}#${c.pr_status.number}`;
+  const pr = await prStatusFor(ctx, viewer, c);
+  if (pr) facts.pr = `${pr.repository}#${pr.number}`;
   return facts;
 }
 
 // The Prompts page: every message the team's people typed into sessions on
 // one calendar day (in the viewer's zone), each with the session it went to.
 // Rows come from the per-send log, so "typed" means what the Typed chart
-// counts. A teammate's send shows only when its session is team-visible here
-// (the profile feed's rule); the viewer always sees their own. Null when the
+// counts. A teammate's send shows only when its session's content is shared
+// here (the profile feed's rule); the viewer always sees their own. Null when the
 // viewer is not a member of the team.
 export const teamDay = query({
   args: { team_id: v.id("teams"), date: v.string(), timezone: v.optional(v.string()) },
@@ -114,7 +116,7 @@ export const teamDay = query({
       const c = conversations.get(key);
       if (!c) continue;
       const mine = String(send.user_id) === String(viewer) || String(c.user_id) === String(viewer);
-      if (!mine && !(String(c.team_id) === String(args.team_id) && filter.isVisible(c))) continue;
+      if (!mine && !(String(c.team_id) === String(args.team_id) && filter.contentVisible(c))) continue;
       if (!facts.has(key)) facts.set(key, await promptFactsOf(ctx, viewer, canReadPriority, c));
       rows.push({
         ...facts.get(key),
@@ -271,7 +273,7 @@ export type TypedRow = {
 /** One page of the person's sends at or after `since`, oldest first.
  *  `next` is the cursor for the following page, null once the window is read. */
 export const typedSince = query({
-  args: { api_token: v.string(), since: v.number(), after: v.optional(v.number()), limit: v.optional(v.number()) },
+  args: { api_token: v.string(), since: v.number(), after: v.optional(v.number()), limit: v.optional(v.number()), agent_read: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ messages: TypedRow[]; next: number | null }> => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) throw new Error("Unauthorized");
@@ -291,7 +293,7 @@ export const typedSince = query({
       const key = String(send.conversation_id);
       if (!conversations.has(key)) conversations.set(key, await ctx.db.get(send.conversation_id));
       const c = conversations.get(key);
-      if (!c || isTestArtifactPath(c.project_path ?? "")) continue;
+      if (!c || isTestArtifactPath(c.project_path ?? "") || (args.agent_read && leavesNoMemory(c))) continue;
       messages.push({
         at: send.timestamp,
         session: c.short_id ?? key.slice(0, 7),

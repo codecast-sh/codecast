@@ -2,7 +2,7 @@
 // T9): a non-member, a member of another team and a team with the flag off
 // get nothing; a member of team A never sees team B's rows; In the works
 // leaves out a hidden-level member's blocked insight; and over a week of
-// Littlebird-sized days every query reads under 1 MiB, counted on the
+// Meadowlark-sized days every query reads under 1 MiB, counted on the
 // documents ctx.db hands back.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
@@ -10,7 +10,7 @@ import schema from "./schema";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { buildLayerZero } from "@codecast/shared/changes";
-import { littlebirdDay } from "../../shared/changes/__fixtures__/littlebird";
+import { meadowlarkDay } from "../../shared/changes/__fixtures__/meadowlark";
 import { addDays, localDate } from "./lib/teamDay";
 import { dateWindow, inTheWorks, listEditions, listStories, liveStatus, storyEvidence, STALE_AFTER_MS } from "./changesQueries";
 import type { StoryWrite } from "./changes";
@@ -252,7 +252,7 @@ describe("dateWindow", () => {
   });
 });
 
-// ── Read size at Littlebird scale ────────────────────────────────────────
+// ── Read size at Meadowlark scale ────────────────────────────────────────
 
 /** A ctx.db whose reads add the size of every document they return to `tally`. */
 function countingDb(db: any, tally: { bytes: number }): any {
@@ -275,7 +275,7 @@ function countingDb(db: any, tally: { bytes: number }): any {
   return wrap(db);
 }
 
-describe("a week of Littlebird-sized days", () => {
+describe("a week of Meadowlark-sized days", () => {
   test("every query reads under 1 MiB", async () => {
     const t = convexTest(schema, modules);
     const ids = await t.run(async (ctx) => {
@@ -287,7 +287,7 @@ describe("a week of Littlebird-sized days", () => {
     });
 
     // Seven days of stories written through buildDay's own writer, prose on the main ones.
-    const commits = littlebirdDay();
+    const commits = meadowlarkDay();
     const dates = Array.from({ length: 7 }, (_, i) => addDays(TODAY, -i));
     let written = 0;
     for (const date of dates) {

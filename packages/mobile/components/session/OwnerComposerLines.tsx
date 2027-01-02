@@ -8,7 +8,7 @@
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Text } from '@/components/Themed';
-import { themedStyles } from '@/constants/Theme';
+import { themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useSessionOwners } from '@codecast/web/hooks/useSessionOwners';
 import { mayHandToIn, ownersModelOnFor } from '@codecast/web/store/sessionOwnersSlice';
@@ -26,6 +26,7 @@ export function ComposerOwnerStrip({ conversationId, active }: Props & { active:
 }
 
 function OwnerStrip({ conversationId }: Props) {
+  useTheme();
   const view = useSessionOwners(conversationId);
   const agent = view.agent;
   if (!agent || !view.meId) return null;

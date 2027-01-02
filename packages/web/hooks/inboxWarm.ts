@@ -5,6 +5,7 @@ import { makeCollectionSig } from "../store/wakeSig";
 import { whenInputQuiet } from "../lib/inputQuiet";
 import { windowDrawsTranscripts } from "../lib/windowRole";
 import { windowOrgTree } from "../store/orgSlice";
+import { cleanThreadOf, warmCleanThread } from "./cleanThreadSync";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import { buildDecisionQueue } from "./useDecisionQueue";
@@ -170,19 +171,29 @@ const rowTried = new Set<string>();
 
 /** One-shot older page. History walks must not subscribe: a live query on a
  *  long session re-runs on every conversation heartbeat and OCC-retries
- *  against a hot row. */
+ *  against a hot row.
+ *
+ *  The server pages by time alone, and a window can end between two rows of one
+ *  time (a page is cut at a row count). So the page is asked up to AND
+ *  including the oldest time held, or the rest of that time's rows would never
+ *  be asked for; the callers drop the rows they hold by id. A page that is all
+ *  of that one time would come back the same for ever, so it goes on below. */
 export async function fetchOlderMessages(
   convex: ConvexClient,
   conversationId: string,
   before: number,
   limit: number,
 ): Promise<any> {
-  return convex.query(api.conversations.getAllMessages, {
+  const page = (below: number, size: number): Promise<any> => convex.query(api.conversations.getAllMessages, {
     conversation_id: conversationId as Id<"conversations">,
-    limit,
-    before_timestamp: before,
+    limit: size,
+    before_timestamp: below,
     ...shareTokenArg(conversationId),
   });
+  const res = await page(before + 1, limit + 1);
+  if (!res?.messages?.length || !res.has_more_above || res.messages[0].timestamp < before) return res;
+  const older = await page(before, limit);
+  return older?.messages ? { ...older, messages: [...older.messages, ...res.messages] } : older;
 }
 
 /** The args of a window around `center`. The 50/50 default is the window a
@@ -504,6 +515,28 @@ function publishProtectedIds(st: ReturnType<typeof useInboxStore.getState>, rows
   useInboxStore.setState({ warmProtectedIds: new Set(rows.map((r) => r.id)) });
 }
 
+/** Roles' threads read at a time: each read walks megabytes on the server. */
+const MAX_CLEAN_WARMS = 2;
+let cleanWarms = 0;
+const cleanTried = new Set<string>();
+
+/** A role that reads as a clean chat opens on the rows that chat draws
+ *  (lib/cleanThreadCache), which its raw tail rarely holds. Read once per page
+ *  life for each one no visit has read yet. */
+function warmCleanThreads(convex: ConvexClient, st: ReturnType<typeof useInboxStore.getState>, rows: WarmRow[]): void {
+  const clean = new Set(Object.values((st as any).anchors ?? {}).flatMap((a: any) => (a?.clean_chat && a.conversation_id ? [String(a.conversation_id)] : [])));
+  if (!clean.size) return;
+  for (const { id, serverCount } of rows) {
+    if (cleanWarms >= MAX_CLEAN_WARMS) return;
+    if (!clean.has(id) || !serverCount || cleanTried.has(id) || cleanThreadOf(id)) continue;
+    cleanTried.add(id);
+    cleanWarms++;
+    void warmCleanThread((query, args) => convex.query(query, args), id)
+      .catch((err: unknown) => { console.warn("[inboxWarm] clean thread warm failed", { id, err }); })
+      .finally(() => { cleanWarms--; warmVisibleSessions(convex); });
+  }
+}
+
 /** One warm pass over what is on screen. Idempotent and cheap when caught up:
  *  visualOrder is memoized on the placement inputs, and every row already at
  *  its tier depth plans to nothing. */
@@ -514,6 +547,7 @@ export function warmVisibleSessions(convex: ConvexClient): void {
   publishProtectedIds(st, rows);
   const plan = planWarm(rows);
   lastPass = { at: Date.now(), planned: plan.length, kinds: plan.map((a) => a.kind) };
+  warmCleanThreads(convex, st, rows);
   for (const action of plan) {
     if (action.kind === "row") runRow(convex, action.id);
     else if (action.kind === "cold") runCold(convex, action);

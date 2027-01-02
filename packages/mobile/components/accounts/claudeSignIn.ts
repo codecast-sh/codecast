@@ -4,14 +4,15 @@
 // the code that page shows back to the waiting CLI.
 import { useMutation } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
-import { useSettingsData } from '@codecast/web/hooks/useSyncSettings';
+import { useLiveSettings, useSettingsData } from '@codecast/web/hooks/useSyncSettings';
 import { LOGIN_FLOW_STALE_MS } from '@codecast/convex/convex/ccAccountsShared';
 
 export type AccountDevice = NonNullable<ReturnType<typeof useSettingsData<'accountProfiles'>>['data']>['devices'][number];
 export type LoginFlow = NonNullable<AccountDevice['login_flow']>;
 
-/** Every machine reporting accounts, live machines first. */
-export function useAccountDevices(): { devices: AccountDevice[]; loaded: boolean } {
+/** Every machine reporting accounts, live machines first. `live` while the screen shows a sign-in or an account someone may act on. */
+export function useAccountDevices(live = true): { devices: AccountDevice[]; loaded: boolean } {
+  useLiveSettings('accountProfiles', live);
   const { data } = useSettingsData('accountProfiles');
   const devices = [...(data?.devices ?? [])].sort((a, b) => Number(b.online) - Number(a.online));
   return { devices, loaded: data !== undefined };

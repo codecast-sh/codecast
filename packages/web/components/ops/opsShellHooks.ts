@@ -4,7 +4,7 @@ import { useMemo, useRef, useState, type RefObject } from "react";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useActiveWorkspaceKey } from "../../hooks/useWorkspaceCollection";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useStoredQuery } from "../../hooks/useStoredQuery";
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { OpsView } from "./opsPaths";
 import { fitTabs } from "./tabFit";
@@ -41,7 +41,7 @@ export function useForeignSourceLookup(ref: string | null): { workspace: string 
   const where = useMemo(() => (ref ? (r: { _id: string; short_id?: string; name?: string }) => r.name === ref || r.short_id === ref || r._id === ref : NONE), [ref]);
   const rows = useCollectionRows<{ _id: string; short_id?: string; name?: string; workspace?: string }>("opsSources", { where, sig: wsSig });
   // The device holds only the active workspace's sources, so the server names the one a link means (by name, src-N or id) in any workspace the reader belongs to, as an issue link's own read does.
-  const { data: remote, error } = useQueryNoThrow(api.ingest.webGetSource, ref ? { ref } : "skip");
+  const { data: remote, error } = useStoredQuery(api.ingest.webGetSource, ref ? { ref } : "skip");
   const active = useActiveWorkspaceKey();
   if (!active || !ref) return { workspace: null, pending: false };
   const local = rows.find((r) => r.workspace && r.workspace !== active)?.workspace;

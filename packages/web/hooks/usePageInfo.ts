@@ -10,7 +10,7 @@ export type { PageInfo, PageRef };
  *  is about to show. `decision` is the decision a page was filed on, whose readers pass its gates as its owner does.
  *  A signed-in viewer waits for the server to confirm them (an answer before that would hold no gate tokens); a
  *  guest (a share page) asks at once, as anyone may. */
-export function usePageEmbedFeed(pages: PageRef[]) {
+export function usePageEmbedFeed(pages: PageRef[], scope?: "publicOnly") {
   const key = pages.map((p) => `${p.slug}:${p.decision ?? ""}`).join(",");
   const authSettled = useServerAuthSettled();
   const guest = useMemo(() => !hasStoredAuthToken(), []);
@@ -18,7 +18,7 @@ export function usePageEmbedFeed(pages: PageRef[]) {
     () => (pages.length && (authSettled || guest) ? { pages: pages.map((p) => (p.decision ? { slug: p.slug, decision: p.decision } : { slug: p.slug })) } : "skip"),
     [key, authSettled, guest], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  return usePageEmbedQuery(args);
+  return usePageEmbedQuery(args, scope);
 }
 
 /** The stored row for one page; undefined until it was ever fed. */

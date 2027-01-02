@@ -11,6 +11,10 @@
  * The running fetch is recorded in the repository's git directory. Whoever fetches next waits for it, ends it when it
  * is idle or past its limit with nobody left to do so, and removes the .keep of one that died.
  *
+ * Nothing here prunes, whatever the person's own fetch.prune says, and neither does run/hostRunner.ts: while `pruning`
+ * is off, a branch its remote deleted keeps its bookmark here. So a
+ * remote-tracking ref is no proof that the remote still has the branch: ask remoteNow.ts.
+ *
  * Fetches with a limit of their own that stay out of here:
  * - run/hostRunner.ts travels to a host as the source of one function, which can import nothing.
  * - ciPoolHost.ts and ciRun/command.ts hold the CI mirror's flock, and their limit ends flock alone: git goes on and finishes.
@@ -26,6 +30,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { noCleanup } from "./gitNoCleanup.js";
 import { execFileAsync } from "./proc.js";
 import { runGitGroup } from "./gitGroup.js";
 import { isPidAlive } from "./pidAlive.js";
@@ -41,6 +46,8 @@ const POLL_MS = 500;
 const LOOK_MS = 5_000;
 /** What git runs on a pack as it arrives: a large one is indexed, a small one unpacked. */
 const RECEIVING = /\bgit\b.* (index-pack|unpack-objects) /;
+/** One of git's own processes, by its command. */
+const GIT = /^(\S*\/)?git[\s-]/;
 /** What git runs before a download and after one, to check what the repository holds. */
 const CHECKING = /\bgit\b.* rev-list /;
 /** How long a record may lack its pid: the moment between claiming the repository and git starting. */
@@ -53,9 +60,33 @@ export interface FetchResult {
   timedOut: boolean;
   /** A fetch that failed had begun to receive a pack, so the next one downloads it again. */
   received: boolean;
+  /** Git's exit status: 1 when it was served and could not store every ref, 128 when it could not go through. */
+  code?: number | null;
+  /** Never started: `stop` said why. */
+  stopped?: string;
 }
 interface FetchRecord { pid?: number; startedAt: number; limitMs: number; idleMs?: number }
-interface FetchOptions { env?: NodeJS.ProcessEnv; limitMs?: number; idleMs?: number; fresh?: boolean }
+export interface FetchOptions {
+  env?: NodeJS.ProcessEnv;
+  limitMs?: number;
+  idleMs?: number;
+  fresh?: boolean;
+  /** `git -c` settings for this fetch alone (key=value), which go before `fetch`; the repository's config is not written. */
+  config?: readonly string[];
+  /** This fetch may drop the names its remote deleted, once `pruning` allows any to. */
+  prune?: boolean;
+  /** Asked until git starts, before anything is written: why this repository gets no fetch, or null. */
+  stop?: () => Promise<string | null>;
+}
+
+/**
+ * Whether any fetch may prune. Off until the order that nothing may be deleted on any machine ends. A caller that may
+ * prune says so with `prune`, after goneNames.ts planPrune has saved the names a hold kept; that goes on meanwhile.
+ */
+export const pruning = { allowed: false };
+
+/** For a fetch that must start none of git's clean-up. */
+export const NO_CLEANUP: readonly string[] = noCleanup();
 
 /** The git directory every worktree of `cwd`'s repository shares, or null outside one. */
 export async function gitCommonDir(cwd: string, env?: NodeJS.ProcessEnv): Promise<string | null> {
@@ -89,7 +120,7 @@ async function enqueue(cwd: string, args: string[], opts: FetchOptions, mayAskAg
   if (!dir) return { ok: false, stderr: `not a git repository: ${cwd}`, timedOut: false, received: false };
   // The remotes' URLs too: after a `remote set-url`, the old origin's answer is no answer.
   const urls = await gitLine(cwd, ["config", "--get-regexp", "^remote\\..*\\.url$"], opts.env);
-  const key = JSON.stringify([args, opts.env?.GIT_SSH_COMMAND, urls]);
+  const key = JSON.stringify([args, opts.config ?? [], !!opts.prune, opts.env?.GIT_SSH_COMMAND, urls]);
   const prior = queued.get(dir);
   if (prior?.key === key && !(opts.fresh && prior.asked)) {
     const begun = prior.asked;
@@ -123,7 +154,10 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
   const file = path.join(dir, "codecast", "fetch.json");
   const claim: FetchRecord = { startedAt: Date.now(), limitMs, idleMs };
   let ahead: FetchWatch | undefined;
-  while (!claimRecord(file, claim)) {
+  for (;;) {
+    const stopped = await opts.stop?.();
+    if (stopped) return { ok: false, stderr: stopped, timedOut: false, received: false, stopped };
+    if (claimRecord(file, claim)) break;
     const held = readRecord(file);
     if (held && !ahead?.of(held)) ahead = new FetchWatch(dir, held, (held.idleMs ?? FETCH_IDLE_MS) * 1.25); // the process that runs it goes first
     if (held && (await stillRuns(held, ahead!))) await pause(POLL_MS);
@@ -145,7 +179,7 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
     }
     if (!done) end();
   };
-  const { code, stderr, timedOut } = await runGitGroup(["-C", cwd, "fetch", ...args], {
+  const { code, stderr, timedOut } = await runGitGroup(["-C", cwd, ...(opts.config ?? []).flatMap((c) => ["-c", c]), "fetch", opts.prune && pruning.allowed ? "--prune" : "--no-prune", ...args], {
     env: { ...(opts.env ?? process.env), GIT_TERMINAL_PROMPT: "0" },
     timeoutMs: limitMs + 60_000, // should `tend` fail to
     unref: true,
@@ -160,16 +194,17 @@ async function fetchAlone(dir: string, cwd: string, args: string[], opts: FetchO
   // A fetch that succeeded removed its own .keep, and may have left git's background maintenance running.
   if (code === 0) {
     release(file, started);
-    return { ok: true, stderr, timedOut: false, received: false };
+    return { ok: true, stderr, timedOut: false, received: false, code };
   }
   const received = await settle(dir, file, started);
-  return { ok: false, stderr: ended || stderr, timedOut: !!ended || timedOut, received: received || !!watch?.received };
+  return { ok: false, stderr: ended || stderr, timedOut: !!ended || timedOut, received: received || !!watch?.received, code };
 }
 
 /**
  * Whether a running fetch is at work. Once per `idleMs` it looks at the fetch's process group. One that runs none of
- * git's own programs, and left no pack since it began, waits on an origin that sends nothing. Any other is
- * at work while its processes use CPU, read, or its pack grows: a connection can also die half way.
+ * git's own programs, and left no pack since it began, waits on an origin that sends nothing, unless git itself still
+ * reads or uses CPU: with thousands of refs on a cold disk it reads them for over a minute before it downloads. Any
+ * other is at work while its processes use CPU, read, or its pack grows: a connection can also die half way.
  */
 class FetchWatch {
   received = false;
@@ -177,6 +212,7 @@ class FetchWatch {
   readonly began: number;
   private since: number;
   private mark = "";
+  private own = "";
   private readonly packDir: string;
 
   constructor(dir: string, private readonly held: FetchRecord, private readonly idleMs: number) {
@@ -205,7 +241,14 @@ class FetchWatch {
     if (!group.some((p) => p.pid === this.held.pid && /\bgit\b.* fetch /.test(p.command))) return "gone";
     const receiving = group.some((p) => RECEIVING.test(p.command));
     this.received ||= receiving || packs !== "";
-    if (!this.received && !group.some((p) => CHECKING.test(p.command))) return "idle";
+    if (!this.received && !group.some((p) => CHECKING.test(p.command))) {
+      // Two looks a moment apart tell a git that works from one that waits. The transport is left out, as in bytesRead.
+      const own = JSON.stringify(group.filter((p) => GIT.test(p.command)).map((p) => [p.pid, p.cpu, p.read]));
+      if (own === this.own) return "idle";
+      this.own = own;
+      this.since = Date.now() - this.idleMs + Math.min(LOOK_MS, this.idleMs);
+      return "working";
+    }
     // Where reads are not known, the pack's size tells, and another process's packs count only beside a program that takes one.
     const mark = JSON.stringify([group.map((p) => [p.pid, p.cpu, p.read]), receiving && !group.some((p) => p.read) && packs]);
     if (mark === this.mark) return "idle";
@@ -250,14 +293,15 @@ function readRecord(file: string): FetchRecord | null {
 }
 
 /**
- * On Linux, how much a git process has read, pipes included; "" elsewhere. ps there counts CPU in whole seconds, which
+ * On Linux, how much a git process has read, pipes and pages of mapped files included; "" elsewhere. ps there counts CPU in whole seconds, which
  * a slow download of a small pack (unpack-objects, which leaves no file to watch) never reaches. The transport is left
  * out: an ssh goes on reading keepalives when no data comes.
  */
 function bytesRead(pid: string, command: string): string {
-  if (process.platform !== "linux" || !/^(\S*\/)?git[\s-]/.test(command)) return "";
+  if (process.platform !== "linux" || !GIT.test(command)) return "";
   try {
-    return /^rchar: (\d+)/m.exec(fs.readFileSync(`/proc/${pid}/io`, "utf-8"))?.[1] ?? "";
+    const io = fs.readFileSync(`/proc/${pid}/io`, "utf-8");
+    return [/^rchar: (\d+)/m, /^read_bytes: (\d+)/m].map((n) => n.exec(io)?.[1] ?? "").join("/");
   } catch {
     return ""; // it has ended
   }

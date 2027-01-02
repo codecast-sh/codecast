@@ -3,7 +3,7 @@ import { useInboxStore, chipBucketFilters, chipProjectFilters, type BucketItem, 
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { clearedFilterState, countFilterMatches, pickFilterCount } from '@codecast/web/store/filterPreview';
 import { filterFace } from '@codecast/web/store/filterFace';
-import { clearFilter, filterMenuSections, filterOn, filterShown, filterSig } from './inboxFilterMenu';
+import { clearFilter, filterMenuSections, filterOn, filterRowPills, filterShown, filterSig, inboxPickerOptions, isSortViewMode } from './inboxFilterMenu';
 
 const NOW = Date.now();
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -56,6 +56,13 @@ describe('filterMenuSections', () => {
     const labelSection = sections.find((s) => s.heading === 'Labels')!;
     expect(labelSection.rows.map((r) => r.term.id)).toEqual([LAUNCH, BUGS]);
     expect(labelSection.empty).toBe(1);
+  });
+
+  test('lists every workspace the viewer is in, one without sessions at 0', () => {
+    seed();
+    const state = { ...useInboxStore.getState(), teams: [{ _id: 'team1' }, { _id: 'team2' }], currentUser: { _id: 'me' } };
+    const sections = filterMenuSections({ state: state as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named });
+    expect(sections.find((s) => s.heading === 'Workspaces')!.rows.map((r) => [r.term.id, r.count])).toEqual([['ws:team:team1', 3], ['ws:user:me', 1], ['ws:team:team2', 0]]);
   });
 
   test('every row counts what the list holds once that row is picked (count parity)', () => {
@@ -149,6 +156,55 @@ describe('the filter face', () => {
     expect(filterFace([], [{ id: 'live', exclude: false }], names)).toMatchObject({ text: 'billing', label: 'billing' });
     expect(filterFace([{ id: 'web', path: null, exclude: true }], [{ id: 'live', exclude: false }], names)).toMatchObject({ text: 'Not web, billing', axisKey: 'web' });
     expect(filterFace([], [], names)).toBeNull();
+  });
+});
+
+describe('filterRowPills and inboxPickerOptions (web parity)', () => {
+  test('pills list non-empty labels then projects/folders, keeping inactive workspaces/machines/empty labels in +N', () => {
+    seed();
+    const { pills, popoverOnlyCount } = filterRowPills({
+      state: useInboxStore.getState() as never,
+      countRows: rows,
+      bucketByConv,
+      labels,
+      namedMachine: named,
+    });
+    expect(pills.map((p) => `${p.term.axis}:${p.term.id}`)).toEqual([
+      `label:${LAUNCH}`,
+      `label:${BUGS}`,
+      'project:billing',
+      'project:gateway',
+      'project:web',
+    ]);
+    // 1 empty label + 2 named machines + 2 workspaces = 5 popover-only items
+    expect(popoverOnlyCount).toBe(5);
+  });
+
+  test('an active machine or workspace pins into the pill row and drops out of +N', () => {
+    seed();
+    clickProjectChip('mc:linux', null);
+    const { pills, popoverOnlyCount } = filterRowPills({
+      state: useInboxStore.getState() as never,
+      countRows: rows,
+      bucketByConv,
+      labels,
+      namedMachine: named,
+    });
+    const pinned = pills.find((p) => p.term.id === 'mc:linux');
+    expect(pinned).toBeDefined();
+    expect(pinned!.selected).toBe(true);
+    expect(popoverOnlyCount).toBe(4);
+  });
+
+  test('inboxPickerOptions partitions modes into Sort by (recent, time) and Group by in order', () => {
+    expect(isSortViewMode('recent')).toBe(true);
+    expect(isSortViewMode('time')).toBe(true);
+    expect(isSortViewMode('grouped')).toBe(false);
+    expect(isSortViewMode('priorities')).toBe(false);
+    expect(inboxPickerOptions(['priorities', 'grouped', 'recent', 'time', 'bucket', 'project'])).toEqual({
+      sorts: ['recent', 'time'],
+      groups: ['priorities', 'grouped', 'bucket', 'project'],
+    });
   });
 });
 

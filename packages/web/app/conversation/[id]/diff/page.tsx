@@ -8,6 +8,8 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { ConversationDiffLayout } from "../../../../components/ConversationDiffLayout";
 import type { ConversationData } from "../../../../components/conversation/types";
 import { useConversationMessages } from "../../../../hooks/useConversationMessages";
+import { opensAsOwn } from "../../../../lib/liveEntities";
+import { useInboxStore } from "../../../../store/inboxStore";
 import { useDiffViewerStore } from "../../../../store/diffViewerStore";
 import { ConversationSharePopover } from "../../../../components/ConversationSharePopover";
 
@@ -20,6 +22,7 @@ export default function ConversationDiffPage() {
 
   const { conversation, targetMode } = useConversationMessages(id);
   const { selectChange, setDiffPanelOpen } = useDiffViewerStore();
+  const meId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
 
   useWatchEffect(() => {
     setDiffPanelOpen(true);
@@ -46,10 +49,11 @@ export default function ConversationDiffPage() {
     );
   }
 
+  const own = opensAsOwn(conversation as any, meId);
   return (
     <AuthGuard>
       <DashboardLayout>
-        <ConversationDiffLayout conversation={conversation as ConversationData} embedded liveTail={!targetMode} isOwner={(conversation as any).is_own !== false} headerExtra={<ConversationSharePopover conversation={conversation as any} canManage={(conversation as any).is_own !== false} />} />
+        <ConversationDiffLayout conversation={conversation as ConversationData} embedded liveTail={!targetMode} isOwner={own} headerExtra={<ConversationSharePopover conversation={conversation as any} canManage={own} />} />
       </DashboardLayout>
     </AuthGuard>
   );

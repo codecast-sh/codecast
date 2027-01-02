@@ -47,8 +47,10 @@ export const UNDO_BAR_EXIT_MS = 140;
 const NOTICE_MS = 2500;
 /** A failure is a sentence to read, at any text size: it stays up longer than "Copied". */
 export const FAILURE_MS = 6000;
-/** Lines a failure may take before it is clipped. */
-const FAILURE_LINES = 4;
+/** Lines a failure may take before it is clipped: its reason comes last, so it must fit at FAILURE_FONT_CAP too. */
+const FAILURE_LINES = 8;
+/** How far a failure's words grow with the phone's text size. Free, the largest size fits twelve letters on a line and the reason is cut. */
+export const FAILURE_FONT_CAP = 2;
 
 export type UndoBarItem = {
   /** Each showing has its own key, so the bar restarts its countdown. */
@@ -91,6 +93,14 @@ export function setUndoBarDock(top: number | null) {
  *  bar below the root. */
 export function undoBarLift(hostBottom: number, dockTop: number): number {
   return Math.max(0, hostBottom - dockTop);
+}
+
+/** What the bar sits above, as a height over its host's bottom: a docked stack
+ *  or else the tab bar, and the keyboard when that reaches higher (a field on a
+ *  screen with no docked stack). The host is not measured yet on the first frame. */
+export function undoBarFloor(hostBottom: number | null, dockTop: number | null, keyboardTop: number | null, tabBar: number): number {
+  const over = (top: number | null) => (hostBottom != null && top != null ? undoBarLift(hostBottom, top) : 0);
+  return Math.max(over(dockTop) || tabBar, over(keyboardTop));
 }
 
 let shown = 0;
@@ -161,13 +171,14 @@ export function showNotice(title: string) {
  * window or showing a card, so a failure never costs a gesture its Undo, and
  * an account change drops it with the rest of the queue. Failures take turns,
  * and one already on the bar or waiting is not said again: a write that keeps
- * being refused must not queue a bar for every try.
+ * being refused must not queue a bar for every try. `note` has a line of its
+ * own under the words, so long words never cut it off.
  */
-export function showFailure(title: string) {
+export function showFailure(title: string, note?: string) {
   const item = useUndoBar.getState().item;
-  const waiting = queued.some((c) => c.item.lines && c.item.title === title);
-  if (waiting || (item?.lines && item.title === title)) return;
-  const card: Card = { item: { title, durationMs: FAILURE_MS, tone: 'quiet', lines: FAILURE_LINES }, alive: () => true };
+  const said = (i: Omit<UndoBarItem, 'key' | 'life'> | null) => !!i?.lines && i.title === title && i.note === note;
+  if (said(item) || queued.some((c) => said(c.item))) return;
+  const card: Card = { item: { title, note, durationMs: FAILURE_MS, tone: 'quiet', lines: FAILURE_LINES }, alive: () => true };
   if (item?.lines) queued.push(card);
   else offerCard(card);
 }
@@ -259,14 +270,14 @@ export function holdKill(id: string) {
     undone = true;
     if (!endHoldOf(key)) withoutUndo(() => useInboxStore.getState().restoreSession(id));
   };
-  const advice = startCloseAdvice([id], 'Killed', {
+  const advice = startCloseAdvice([id], {
     receiptMs: UNDO_BAR_MS,
     keep: (ids, open) => {
       if (endHoldOf(key)) openAtLastMessage(id);
       else keepAsked(ids, open);
     },
   });
-  const title = `Killing ${sessionTitle(useInboxStore.getState(), id)}`;
+  const title = `Finishing ${sessionTitle(useInboxStore.getState(), id)}`;
   const durationMs = advice ? UNDO_BAR_MS + CLOSE_ADVICE_HOLD_MS : UNDO_BAR_MS;
   key = show({ title, durationMs, tone: 'kill', onUndo });
   held = { id, key, timer: runKillAfter(key, durationMs) };
@@ -276,7 +287,7 @@ export function holdKill(id: string) {
 
 /** A gesture's bar with Undo, which takes back the history entry `entryId`. */
 export function showUndo(label: string, entryId: string) {
-  // A Close or Kill hands its pending close advice to the bar it raises.
+  // A Done hands its pending close advice to the bar it raises.
   const advice = claimCloseAdvice();
   const [title, note] = splitLabelNote(label);
   const onUndo = () => { undoEntry(entryId); };
@@ -312,17 +323,19 @@ function openAtLastMessage(id: string) {
   (focusedOpeners.at(-1) ?? openSession)?.(id, lastMessageId(id));
 }
 
-/** Close advice's second answer for a Close or a Kill that ran: bring back
+/** Close advice's second answer for a Done that ran: bring back
  *  only `ids`, and for Open, open it at its last message. */
 function keepAsked(ids: string[], open: boolean) {
   restoreAsked(ids, !open);
   if (open) openAtLastMessage(ids[0]!);
 }
 
-/** Close `id` (the swipe, the menu), asking close advice beside it. */
-export function closeWithAdvice(id: string) {
-  const advice = startCloseAdvice([id], 'Closed', { receiptMs: UNDO_BAR_MS, keep: keepAsked });
-  withCloseAdvice(advice, () => useInboxStore.getState().closeSession(id));
+/** Done for several sessions already confirmed by name (Clear finished): they
+ *  end at once as one undo, asking close advice beside it. */
+export function finishSessions(ids: string[]) {
+  if (!ids.length) return;
+  const advice = startCloseAdvice(ids, { receiptMs: UNDO_BAR_MS, keep: keepAsked });
+  withCloseAdvice(advice, () => useInboxStore.getState().killSessions(ids));
 }
 
 function awaitCloseAdvice(key: number, entry: Advised) {

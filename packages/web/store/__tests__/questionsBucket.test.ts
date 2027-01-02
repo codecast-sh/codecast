@@ -101,6 +101,17 @@ describe("the questions bucket", () => {
     expect(ids(placed.dismissed).sort()).toEqual(["k1", "x1"]);
   });
 
+  // An expired temporary session is waiting to be deleted: its open question
+  // has no one left to answer it, so it never stays under Needs you.
+  it("never lifts an expired temporary session's open question", () => {
+    const expired = row("e1", { temporary_expired_at: T0 - 1_000 } as any);
+    const kept = row("e2");
+    const placed = place([expired, kept], { a: decide("e1"), b: decide("e2") });
+    expect(ids(placed.questions)).toEqual(["e2"]);
+    expect(placed.isQuestion(expired)).toBe(false);
+    expect(placed.tally.shown.questions).toBe(1);
+  });
+
   it("a nested child never renders loose — its PRESENT parent lifts instead", () => {
     const parent = row("par1");
     const sub = row("sub1", { parent_conversation_id: "par1", agent_status: "permission_blocked" });

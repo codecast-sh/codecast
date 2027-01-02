@@ -6,9 +6,11 @@
 // tighten the close note"), else by verdict; one that names no edge carries
 // no key, and its label routes as text.
 import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
+import { rowsOfWork } from "./changeKey";
 import { isPriorityCard } from "./priorityCardAccess";
+import { shippedByOutsider } from "./decisionAccess";
 import type { Doc } from "../_generated/dataModel";
-import { OWN_WORDS_LEAD, gateEdgeChoices, namesGateKey } from "@codecast/shared/contracts/gateReply";
+import { OWN_WORDS_LEAD, gateEdgeChoices, matchGateChoice, namesGateKey } from "@codecast/shared/contracts/gateReply";
 import { pinnedVersionOf } from "./runGraph";
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
@@ -121,6 +123,13 @@ export function gateResponseOf(key: string | undefined, note: string | undefined
   return new RegExp(`^\\[?${escaped}\\]?([:\\s]|$)`, "i").test(text) ? text : `${key}: ${text}`;
 }
 
+/** What an answer hands a run, and every edge the runner may match it to: its graph's, and those the card's options took. */
+export function gateAnswerOf(answer: { answer_index?: number; answer_text?: string }, label: string | undefined, mirror: ReadonlyArray<GateChoice>, edges: ReadonlyArray<GateChoice>): { response: string; edges: GateChoice[] } {
+  const picked = answer.answer_index !== undefined;
+  const response = gateResponseOf(picked ? mirror[answer.answer_index!]?.key : undefined, answer.answer_text, label, picked);
+  return { response, edges: [...edges, ...mirror].filter((c) => c.key) };
+}
+
 /**
  * What a resume at `node` does to the run's gate binding: keep it, bind the answer back, or clear it (null).
  *
@@ -128,7 +137,8 @@ export function gateResponseOf(key: string | undefined, note: string | undefined
  * spent for the gate (gate_routed_at), so the binding is the only record of whose answer the run went on from, and a
  * station past the gate reads it (Union's Person approved, landApprover). So it is kept, and a binding an earlier
  * resume cleared is bound back to the run's newest card for that gate when that card is answered and routed. A newer
- * card still open for the gate, a run paused at its gate, or a resume at the gate itself asks again as before.
+ * card still open for the gate, a run paused at its gate, or a resume at the gate itself asks again as before. So does
+ * a Ship from someone outside the card's owners: it was never the gate's answer (shippedByOutsider).
  * ct-114957: card-approves failed on a host with no model key, a resume at Person approved cleared the binding, and
  * Ashot's Ship on sd-7492 could never be read again.
  */
@@ -136,13 +146,34 @@ export async function gateKeptOn(ctx: { db: any }, run: Doc<"workflow_runs">, no
   const gate = run.gate_node_id;
   if (run.status === "paused" || !gate || node === gate) return null;
   if (!(run.node_statuses ?? []).some((n) => n.node_id === gate && n.status === "completed")) return null;
-  if (run.gate_decision_id) return (await ctx.db.get(run.gate_decision_id))?.status === "answered" ? {} : null;
-  if (!run.task_id || !run.gate_choices?.length) return null;
-  const cards = (await ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", run.task_id)).collect())
+  const outside = (card: any, mirror: GateChoice[]) => shippedByOutsider(card, gateAnswerOf(card, card.options[card.answer_index ?? -1]?.label, mirror, run.gate_choices ?? []));
+  if (run.gate_decision_id) {
+    const bound: any = await ctx.db.get(run.gate_decision_id);
+    return bound?.status === "answered" && !outside(bound, run.gate_choices ?? []) ? {} : null;
+  }
+  if (!run.gate_choices?.length) return null;
+  const cards = (await rowsOfWork<Doc<"session_decisions">>(run, {
+    change: (id) => ctx.db.query("session_decisions").withIndex("by_change", (q: any) => q.eq("change_id", id)).collect(),
+    task: (id) => ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", id)).collect(),
+  }))
     .filter((d: any) => String(d.workflow_run_id ?? "") === String(run._id) && d.gate_node_id === gate && d.status !== "withdrawn" && d.status !== "dismissed" && d.status !== "suggested");
   const card = cards.sort((a: any, b: any) => b.created_at - a.created_at)[0];
   if (!card || card.status !== "answered" || !card.gate_routed_at) return null;
   const choices = gateMirror(card.options, run.gate_choices);
+  if (outside(card, choices)) return null;
   const i = card.answer_index ?? -1;
   return { gate_decision_id: card._id, gate_choices: choices, gate_response: gateResponseOf(choices[i]?.key, card.answer_text, card.options[i]?.label, card.answer_index !== undefined) };
+}
+
+// "[A] Approve" → "Approve": the decision numbers its options itself; the
+// gate key lives on the run's gate_choices mirror and maps back by index.
+export function stripGateKey(label: string): string {
+  return label.replace(/^\[[^\]]*\]\s*/, "").trim() || label;
+}
+
+// The option a gate key in the run panel's text names. answerGateCore asks it
+// only of text that names a key outright (namesGateKey).
+export function gateChoiceIndex(choices: Array<{ key: string }> | undefined, response: string): number {
+  const hit = matchGateChoice(response, choices ?? []);
+  return hit ? (choices ?? []).indexOf(hit) : -1;
 }

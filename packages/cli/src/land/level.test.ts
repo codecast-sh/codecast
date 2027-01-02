@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { beforeEach, afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { gitOverPaths, indexOffTarget, levelCheckout, treeDiff } from "./level.js";
 import { isAncestor, replayOnto } from "./replay.js";
+import { ownReservationIs } from "../test-helpers/ownReservation.js";
+
+beforeEach(() => ownReservationIs(null));
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
@@ -185,6 +188,32 @@ describe("levelCheckout", () => {
     expect(r.written).toEqual(["j.json"]);
     expect(read(shared, "j.json")).toBe("[0,\n1,\n2,\n3]\n");
     expect(status(shared)).toBe("");
+  });
+
+  test("an older shipped copy of a file upstream added since HEAD is replaced, not held; so is one upstream then deleted; a copy upstream never had holds", async () => {
+    const { shared, upstream } = setup({ "dropped.ts": "v0\n" });
+    upstream({ "new.ts": "v1\n", "dropped.ts": "v1\n", "own.ts": "v1\n" }, "first");
+    upstream({ "new.ts": "v2\n", "dropped.ts": null, "own.ts": "v2\n" }, "second");
+    for (const f of ["new.ts", "dropped.ts"]) write(shared, f, "v1\n");
+    write(shared, "own.ts", "mine\n");
+    expect((await levelCheckout(shared, "origin/main")).conflicts).toEqual(["own.ts"]);
+    fs.rmSync(path.join(shared, "own.ts"));
+    expect((await levelCheckout(shared, "origin/main")).ok).toBe(true);
+    expect(read(shared, "new.ts")).toBe("v2\n");
+    expect(status(shared)).toBe("");
+  });
+
+  test("a conflicting file takes target's version only while it still holds what was saved", async () => {
+    const { shared, upstream } = setup({ "a.ts": "one\n" });
+    upstream({ "a.ts": "theirs\n" });
+    write(shared, "a.ts", "mine\n");
+    const saved = new Map([["a.ts", sh(shared, "hash-object", "a.ts")]]);
+    write(shared, "a.ts", "mine, edited since\n");
+    expect((await levelCheckout(shared, "origin/main", { saved })).conflicts).toEqual(["a.ts"]);
+    expect(read(shared, "a.ts")).toBe("mine, edited since\n");
+    write(shared, "a.ts", "mine\n");
+    expect((await levelCheckout(shared, "origin/main", { saved })).ok).toBe(true);
+    expect(read(shared, "a.ts")).toBe("theirs\n");
   });
 
   // Acme's main turned two repro scripts from 755 to 644 (Nov 6). The blob was unchanged, so the level absorbed it

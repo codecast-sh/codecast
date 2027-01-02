@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
-  Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet,
+  Animated, Easing, Keyboard, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet,
   View, useWindowDimensions,
 } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { useReadAloudCover } from '@/lib/readAloud/cover';
 import { snoozeAt, snoozeAtLabel, snoozeDay } from '@codecast/shared/contracts/snooze';
 import { monthCells, SNOOZE_TIMES } from '@/lib/snoozePick';
@@ -158,8 +159,8 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
               style={({ pressed }) => [styles.row, pressed && styles.pressed]}
               accessibilityRole="button"
               accessibilityState={{ selected: !!item.selected }}
-              // The mark beside a pick's words is silent, and left to itself the row reads it as an empty pause.
-              accessibilityLabel={redraw ? item.label : undefined}
+              // Left to itself the row reads its icon's character, or a pick's silent mark, before the words.
+              accessibilityLabel={!redraw && item.detail ? `${item.label}, ${item.detail}` : item.label}
             >
               {item.icon ? (
                 <Feather name={item.icon} size={18} color={item.destructive ? Theme.red : item.selected ? Theme.cyan : Theme.textMuted} style={styles.rowIcon} />
@@ -251,7 +252,7 @@ function DialogBody({ title, message, buttons, leave, children, disabled }: {
 function PromptBody({ popup, leave }: { popup: Extract<Popup, { kind: 'prompt' }>; leave: (then?: () => void) => void }) {
   const Theme = useTheme();
   const [text, setText] = useState(popup.defaultValue ?? '');
-  const ready = popup.accepts ? popup.accepts(text) : text.trim().length > 0;
+  const ready = popup.optional || (popup.accepts ? popup.accepts(text) : text.trim().length > 0);
   const confirm: AlertButton = {
     text: popup.confirm,
     style: popup.destructive ? 'destructive' : 'default',
@@ -270,11 +271,15 @@ function PromptBody({ popup, leave }: { popup: Extract<Popup, { kind: 'prompt' }
         onChangeText={setText}
         placeholder={popup.placeholder}
         placeholderTextColor={Theme.textMuted0}
-        autoFocus
+        // One that may be left empty is read first: the keyboard waits for a press.
+        autoFocus={!popup.optional}
         autoCorrect={false}
-        autoCapitalize={popup.accepts ? 'characters' : 'sentences'}
+        autoCapitalize={popup.input === 'capitals' ? 'characters' : popup.input === 'email' ? 'none' : 'sentences'}
+        keyboardType={popup.input === 'email' ? 'email-address' : 'default'}
         returnKeyType="done"
-        onSubmitEditing={() => { if (ready) leave(confirm.onPress); }}
+        // Return sends what is typed. Where words are only a reason that may be left out, or the act ends something, it
+        // puts the keyboard away and the button is what acts.
+        onSubmitEditing={() => { if (ready && !popup.optional && !popup.destructive) leave(confirm.onPress); }}
         style={styles.field}
       />
     </DialogBody>

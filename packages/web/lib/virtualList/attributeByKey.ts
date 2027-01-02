@@ -49,6 +49,16 @@ export function attributeMeasurementsByKey(virtualizer: KeyedVirtualizer) {
   const indexOf = makeKeyIndex(count, getItemKey);
   virtualizer.indexFromElement = (node: HTMLElement) => {
     const stamp = node.dataset?.vkey;
-    return stamp === undefined ? lib(node) : indexOf(stamp);
+    if (stamp === undefined) return lib(node);
+    // Most rows still occupy their committed index. Validate that cheap hint
+    // before building an index of the entire transcript. A prepend or reorder
+    // fails this check and resolves by key as before.
+    const hint = node.getAttribute("data-index");
+    if (hint !== null) {
+      const index = Number(hint);
+      if (Number.isInteger(index) && index >= 0 && index < count
+        && String(getItemKey(index)) === stamp) return index;
+    }
+    return indexOf(stamp);
   };
 }

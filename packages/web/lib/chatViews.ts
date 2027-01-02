@@ -17,7 +17,7 @@ import type { ChatMessageRow, ChatReactionRow } from "../store/chatSlice";
 import type { IdentityRow } from "./sessionIdentity";
 import { attachmentKind, type ChatAuthor, type ChatChannelView, type ChatMessageView, type ChatReaction } from "../components/chat/chatTypes";
 import { botHandle } from "@codecast/convex/convex/chatText";
-import { chatRoomKey, titleLine } from "@codecast/shared/contracts";
+import { channelBuzzOf, chatRoomKey, titleLine, type ChannelBuzz } from "@codecast/shared/contracts";
 import { dmOtherIds, hiddenHandle, isClosedAgentPlaceholder, isSessionPartyId, mentionUserIds, threadFaceKey } from "@codecast/shared/chat";
 import { isAgentMember, isPerson } from "@codecast/shared/team/memberKind";
 
@@ -34,6 +34,23 @@ export type ChatMember = {
 };
 
 const UNKNOWN: ChatAuthor = { id: "", name: "Someone" };
+
+/** The message a reader of this thread has read down to: the newest one shown,
+ *  or the root when there are no replies. It stops above an answer still being
+ *  written, whose row keeps its stamp when the text lands, and skips a send the
+ *  server has not named yet. */
+export function threadViewMarker(rootId: string, replies: ChatMessageView[]): string | undefined {
+  let marker = isConvexId(rootId) ? rootId : undefined;
+  for (const m of replies) {
+    if (isWritingAnswer(m)) break;
+    if (isConvexId(m.id)) marker = m.id;
+  }
+  return marker;
+}
+
+export function isWritingAnswer(m: Pick<ChatMessageView, "agentStatus">): boolean {
+  return m.agentStatus === "thinking" || m.agentStatus === "streaming";
+}
 
 /** What a room is called where a name is shown.
  *
@@ -79,6 +96,20 @@ export function chatViewRoomKey(
     memberIds: view.kind === "dm" ? undefined : view.memberIds,
     teammateIds: teammates?.map((m) => String(m._id)),
   });
+}
+
+/** A channel's huddle as every start of it asks (the header button, the New
+ *  huddle picker): its room, its name, and who its buzz reaches. */
+export function channelHuddle(
+  view: { id: string; name: string; kind?: string; memberIds?: string[] },
+  viewerId: string,
+  teammates?: ChatMember[],
+): { roomKey: string; anchorTitle: string; channelBuzz: ChannelBuzz | undefined } {
+  return {
+    roomKey: chatViewRoomKey(view, viewerId, teammates),
+    anchorTitle: `#${view.name}`,
+    channelBuzz: channelBuzzOf(view.kind, view.memberIds, teammates),
+  };
 }
 
 /** The same key from RAW store rows (a chat_channels row + its rail row),

@@ -88,6 +88,7 @@ export async function runGit(cwd: string, args: string[], signal?: AbortSignal):
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: 32 * 1024 * 1024,
     signal,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, // publishing a checkout never writes its index
   });
   return stdout;
 }
@@ -115,7 +116,8 @@ function htmlUrlFor(originUrl: string | undefined): string {
  */
 export async function refsFingerprint(root: string, run: GitRunner = runGit): Promise<string> {
   const [refs, head] = await Promise.all([
-    run(root, ["for-each-ref", "--format=%(refname) %(objectname)"]).catch(() => ""),
+    // Codecast's own refs are not in what goes out, and one moves at every snapshot.
+    run(root, ["for-each-ref", "--format=%(refname) %(objectname)"]).then((out) => out.split("\n").filter((l) => !l.startsWith("refs/codecast/")).join("\n"), () => ""),
     run(root, ["rev-parse", "HEAD"]).catch(() => ""),
   ]);
   return createHash("sha1").update(refs).update("\n").update(head).digest("hex");

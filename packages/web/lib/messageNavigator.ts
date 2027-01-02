@@ -192,10 +192,16 @@ export function resolveNavigatorAuthors(rows: NavigatorRow[], ctx: SenderContext
   }
   const authors = [...byKey.values()].sort((a, b) => a.tone - b.tone);
   const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
-  for (const a of authors) {
-    if (a.label !== a.name) continue;
-    const first = firstName(a.name);
-    if (!authors.some((o) => o !== a && firstName(o.name).toLowerCase() === first.toLowerCase())) a.label = first;
+  const firstNames = authors.map((a) => firstName(a.name));
+  const firstNameCounts = new Map<string, number>();
+  for (const first of firstNames) {
+    const key = first.toLowerCase();
+    firstNameCounts.set(key, (firstNameCounts.get(key) ?? 0) + 1);
+  }
+  for (let i = 0; i < authors.length; i++) {
+    const a = authors[i];
+    const first = firstNames[i];
+    if (a.label === a.name && firstNameCounts.get(first.toLowerCase()) === 1) a.label = first;
   }
   return { byRow, authors, attributed: authors.some((a) => a.key !== ownerKey) };
 }
@@ -329,15 +335,17 @@ export function filterNavigatorRows(
   rows: NavigatorRow[],
   { search, showHidden, authors, authorKey }: { search: string; showHidden: boolean; authors?: NavigatorAuthorship; authorKey?: string | null },
 ): NavigatorRow[] {
-  let pool = showHidden ? rows : rows.filter((m) => m.kind === "user");
-  if (authorKey && authors) pool = pool.filter((m) => authors.byRow.get(m._id)?.key === authorKey);
-  if (!search) return pool;
+  const byAuthor = !!authorKey && !!authors;
+  if (showHidden && !byAuthor && !search) return rows;
   const q = search.toLowerCase();
-  const nameOf = (m: NavigatorRow) => {
-    const a = authors?.attributed ? authors.byRow.get(m._id) : undefined;
-    return a ? `${a.label} ${a.name}` : "";
-  };
-  return pool.filter((m) => `${m.display} ${m.source ?? ""} ${nameOf(m)}`.toLowerCase().includes(q));
+  return rows.filter((m) => {
+    if (!showHidden && m.kind !== "user") return false;
+    const author = byAuthor || authors?.attributed ? authors?.byRow.get(m._id) : undefined;
+    if (byAuthor && author?.key !== authorKey) return false;
+    if (!search) return true;
+    const name = authors?.attributed && author ? `${author.label} ${author.name}` : "";
+    return `${m.display} ${m.source ?? ""} ${name}`.toLowerCase().includes(q);
+  });
 }
 
 // The row the list highlights. The current row can be one the list filters out
@@ -345,9 +353,9 @@ export function filterNavigatorRows(
 // machine-rows chip), so the latest shown row at or before it stands in.
 export function shownCurrentId(rows: { _id: string }[], shown: { _id: string }[], currentId: string | null): string | null {
   if (!currentId) return null;
-  const at = rows.findIndex((r) => r._id === currentId);
+  const at = rowPositions(rows).get(currentId) ?? -1;
   if (at < 0) return null;
-  const shownIds = new Set(shown.map((r) => r._id));
+  const shownIds = rowPositions(shown);
   for (let i = at; i >= 0; i--) if (shownIds.has(rows[i]._id)) return rows[i]._id;
   return null;
 }
@@ -387,14 +395,22 @@ const TICKS_PER_AUTHOR = 4;
 // the ticks spread evenly over the whole list, first and last row included.
 // The active row lights the tick nearest it, so a row between two sampled
 // ones still shows where you are.
+const tickSamples = new WeakMap<object, { max: number; authorOf: unknown; picked: number[] }>();
 export function sampleTicks<R>(
   rows: R[],
   max: number,
   activeIndex: number = -1,
   authorOf?: (row: R) => string,
 ): NavigatorTick<R>[] {
-  const all = rows.map((_, i) => i);
-  const picked = rows.length <= max ? all : authorOf ? sampleByAuthor(rows, max, authorOf) : spread(all, max);
+  let sample = tickSamples.get(rows);
+  if (!sample || sample.max !== max || sample.authorOf !== authorOf) {
+    const picked = rows.length > max && authorOf
+      ? sampleByAuthor(rows, max, authorOf)
+      : spread(rows.map((_, i) => i), max);
+    sample = { max, authorOf, picked };
+    tickSamples.set(rows, sample);
+  }
+  const picked = sample.picked;
   let lit = -1;
   if (activeIndex >= 0) {
     picked.forEach((i, k) => {
@@ -428,7 +444,8 @@ function sampleByAuthor<R>(rows: R[], max: number, authorOf: (row: R) => string)
   // ticked, largest remainders first.
   const spare = max - sum(slots);
   const left = lists.map((list, g) => list.length - slots[g]);
-  const exact = left.map((n) => (n * spare) / sum(left));
+  const remaining = sum(left);
+  const exact = left.map((n) => (n * spare) / remaining);
   exact.forEach((x, g) => (slots[g] += Math.floor(x)));
   let rest = max - sum(slots);
   const byRemainder = exact.map((x, g) => [x - Math.floor(x), g]).sort((a, b) => b[0] - a[0]);
@@ -441,9 +458,24 @@ function sampleByAuthor<R>(rows: R[], max: number, authorOf: (row: R) => string)
 
 // The bar under the tick minimap the active tick lands on, from the current
 // message or, when it is not a navigator row, the scroll progress.
+// Navigator rows are immutable between prompt/comment updates. Scrolling
+// changes the selected id or progress, not the positions in this array.
+const rowIndexes = new WeakMap<{ _id: string }[], Map<string, number>>();
+function rowPositions(rows: { _id: string }[]): Map<string, number> {
+  let index = rowIndexes.get(rows);
+  if (!index) {
+    index = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      const id = rows[i]._id;
+      if (!index.has(id)) index.set(id, i);
+    }
+    rowIndexes.set(rows, index);
+  }
+  return index;
+}
 export function activeTickIndex(rows: { _id: string }[], currentMessageId: string | null, scrollProgress: number): number {
   const total = rows.length;
-  const currentIndex = currentMessageId ? rows.findIndex((m) => m._id === currentMessageId) : -1;
+  const currentIndex = currentMessageId ? rowPositions(rows).get(currentMessageId) ?? -1 : -1;
   return currentIndex >= 0 ? currentIndex : Math.min(total - 1, Math.floor(scrollProgress * total));
 }
 
@@ -490,11 +522,19 @@ export function resolveStickyPrompt(
   topVisibleIndex: number,
   visibleIndexSet: Set<number>,
 ): { index: number; hidden: boolean } | null {
-  for (let i = stickyIndices.length - 1; i >= 0; i--) {
-    const idx = stickyIndices[i];
-    if (idx <= topVisibleIndex) return { index: idx, hidden: visibleIndexSet.has(idx) };
+  if (stickyIndices.length === 0) return null;
+  const last = stickyIndices[stickyIndices.length - 1];
+  if (last <= topVisibleIndex) return { index: last, hidden: visibleIndexSet.has(last) };
+  let low = 0;
+  let high = stickyIndices.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (stickyIndices[middle] <= topVisibleIndex) low = middle + 1;
+    else high = middle;
   }
-  return null;
+  if (low === 0) return null;
+  const index = stickyIndices[low - 1];
+  return { index, hidden: visibleIndexSet.has(index) };
 }
 
 // Union the complete (but scan-capped) user-message cache with the loaded

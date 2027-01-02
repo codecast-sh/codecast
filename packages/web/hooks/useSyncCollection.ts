@@ -30,8 +30,7 @@ import { captureError } from "../lib/analytics";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import type { SyncOpts } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
-import { useServerAuthSettled } from "./useServerAuthSettled";
-import { useQueryNoThrow } from "./useQueryNoThrow";
+import { useClockedQuery } from "./useClockedQuery";
 import { useWatchEffect } from "./useWatchEffect";
 
 /**
@@ -83,6 +82,9 @@ export type SyncCollectionOpts<T = any> = {
   dropAbsent?: (row: any) => boolean;
   /** Batch a hot subscription's pushes into one trailing apply. */
   coalesceMs?: number;
+  /** Read on a clock, not held live: after each answer the subscription goes, and that many milliseconds later it asks
+   *  again. For rows that may run a little behind, over a query that re-runs far more often than its answer changes. */
+  every?: number;
   /** Circuit-break a subscription that never resolves (see useQueryNoThrow). */
   breakAfterMs?: number;
 };
@@ -132,11 +134,7 @@ export function useSyncCollection<Query extends FunctionReference<"query">>(
   opts?: SyncCollectionOpts,
 ): SyncCollectionResult {
   // Held at "skip" until the server has confirmed the caller — see the header.
-  // "skip" is the same mechanism a caller uses for a scope it does not have
-  // yet, so nothing downstream needs to know why this one is waiting.
-  const authSettled = useServerAuthSettled();
-  const gatedArgs = authSettled ? args : "skip";
-  const { data, error, retry } = useQueryNoThrow(query, gatedArgs, opts?.breakAfterMs ? { breakAfterMs: opts.breakAfterMs } : undefined);
+  const { data, answer, error, retry } = useClockedQuery(query, args, opts);
   useFeederError(getFunctionName(query), error);
   const select = opts?.select;
   const syncOpts = opts?.syncOpts;
@@ -149,7 +147,7 @@ export function useSyncCollection<Query extends FunctionReference<"query">>(
     ),
     opts?.coalesceMs ? { coalesceMs: opts.coalesceMs } : undefined,
   );
-  return { ready: data !== undefined, error, refused: data === null, retry, data };
+  return { ready: answer !== undefined, error, refused: answer === null, retry, data: answer };
 }
 
 /**

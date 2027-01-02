@@ -556,9 +556,10 @@ describe("wakes that pile up while the shepherd is busy", () => {
 
 describe("the prompt describes the row as it is when it is built", () => {
   test("a head commit written before the wake is the one reported", async () => {
-    const ctx = context({ pull_requests: [pullRequest({ checks_state: "failure" })] });
+    const ctx = context();
     await patchPullRequest(ctx, PR, { head_sha: "9999999999999999999999999999999999999999" });
-    await wakeShepherd(ctx, PR, "check_failed");
+    // A new head commit resets the checks, so it is a comment that wakes it here: what matters is the head the prompt names.
+    await wakeShepherd(ctx, PR, "review_comment_created");
     await settleWakes(ctx, ctx._scheduled);
 
     const prompt = ctx.db._tables.agent_tasks[0].prompt;

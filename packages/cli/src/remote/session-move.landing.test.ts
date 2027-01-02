@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearHostLeftovers, cloneInto, gitPullWorktree, gitPushWorktree, remoteRepoPath, verifyRemoteSync, type RemoteHost } from "./session-move.js";
+import { clearHostLeftovers, cloneInto, gitPullWorktree, gitPushWorktree, remoteRepoPath, syncedRef, verifyRemoteSync, type RemoteHost } from "./session-move.js";
 
 // A move lands in the host's checkout of the repository, which other sessions
 // share the way they share the laptop folder. These run the real git on both
@@ -50,6 +50,182 @@ beforeEach(() => {
 afterEach(() => {
   process.env = saved;
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a file only one side has survives a move", () => {
+  const sides = ["host", "laptop"] as const;
+  /** Both sides at one landing with .env ignored; `go` moves toward the side that holds the file and says what came of it. */
+  async function setUp(way: (typeof sides)[number]) {
+    commit(laptop, ".gitignore", ".env\nlocal\n*.local\nnode_modules/\n");
+    git(hostRepo, "pull", "-q");
+    await gitPushWorktree(host, laptop, hostRepo);
+    const [from, to] = way === "host" ? [laptop, hostRepo] : [hostRepo, laptop];
+    const go = async (): Promise<string> => {
+      if (way === "host") return gitPushWorktree(host, laptop, hostRepo).then(() => "moved", (e) => (e as Error).message);
+      const r = await gitPullWorktree(host, laptop, hostRepo);
+      return r.ff ? "moved" : r.reason!;
+    };
+    return { from, to, go };
+  }
+  const state = (repo: string) => [git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain"), read(repo, "a.txt")];
+  const track = (repo: string, rel: string, text: string) => { write(repo, rel, text); git(repo, "add", "-f", rel); git(repo, "commit", "-qm", "tracked"); };
+
+  test.each(sides)("in a folder the other side now has as a file: the move stops first and names it, on the %s", async (way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, "conf/.env", "KEY\n");
+    write(from, "conf", "now a file\n");
+    write(from, "a.txt", "edited\n");
+    const before = state(to);
+    expect(await go()).toContain("conf/.env is only on");
+    expect([read(to, "conf/.env"), state(to)]).toEqual(["KEY\n", before]);
+    fs.renameSync(path.join(to, "conf"), path.join(to, "conf-here"));
+    expect(await go()).toBe("moved");
+    expect([read(to, "conf-here/.env"), read(to, "conf"), read(to, "a.txt")]).toEqual(["KEY\n", "now a file\n", "edited\n"]);
+  });
+
+  // A file named like a credential (snapshotFiles.ts) can be refused by the landing's own check of those, in its words.
+  test.each(sides.flatMap((way) => ["app/local", "app/.env"].map((rel) => [rel, way] as const)))("the other side tracks one of that name, %s: the move stops first and names it, on the %s", async (rel, way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, rel, "KEY\n");
+    track(from, rel, "OTHER\n");
+    write(from, "a.txt", "edited\n");
+    const before = state(to);
+    const said = await go();
+    expect(said).toContain(rel === "app/local" ? `${rel} is only on` : rel);
+    expect(said).toContain("nothing was moved");
+    expect([read(to, rel), state(to)]).toEqual(["KEY\n", before]);
+  });
+
+  test.each(sides)("a file where the other side now has a folder: the move stops first and names it, on the %s", async (way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, "local", "MINE\n");
+    track(from, "local/x.txt", "x\n");
+    const before = state(to);
+    expect(await go()).toContain("local is only on");
+    expect([read(to, "local"), state(to)]).toEqual(["MINE\n", before]);
+  });
+
+  test.each(sides)("the same contents, or only what a machine rebuilds, stop nothing, on the %s", async (way) => {
+    const { from, to, go } = await setUp(way);
+    write(to, "app/.env", "SAME\n");
+    track(from, "app/.env", "SAME\n");
+    write(to, "other/.env", "KEY\n");
+    write(from, "other/new.txt", "new\n");
+    if (way === "host") { write(to, "pkg/node_modules/x.js", "built\n"); write(from, "pkg", "file\n"); }
+    expect(await go()).toBe("moved");
+    expect([read(to, "app/.env"), read(to, "other/.env"), read(to, "other/new.txt")]).toEqual(["SAME\n", "KEY\n", "new\n"]);
+    if (way === "host") expect(read(to, "pkg")).toBe("file\n");
+  });
+
+  async function setUpCommit(way: (typeof sides)[number]) {
+    const move = await setUp(way);
+    // Return onto the real branch tip so the fast-forward is eligible.
+    if (way === "laptop") git(move.to, "update-ref", "-d", syncedRef(host, hostRepo));
+    return move;
+  }
+
+  test("a leading space in an ignored filename survives the return check", async () => {
+    const { from, to, go } = await setUpCommit("laptop");
+    write(to, " foo.local", "mine");
+    track(from, " foo.local", "theirs");
+    expect(await go()).toContain(" foo.local is only on");
+    expect(read(to, " foo.local")).toBe("mine");
+  });
+
+  test.each(sides)("a regular file matching the link target cannot replace a link on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    fs.symlinkSync("a.txt", path.join(to, "local"));
+    track(from, "local", read(to, "a.txt"));
+    expect(await go()).toContain("local is only on");
+    expect(fs.readlinkSync(path.join(to, "local"))).toBe("a.txt");
+  });
+
+  test.each(sides)("a link cannot replace a regular file containing its link text on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    write(to, "local", "a.txt");
+    fs.symlinkSync("a.txt", path.join(from, "local"));
+    git(from, "add", "-f", "local");
+    git(from, "commit", "-qm", "track link");
+    expect(await go()).toContain("local is only on");
+    expect(read(to, "local")).toBe("a.txt");
+  });
+
+  test.each(sides)("matching dangling links are safe on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    for (const repo of [from, to]) fs.symlinkSync("missing", path.join(repo, "local"));
+    git(from, "add", "-f", "local");
+    git(from, "commit", "-qm", "track link");
+    expect(await go()).toBe("moved");
+    expect(fs.readlinkSync(path.join(to, "local"))).toBe("missing");
+  });
+
+  test.each(sides)("an intermediate checkout cannot claim and then delete an identical ignored file on the %s", async (way) => {
+    const { from, to, go } = await setUpCommit(way);
+    if (way === "host") git(from, "checkout", "-qb", "other");
+    write(to, "local", "same");
+    track(from, "local", "same");
+    fs.unlinkSync(path.join(from, "local"));
+    write(from, "a.txt", "edited");
+    if (way === "host") {
+      expect(await go()).toContain("local is only on");
+      expect(git(to, "branch", "--show-current")).toBe("main");
+    } else {
+      expect(await go()).toBe("moved");
+      expect(read(to, "a.txt")).toBe("edited");
+    }
+    expect(read(to, "local")).toBe("same");
+    expect(git(to, "ls-files", "local")).toBe("");
+  });
+
+  test("a host commit that starts tracking one stops the fast-forward home", async () => {
+    const { from, to, go } = await setUpCommit("laptop");
+    write(to, "app/.env", "KEY\n");
+    track(from, "app/.env", "OTHER\n");
+    expect(await go()).toContain("app/.env is only on");
+    expect(read(to, "app/.env")).toBe("KEY\n");
+  });
+
+  test("a host commit that held one, since deleted there, does not overwrite it", async () => {
+    const { from, to, go } = await setUpCommit("laptop");
+    write(to, "app/local", "KEY\n");
+    track(from, "app/local", "OTHER\n");
+    fs.rmSync(path.join(from, "app/local"));
+    write(from, "a.txt", "edited\n");
+    expect(await go()).toBe("moved");
+    expect([read(to, "app/local"), read(to, "a.txt")]).toEqual(["KEY\n", "edited\n"]);
+  });
+
+  test("one named like a credential that a host commit held stops the way home, though the host deleted it since", async () => {
+    const { from, to, go } = await setUpCommit("laptop");
+    write(to, "app/.env", "KEY\n");
+    track(from, "app/.env", "OTHER\n");
+    fs.rmSync(path.join(from, "app/.env"));
+    write(from, "a.txt", "edited\n");
+    const before = state(to);
+    // A snapshot holds such a file as its commit has it, so the deletion does not travel.
+    expect(await go()).toContain("app/.env is only on");
+    expect([read(to, "app/.env"), state(to)]).toEqual(["KEY\n", before]);
+  });
+
+  test.each(["app/local", "app/.env"])("a host on another branch keeps one the moved branch tracks: %s", async (rel) => {
+    const { from, to, go } = await setUp("host");
+    git(from, "checkout", "-q", "-b", "other");
+    track(from, rel, "OTHER\n");
+    write(to, rel, "KEY\n");
+    const said = await go();
+    expect(said).toContain(rel === "app/local" ? `${rel} is only on` : rel);
+    expect(said).toContain("nothing was moved");
+    expect([read(to, rel), git(to, "rev-parse", "--abbrev-ref", "HEAD")]).toEqual(["KEY\n", "main"]);
+  });
+
+  test("clearing the host's checkout keeps one in a folder that took a tracked file's place", async () => {
+    const { from, to } = await setUp("laptop");
+    for (const at of [from, to]) fs.rmSync(path.join(at, "b.txt"));
+    write(from, "b.txt/.env", "KEY\n");
+    await gitPullWorktree(host, laptop, hostRepo);
+    expect(clearHostLeftovers(host, laptop, hostRepo)).toContain("b.txt/.env is only on the host");
+    expect(read(hostRepo, "b.txt/.env")).toBe("KEY\n");
+  });
 });
 
 describe("a move merges into the host checkout", () => {

@@ -7,7 +7,8 @@ import { recordExternalEvent } from "../externalEvents";
 import { firePrTrigger } from "../prShepherd";
 import { recordPRMergedActivity } from "../pull_requests";
 import { noticeCaptainRevertMerged } from "./changeApprovalRows";
-import { prUrl } from "./gitRefs";
+import { recordChangeLanded } from "./codeChangeLanded";
+import { normalizeRepository, prUrl } from "./gitRefs";
 import { mergeLandedAt, recordLanded, releaseHeld } from "./taskLanded";
 import { tasksOnBranch } from "./unlandedChange";
 
@@ -28,6 +29,7 @@ export async function landMerged(ctx: any, pr: PR, defaultBranch: string | undef
     const now = Date.now();
     const ownAt = await mergeLandedAt(ctx, pr, head, now);
     await recordLanded(ctx, [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))], { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: now, repository: pr.repository, branch: pr.base_ref }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true, landedAt: pr.merged_at ?? now, ownAt });
+    if (pr.merge_commit_sha) await recordChangeLanded(ctx, { repository: pr.repository, sha: pr.merge_commit_sha, at: pr.merged_at ?? now, team_id: pr.team_id, pr_number: pr.number, branch: pr.head_repository && normalizeRepository(pr.head_repository) === normalizeRepository(pr.repository) ? pr.head_ref : null, into: pr.base_ref });
   }
   await releaseHeld(ctx, pr.task_ids ?? []);
 }

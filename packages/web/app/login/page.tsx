@@ -42,7 +42,7 @@ function LoginForm() {
 
   if (pendingVerification) {
     return (
-      <EmailVerificationForm email={email} onVerified={verified} onBack={startOver} />
+      <EmailVerificationForm email={email} returnTo={redirectTo} onVerified={verified} onBack={startOver} />
     );
   }
 
@@ -56,10 +56,16 @@ function LoginForm() {
               ? <>Sign in as <span className="text-sol-text">{loginHint}</span></>
               : reason === "slack"
               ? "Sign in with the Codecast account that started this Slack connection."
+              : reason === "connector"
+                ? "Sign in with the Codecast account that started this connection."
               : reason === "whisk"
                 ? "Sign in with the Codecast account that started connecting your mail and calendar."
                 : reason === "session_expired"
                   ? "Your session expired. Please sign in again."
+                  : reason === "connected"
+                  ? "Account connected. Sign in the same way once more to open it."
+                  : reason === "account_gone"
+                  ? "You were signed out because that account no longer exists."
                   : reason === "oauth"
                     ? "GitHub sign-in didn't complete. Please try again."
                     : "Sign in to access your conversations"}

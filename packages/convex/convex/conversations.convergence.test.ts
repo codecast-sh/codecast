@@ -336,6 +336,16 @@ describe("one row, every feeder", () => {
     expect(split.hot.map((r: any) => String(r._id))).toEqual([own._id]);
     expect(rebuildRows({ ids: split.ids, hot: split.hot.map((r: any) => [String(r._id), r]), cold_hash: split.cold_hash }, new Map(list.sessions.filter((r: any) => String(r._id) !== own._id).map((r: any) => [String(r._id), { row: r, hash: rowHash(r) }])))).not.toBeNull();
   });
+
+  test("split: told what the caller holds, the cold rows that differ ship too", async () => {
+    const list = await computeInboxSessions({ db: makeFakeDb(world()) }, ME as any, { show_all: true, includeLiveness: false, fastFieldsInOverlay: true });
+    const have = list.sessions.map((r: any) => `${r._id}:${rowHash(r)}`);
+    const before = splitInboxList(list, have);
+    expect(before.hot).toEqual(splitInboxList(list).hot);
+    const cold = list.sessions.find((r: any) => !before.hot.includes(r))!;
+    const renamed = { ...list, sessions: list.sessions.map((r: any) => (r === cold ? { ...r, title: "renamed" } : r)) };
+    expect(splitInboxList(renamed, have).hot.map((r: any) => String(r._id)).sort()).toEqual([...before.hot.map((r: any) => String(r._id)), String(cold._id)].sort());
+  });
 });
 
 // The row shape (ct-56050). Sync-log cargo lands a raw conversation field on a

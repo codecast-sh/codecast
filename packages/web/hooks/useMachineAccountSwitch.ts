@@ -21,7 +21,7 @@ export { machineSwitchStatus, type MachineSwitchOutcome } from "./useMachineSwit
 // first.
 const announced = new Set<string>();
 
-export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?: string; launchProfile?: string }): {
+export function useMachineAccountSwitch(opts: { deviceId?: string; codex?: boolean; activeEmail?: string; launchProfile?: string }): {
   switchTo: (profile: string, email?: string) => Promise<void>;
   switching: string | null;
   /** The account being switched to, as a person reads it (its email). */
@@ -33,7 +33,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?:
   const deviceId = opts.deviceId ?? "";
   const state = useMachineSwitchState(opts);
   const { row, resolved, pending, label } = state;
-  const toastId = `acct-switch-${deviceId}`;
+  const toastId = `acct-switch-${opts.codex ? "codex-" : ""}${deviceId}`;
 
   useWatchEffect(() => {
     if (!row) return;
@@ -52,7 +52,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?:
       if (announced.has(`${row._id}:done`)) return;
       announced.add(`${row._id}:done`);
       if (row.confirmed_at) return;
-      const copy = machineSwitchSuccessCopy(label);
+      const copy = machineSwitchSuccessCopy(label, opts.codex ? "codex" : "claude");
       toast.success(copy.title, { id: toastId, description: copy.description });
       return;
     }
@@ -65,7 +65,7 @@ export function useMachineAccountSwitch(opts: { deviceId?: string; activeEmail?:
       if (row.result === DISPATCH_REFUSED) toast.dismiss(toastId);
       else toast.error(resolved.error ?? "Switch failed", { id: toastId });
     }
-  }, [row, resolved.phase, resolved.error]);
+  }, [row, resolved.phase, resolved.error, opts.codex]);
 
   const switchTo = async (target: string, email?: string) => {
     if (!deviceId) {

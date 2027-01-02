@@ -35,3 +35,8 @@ export function unreachableTerminalOf(reason: string | null | undefined): string
 // queue (convex lib/sessionQueue.ts) reads it to let the person's own reply go ahead: that reply is what closes the
 // question, so queued behind the held message it would never reach the daemon.
 export const SDK_QUESTION_HOLD_REASON = "waiting for a human answer to the agent's question";
+
+/** The hold on a pane whose screen matches nothing the daemon knows. A repaint
+ *  or a slow boot reads the same for a moment, so one report of it says less
+ *  than two in a row (convex lib/queueWait.ts). */
+export const UNREADABLE_SCREEN_HOLD_REASON = "the terminal shows a screen Codecast can't read";

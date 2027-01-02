@@ -7,7 +7,7 @@
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { internalMutation, mutation, query } from "./functions";
+import { internalMutation, internalQuery, mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { recordRowAccess, recordStaffRead } from "./lib/accessLog";
 import { checkConversationAccess } from "./privacy";
@@ -16,6 +16,8 @@ import { readableConversation } from "./conversations";
 import { resolveCallRef } from "./callReads";
 import { requireTeamAdmin } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
+import { callerRunsWithoutMemory, memoryVerdict, triggerSession, type MemoryVerdict } from "./lib/noMemoryDecide";
+import { NO_MEMORY_WRITE_REFUSAL } from "./lib/noMemory";
 
 const appClient = v.union(v.literal("web"), v.literal("desktop"), v.literal("mobile"));
 
@@ -102,6 +104,13 @@ export const recordStaffRun = internalMutation({
       const links = Array.isArray(input?.links) ? input.links.map((l) => (l as { id?: unknown } | null)?.id ?? null) : null;
       parsed = { team_id: input?.team_id ?? null, by: input?.by ?? null, ids: links ?? input?.ids ?? null };
     }
+    // A row's stored hash stays out as well: the count is what is kept. Calls
+    // of one size then read alike, so each gets a random value of its own, or
+    // the repeat window would drop the second one.
+    if (/(^|\/)apiTokens(?:\.[jt]s)?:\w+ByHash$/.test(args.fn)) {
+      const input = parsed as { count?: unknown; confirm?: unknown } | null;
+      parsed = { count: typeof input?.count === "number" ? input.count : null, confirm: input?.confirm === true, run: crypto.randomUUID() };
+    }
     return recordStaffRead(ctx, { actor: args.actor, fn: args.fn, args: parsed });
   },
 });
@@ -145,5 +154,31 @@ export const listForTeam = query({
       });
     }
     return { ...page, page: rows };
+  },
+});
+
+/**
+ * What the /cli/ router asks before a route that reads other sessions or writes memory (lib/noMemoryGate.ts; the decisions are lib/noMemoryDecide.ts).
+ * `error` is the sentence that refuses the call, else null; `without_memory` says whether the caller runs without memory. A token that proves nobody is not refused here: the route's own handler answers Unauthorized.
+ */
+export const noMemoryRefusal = internalQuery({
+  args: {
+    api_token: v.string(),
+    caller: v.object({ session_id: v.optional(v.string()), conversation_id: v.optional(v.string()) }),
+    /** "read": open `targets` (or list, with `listing`). "write": keep something for later sessions. "caller": only whether the caller runs without memory. */
+    kind: v.union(v.literal("read"), v.literal("write"), v.literal("caller")),
+    targets: v.array(v.string()),
+    listing: v.boolean(),
+    batch: v.optional(v.boolean()),
+    /** A trigger the call changes: the session it belongs to is one more target. */
+    task_id: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<MemoryVerdict> => {
+    const auth = await verifyApiToken(ctx, args.api_token, false);
+    if (!auth) return { error: null, without_memory: false };
+    const owner = args.task_id ? await triggerSession(ctx, args.task_id) : undefined;
+    if (args.kind === "read") return memoryVerdict(ctx, auth.userId, args.caller, { targets: owner ? [...args.targets, owner] : args.targets, listing: args.listing, batch: args.batch });
+    const without_memory = await callerRunsWithoutMemory(ctx, auth.userId, args.caller);
+    return { error: args.kind === "write" && without_memory ? NO_MEMORY_WRITE_REFUSAL : null, without_memory };
   },
 });

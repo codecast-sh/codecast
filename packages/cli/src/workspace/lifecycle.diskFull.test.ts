@@ -7,7 +7,8 @@ import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { readState } from "./contract.js";
 import { DISK_FULL_EXIT, DiskFullError, diskProbe, type DiskSpace } from "../diskFull.js";
 import { createWorktreeLegacy } from "../worktreeLegacy.js";
-import { acquiredTree, treeWithRetries } from "../workflow/mergeScratch.js";
+import { treeWithRetries } from "../workflow/mergeScratch.js";
+import { landPlace } from "../workflow/landPlace.js";
 
 // A disk short of room takes no new worktree (ct-116849): offload-2 went from 86% to 100% full in under four hours of
 // new worktrees on Dec 22, down to 41 MB free, and lost the daemon's own writes.
@@ -81,7 +82,7 @@ describe("a new worktree on a disk short of room", () => {
 
   test("a run already under way still gets the trees it needs to finish: Land's rebase tree and a deploy's tree", async () => {
     diskProbe.read = () => disk(41 * MB);
-    const merge = await acquiredTree(repoRoot, "HEAD");
+    const merge = await landPlace()(repoRoot, "HEAD");
     expect(fs.existsSync(path.join(merge.path, "README.md"))).toBe(true);
     await merge.release();
     const purpose = { kind: "deploy-tree" as const, pid: process.pid, started_at: Date.now() };

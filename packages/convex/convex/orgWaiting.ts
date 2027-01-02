@@ -3,7 +3,9 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { createTeamFeedFilter, isTeamMember } from "./privacy";
-import { classifyWorkStates, makeMemoGet, viewerInboxRow } from "./conversations";
+import { classifyWorkStates, viewerInboxRow } from "./conversations";
+import { makeMemoGet } from "./lib/inboxOwners";
+import { listingRule } from "./lib/ownedChildRows";
 import { shouldShowInInbox } from "./inboxFilters";
 import { INBOX_PINNED_CAP } from "./inboxProjection";
 import { nestParentIdOf } from "./ccAccountsShared";
@@ -232,12 +234,13 @@ export async function collectOrgWaiting(
   }
 
   const getDoc = makeMemoGet(ctx);
+  const listed = listingRule(ctx, userId, { ownerRowFor: ownerRowOf });
   const built = await Promise.all(waiting.map(async (c) => {
     const ownerRow = await ownerRowOf(c);
     const redact = !!teamFilter && String(c.user_id) !== me && !ownerRow && !teamFilter.contentVisible(c);
     const [waitsOn, session] = await Promise.all([
       waitsOnOf(ctx, c, getDoc),
-      viewerInboxRow(ctx, redact ? { ...c, team_summary_only: true } : c, userId, ownerRow, now, getDoc),
+      viewerInboxRow(ctx, redact ? { ...c, team_summary_only: true } : c, userId, ownerRow, now, getDoc, listed),
     ]);
     return { row: { _id: c._id, workspace, waits_on: waitsOn } as OrgWaitingRow, session };
   }));

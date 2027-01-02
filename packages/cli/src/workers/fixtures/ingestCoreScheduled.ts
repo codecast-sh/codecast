@@ -29,7 +29,7 @@ export async function coreScheduled({d,home,getPosition,AuthExpiredError}:any) {
   const queue:any={hasPendingConversation:()=>false,getPendingOperations:()=>operations,add:(type:string,params:any)=>{operations.push({type,params});return 'memory';}};
   // The daemon's own retry owners and heartbeat tick, with the sync state main() hands them.
   const deps:any={config:{user_id:'fixture'},conversationCache:cache,retryQueue:queue,pendingMessages:pending,titleCache:{},updateState:()=>{},syncService};
-  const instantiate=(file:string,id:string)=>d.claudeTranscriptRetrySync(new Map(),file,id,home,deps);
+  const instantiate=(file:string,id:string)=>d.claudeTranscriptRetrySync(new Map(),file,id,()=>home,deps);
   let timer:ReturnType<typeof setInterval>|undefined,beats=0;
   const startTicks=()=>{timer=setInterval(()=>{now+=d.HEARTBEAT_INTERVAL_MS+1;d.heartbeatTick(async()=>{beats++;});},5);};
   try{

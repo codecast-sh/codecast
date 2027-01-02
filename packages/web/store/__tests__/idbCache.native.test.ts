@@ -76,6 +76,8 @@ const {
   persistSplitRows,
   loadConversationMessages,
   writeConversationMessages,
+  writeConversationUserMessages,
+  forgetConversation,
   purgeLocalCache,
   setCachePrincipalSource,
   deviceStorage,
@@ -119,6 +121,31 @@ describe("idbCache.native", () => {
     const third = launch();
     expect(third.store.getState()).toMatchObject({ activeProjectFilter: null, showFavorites: false });
     third.quit();
+  });
+
+  it("a conversation the server refused leaves the phone's disk whole, and its neighbour stays", async () => {
+    const [gone, kept] = ["k", "j"].map((c) => c.padEnd(32, "0"));
+    const rows = () => ({ [gone]: { _id: gone, updated_at: Date.now() }, [kept]: { _id: kept, updated_at: Date.now() } });
+    const state: any = { sessions: rows(), conversations: rows() };
+    const write = () => writePatchesToIDB(["sessions", "conversations"].map((key) => ({ op: "replace", path: [key], value: {} }) as any), state);
+    write();
+    for (const id of [gone, kept]) {
+      writeConversationMessages(id, [{ _id: `m-${id}`, timestamp: 1 }], {});
+      writeConversationUserMessages(id, [{ _id: `u-${id}`, timestamp: 1 }]);
+    }
+    await flushPersistence();
+    expect([...kv.keys()].filter((k) => k.includes(gone))).toHaveLength(4);
+
+    delete state.sessions[gone];
+    delete state.conversations[gone];
+    write();
+    await forgetConversation(gone);
+    write();
+    await flushPersistence();
+    expect([...kv.keys()].filter((k) => k.includes(gone))).toEqual([]);
+    expect(await loadConversationMessages(gone)).toBeNull();
+    expect((await loadCache())!.sessions).toEqual({ [kept]: expect.objectContaining({ _id: kept }) });
+    expect((await loadConversationMessages(kept))?.userMessages).toHaveLength(1);
   });
 
   it("matches the web persisted-key whitelist", () => {
@@ -408,6 +435,15 @@ describe("idbCache.native", () => {
     expect(kv.has(`meta:conversations:${cid(2)}`)).toBe(false);
   });
 
+  it("keeps the row of an old conversation this phone opened lately", async () => {
+    const cid = (n: number) => `k${String(n).padStart(31, "0")}`;
+    const old = Date.now() - 42 * 24 * 60 * 60 * 1000;
+    for (const n of [1, 2]) kv.set(`meta:conversations:${cid(n)}`, JSON.stringify({ _id: cid(n), updated_at: old }));
+    kv.set("meta:recentVisits", JSON.stringify([{ kind: "session", key: cid(1), ts: Date.now() }]));
+    const cached = await loadCache();
+    expect(Object.keys(cached!.conversations)).toEqual([cid(1)]);
+  });
+
   it("writes only the changed conversation row, not the whole conversations map", async () => {
     // New-session send freeze: beginOptimisticSession patched conversations
     // and JSON.stringified every cached conversation on the JS thread.
@@ -558,11 +594,30 @@ describe("idbCache.native cache ownership", () => {
     expect(kv.get("catchup:watermark")).toBe("{}");
   });
 
-  it("deletes a cache when no account is signed in", async () => {
-    await writeCacheFor("userA");
-    signedInAs(null);
-    expect(loadPaintCacheSync()).toBeNull();
-    await purgeLocalCache();
+  // Launched with the sign-in gone and no sign-out behind it: the cache goes,
+  // and what its owner typed waits for them alone (ct-122568).
+  it("with nobody signed in, keeps only what the owner typed, and only for them", async () => {
+    const launchSignedOut = async () => {
+      kv.clear();
+      await writeCacheFor("userA");
+      writePatchesToIDB([{ op: "replace", path: ["drafts"], value: {} } as any], { drafts: { c: { draft_message: "half a thought" } } });
+      kv.set("col:sessions:c", JSON.stringify({ _id: "c", title: "not started" }));
+      await flushPersistence();
+      persistPendingMessageChanges({}, { c: [{ _id: "p1", _clientId: "p1", role: "user", content: "A typed", timestamp: 2 }] }, "userA");
+      signedInAs(null);
+      expect(loadPaintCacheSync()).toBeNull();
+      expect(await loadCache()).toBeNull();
+      expect(ownedKeys().sort()).toEqual(["col:sessions:c", "meta:currentUser", "meta:drafts", "pendingInput:v1:userA:p1"]);
+    };
+    await launchSignedOut();
+    signedInAs("userA");
+    const back = await loadCache();
+    expect(back?.drafts).toEqual({ c: { draft_message: "half a thought" } });
+    expect(back?.pendingMessages?.c?.map((m: any) => m.content)).toEqual(["A typed"]);
+
+    await launchSignedOut();
+    signedInAs("userB");
+    expect(await loadCache()).toBeNull();
     expect(ownedKeys()).toEqual([]);
   });
 

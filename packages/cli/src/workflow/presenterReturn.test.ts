@@ -39,6 +39,8 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
   let onReturn: (hand: Hand) => void;
   // What the gate's poll answers, one reply per poll (the last repeats).
   let polls: unknown[];
+  // What every inbox row carries besides: `stopped` on a server that keeps who stopped a session.
+  let keeps: Record<string, unknown>;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-presenter-"));
@@ -49,6 +51,7 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
     hands = {};
     spawned = 0;
     gates = 0;
+    keeps = {};
     onReturn = () => {};
     polls = [{ status: "running", gate_response: "S" }];
     globalThis.fetch = (async (url: any, init: any) => {
@@ -67,7 +70,7 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
         const id = body.session_ids?.[0];
         const h = hands[id];
         if (!h) return reply(unresolvedInbox());
-        return reply({ sessions: [{ id, session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12, thread_state_status: "done" }] });
+        return reply({ sessions: [{ id, session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12, thread_state_status: "done", ...keeps }] });
       }
       if (route === "/cli/sessions/state/get") {
         const h = hands[body.session];
@@ -82,7 +85,7 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
         return reply({ ok: true });
       }
       if (route === "/cli/decide" && body.action === "ls") {
-        return reply({ decisions: [{ id: "k_old", short_id: "sd-1", status: "pending" }, { id: "k_done", short_id: "sd-0", status: "answered" }] });
+        return reply({ decisions: [{ id: "k_old", short_id: "sd-1", status: "pending" }, { id: "k_read", short_id: "sd-2", status: "checking" }, { id: "k_done", short_id: "sd-0", status: "answered" }] });
       }
       // The first card is refused, so the run goes back to its presenter; the second is taken.
       if (route === "/cli/workflow-runs/gate") return reply(++gates === 1 ? { present_again: true } : { ok: true });
@@ -106,8 +109,18 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
     expect(spawned).toBe(2);
     expect(routed("/cli/sessions/kill", (b) => b.session === "conv_hand1")).toHaveLength(1);
     expect(routed("/cli/decide", (b) => b.action === "ls")[0].body.session_id).toBe("uuid-conv_hand1");
-    expect(routed("/cli/decide", (b) => b.action === "cancel").map((c) => c.body.decision_id)).toEqual(["sd-1"]);
+    expect(routed("/cli/decide", (b) => b.action === "cancel").map((c) => c.body.decision_id)).toEqual(["sd-1", "sd-2"]);
     expect(gates).toBe(2);
+  }, 20000);
+
+  test("the stop of a retired presenter names the run where the server keeps who stopped a session, and only there", async () => {
+    onReturn = (h) => { h.killed = true; };
+    await run();
+    expect(routed("/cli/sessions/kill")[0].body).not.toHaveProperty("run_id");
+    calls = [];
+    [hands, spawned, gates, keeps] = [{}, 0, 0, { stopped: null }];
+    await run();
+    expect(routed("/cli/sessions/kill")[0].body).toMatchObject({ session: "conv_hand1", run_id: "run-1" });
   }, 20000);
 
   test("a presenter that never wakes within the grace is retired the same way", async () => {
@@ -116,7 +129,7 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
     expect(await run()).toBe("completed");
     expect(spawned).toBe(2);
     expect(routed("/cli/sessions/kill", (b) => b.session === "conv_hand1")).toHaveLength(1);
-    expect(routed("/cli/decide", (b) => b.action === "cancel").map((c) => c.body.decision_id)).toEqual(["sd-1"]);
+    expect(routed("/cli/decide", (b) => b.action === "cancel").map((c) => c.body.decision_id)).toEqual(["sd-1", "sd-2"]);
   }, 20000);
 
   test("a card taken back with cast decide cancel returns the run to its presenter, which posts the next card", async () => {

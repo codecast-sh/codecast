@@ -30,8 +30,8 @@ type FailureStore = {
 };
 
 export type FailureSink = {
-  /** The one line for a burst. */
-  show: (text: string) => void;
+  /** The one line for a burst, and how many others rode with it ("+2 more"). */
+  show: (text: string, more?: string) => void;
   /** Each failure, by the names of its action and command only: its args can carry what the person typed. */
   report: (action: string, command?: string) => void;
 };
@@ -55,10 +55,10 @@ function commandOf(failure: DispatchFailure): string | undefined {
   return typeof command === 'string' && /^[a-z]\w{0,59}$/i.test(command) ? command : undefined;
 }
 
-/** The line for a burst of failure texts, first to last. */
-export function burstLine(texts: string[]): string {
+/** The line for a burst of failure texts, first to last, and the count of the others apart from it. */
+export function burstLine(texts: string[]): [text: string, more?: string] {
   const distinct = [...new Set(texts)];
-  return distinct.length > 1 ? `${distinct[0]} (+${distinct.length - 1} more)` : distinct[0];
+  return distinct.length > 1 ? [distinct[0], `+${distinct.length - 1} more`] : [distinct[0]];
 }
 
 /**
@@ -75,7 +75,7 @@ export function watchDispatchFailures(store: FailureStore, sink: FailureSink): {
     timer = null;
     const batch = waiting.filter((f) => !toldByCaller.has(f));
     waiting = [];
-    if (batch.length > 0) sink.show(burstLine(batch.map(describeDispatchFailure)));
+    if (batch.length > 0) sink.show(...burstLine(batch.map(describeDispatchFailure)));
   };
   const unsubscribe = store.subscribe((state) => {
     const failure = state.lastDispatchFailure;

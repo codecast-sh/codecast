@@ -784,7 +784,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     decide -> ship [label="[S] Ship"]
     ship -> exit
   }`);
-  const run = (flow = graph()) => runWorkflow(flow, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
+  const run = (flow = graph(), over: Partial<RunOptions> = {}) => runWorkflow(flow, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, ...over } as RunOptions);
 
   test("a spawn that lost a write race on every server retry is sent again, and the station runs", async () => {
     const inner = globalThis.fetch;
@@ -825,14 +825,18 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     const spawn = calls.find(c => c.route === "/cli/spawn")!;
     expect(spawn.body.parent_session).toBe("conv_run");
     expect(spawn.body.title).toBe("Ground");
-    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9" })).toBe("Prove · ct-9");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9" })).toBe("Prove");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9", task_title: "Graded sims hidden\nby world runs" })).toBe("Prove · Graded sims hidden by world runs");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { plan_id: "pl-3", goal: "Match advisors" })).toBe("Prove · Match advisors");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { plan_id: "pl-3", plan_title: "Advisor matching" })).toBe("Prove · Advisor matching");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { plan_id: "pl-3", plan_title: "Advisor matching", goal: "Take the plan to done" })).toBe("Prove · Advisor matching");
     expect(stationTitle({ id: "prove", label: "" }, {})).toBe("prove");
     // The presenting station is named by its problem: its title is what a person meets in the decision's chat and page.
     expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9", task_title: "Graded sims hidden\nby world runs" }, true)).toBe("Graded sims hidden by world runs");
-    expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9" }, true)).toBe("Present · ct-9");
+    expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9" }, true)).toBe("Present");
     // A named task names the station a person talks the fix over with.
     expect(stationTitle({ id: "present", label: "Present" }, { task_id: "ct-9", task_title: "Bankers, lawyers and accountants are only ever matched to each other", task_name: "Advisor matching" }, true)).toBe("Advisor matching");
-    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9", task_name: "Advisor matching" })).toBe("Prove · ct-9");
+    expect(stationTitle({ id: "prove", label: "Prove" }, { task_id: "ct-9", task_name: "Advisor matching" })).toBe("Prove · Advisor matching");
   }, 30000);
 
   test("a live hand that reads needs input once, then works on, is not taken as settled", async () => {
@@ -1032,10 +1036,21 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     // The Mac mini's line runs, 2026-10-14: every station answered "Not logged
     // in", settled as a pass, and the run routed on the task's old fields.
     pinned = { state: "", status: "" };
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any];
-    expect(await run()).toBe("failed");
+    inboxReads = Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any);
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("failed"); // its other agent is signed out too
     expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
     expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
+  }, 30000);
+
+  test("a hand signed out on both agents fails the station though a progress pin still stands; its done pin is an answer", async () => {
+    const signedOut = () => Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any);
+    pinned = { state: "reading the diff", status: "working" };
+    inboxReads = signedOut();
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("failed");
+    expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
+    pinned = { state: "done", status: "done" };
+    inboxReads = signedOut();
+    expect(await run(undefined, { handLimitMs: 0 })).toBe("completed");
   }, 30000);
 
   test("a station routed on its outcome whose hand died fails its run with the hand's reason", async () => {
@@ -1043,7 +1058,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     // access token has expired" and the run failed as "no outgoing edge from
     // refine (outcome failure)", which names no cause.
     pinned = { state: "", status: "" };
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 4, blocked_on: "auth", session_error: "API Error: 401 OAuth access token has expired" } as any];
+    inboxReads = Array(4).fill({ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 4, blocked_on: "auth", session_error: "API Error: 401 OAuth access token has expired" } as any);
     const routed = parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
       refine [label="Refine", backend=session, agent=claude, prompt="refine it"]
@@ -1051,7 +1066,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       start -> refine
       refine -> exit [condition="outcome = success"]
     }`);
-    expect(await runWorkflow(routed, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions)).toBe("failed");
+    expect(await runWorkflow(routed, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, handLimitMs: 0 } as RunOptions)).toBe("failed");
     const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
     expect(String(failed?.body.fail_reason)).toContain("hand jx7hand at refine stopped on an auth error before doing the work: API Error: 401");
   }, 30000);
@@ -1431,6 +1446,7 @@ describe("workflow/runner (LE1.4: a refused or failed registration stops a cause
     expect(runRegistrationIsFatal({ taskId: "ct-7" })).toBe(true);
     expect(runRegistrationIsFatal({ planId: "pl-3" })).toBe(true);
     expect(runRegistrationIsFatal({ detach: true })).toBe(true);
+    expect(runRegistrationIsFatal({ answered: true })).toBe(true);
   });
   test("an unbound local run carries on unregistered", () => {
     expect(runRegistrationIsFatal({})).toBe(false);
@@ -1465,6 +1481,9 @@ describe("gatePayload asker", () => {
     const g = parseWorkflowSource(merging);
     const node = g.nodes.get("decide")!;
     expect(gatePayload(node, g, { repo_name: "acme-app", branch: "codecast/change-ct-1" }).prompt).toBe("In acme-app: Ship?");
+    // One driver session that lands the change is a landing station too (Union's Drive).
+    const driven = parseWorkflowSource(merging.replace('ship [shape=parallelogram, script="true"]', 'drive [backend=session, prompt="Land it."]').replace("decide -> ship", "decide -> drive"));
+    expect(gatePayload(driven.nodes.get("decide")!, driven, { repo_name: "acme-app", branch: "b" }).prompt).toBe("In acme-app: Ship?");
     const named = parseWorkflowSource(merging.replace('prompt="Ship?"', 'prompt="Ship this acme-app fix?"'));
     expect(gatePayload(named.nodes.get("decide")!, named, { repo_name: "acme-app", branch: "b" }).prompt).toBe("Ship this acme-app fix?");
     expect(gatePayload(node, g, { repo_name: "acme-app" }).prompt).toBe("Ship?");

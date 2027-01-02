@@ -62,6 +62,7 @@ async function post(route: string, body: any): Promise<any> {
     case "/cli/workflow-runs/merge-proof": return proof();
     case "/cli/workflow-runs/rebase": { const p = proof(); writeState("proof.json", { ...p, rebases: [...(p.rebases ?? []), { from: body.from, to: body.to }] }); return { attempt: 1 }; }
     case "/cli/workflow-runs/clear": return { node_id: "merge" };
+    case "/cli/workflow-runs/ask-landing": return { refused: null };
     case "/cli/line/merge/check": return { allowed: true, reason: null };
     case "/cli/line/merge/record": return { used: 0, limit: null };
     case "/cli/repo-lease": return body.op === "release" ? { released: true } : { held: true, expires_at: Date.now() + 600_000 };

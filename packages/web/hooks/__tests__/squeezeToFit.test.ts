@@ -20,6 +20,7 @@ function fakeRow(clientWidth: number, widthAtLevel: (level: number) => number) {
   const attrs = new Map<string, string>();
   const level = () => (attrs.get("data-squeeze")?.split(" ").length ?? 0);
   return {
+    getAttribute: (k: string) => attrs.get(k) ?? null,
     setAttribute: (k: string, v: string) => attrs.set(k, v),
     removeAttribute: (k: string) => attrs.delete(k),
     get clientWidth() { return clientWidth; },
@@ -71,4 +72,13 @@ describe("conversation header squeeze", () => {
     expect(applySqueeze(row as unknown as HTMLElement, 7)).toBe(0);
     expect(row.attr()).toBeUndefined();
   });
+});
+
+test("a fitted header does not rewrite its unchanged squeeze attribute", () => {
+  const row = fakeRow(900, () => 800);
+  let writes = 0;
+  const remove = row.removeAttribute;
+  row.removeAttribute = (key) => { writes++; return remove(key); };
+  for (let i = 0; i < 20; i++) applySqueeze(row as unknown as HTMLElement, 7);
+  expect(writes).toBe(0);
 });

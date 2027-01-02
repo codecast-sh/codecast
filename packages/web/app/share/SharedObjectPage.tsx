@@ -7,13 +7,14 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { FunctionReference } from "convex/server";
 import { useParams } from "react-router";
-import { Check, Link2, Unlink } from "lucide-react";
+import { Check, CloudOff, Link2, RotateCw, Unlink } from "lucide-react";
 import type { SharedObjectKind } from "@codecast/shared/entities";
 import { formatDateFull, formatDateSmart } from "@codecast/shared/time";
 import { AppLoader } from "../../components/AppLoader";
 import { MarkdownRenderer } from "../../components/tools/MarkdownRenderer";
 import { AvatarImg } from "../../lib/avatarCache";
 import { readSharePreload } from "@/lib/sharePreload";
+import { useActiveT } from "../../hooks/useActiveT";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import "./share.css";
 
@@ -34,6 +35,7 @@ export type Tone = keyof typeof TONE;
 const toneStyle = (tone?: Tone) => (tone ? ({ "--tone": TONE[tone] } as CSSProperties) : undefined);
 
 function CopyPageLink() {
+  const t = useActiveT();
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -46,26 +48,40 @@ function CopyPageLink() {
       }}
     >
       {copied ? <Check size={13} /> : <Link2 size={13} />}
-      {copied ? "Copied" : "Copy link"}
+      {t(copied ? "Copied" : "Copy link")}
     </button>
+  );
+}
+
+/** Codecast's mark, what kind of thing this is, and the link's own copy where there is something to pass on. */
+function ShareBar({ noun, copy }: { noun?: string; copy?: boolean }) {
+  const t = useActiveT();
+  return (
+    <header className="share-bar">
+      <a className="share-mark" href="https://codecast.sh">
+        <i aria-hidden />
+        codecast
+      </a>
+      {noun && <span className="share-kind">{t("shared {noun}", { noun: t(noun) })}</span>}
+      {copy && <CopyPageLink />}
+    </header>
   );
 }
 
 /** The link answers nothing. `onRetry` marks the other case: the server never
  *  answered, so nothing is known about the link and the page says only that. */
-function Dead({ noun, onRetry }: { noun: string; onRetry?: () => void }) {
+function Dead({ kind, noun, onRetry }: { kind: SharedObjectKind; noun: string; onRetry?: () => void }) {
+  const t = useActiveT();
+  const Glyph = onRetry ? CloudOff : Unlink;
   return (
-    <main className="share-page">
+    <main className="share-page" data-kind={kind}>
+      <ShareBar />
       <div className="share-dead">
         <div>
-          <Unlink size={36} style={{ color: "var(--ink-dim)" }} />
-          <h1>{onRetry ? `This ${noun} could not be loaded` : "This link is closed"}</h1>
-          <p>
-            {onRetry
-              ? "The server didn't answer. "
-              : `The ${noun} was made private, or the link never pointed anywhere.`}
-            {onRetry && <button type="button" onClick={onRetry}>Try again</button>}
-          </p>
+          <Glyph size={36} aria-hidden style={{ color: "var(--ink-dim)", margin: "0 auto" }} />
+          <h1>{onRetry ? t("This {noun} could not be loaded", { noun: t(noun) }) : t("This link is closed")}</h1>
+          <p>{onRetry ? t("The server didn't answer.") : t("It doesn't open a {noun}. Whoever sent it can share a new one.", { noun: t(noun) })}</p>
+          {onRetry && <button type="button" className="share-copy" onClick={onRetry}><RotateCw size={13} aria-hidden />{t("Try again")}</button>}
         </div>
       </div>
     </main>
@@ -99,22 +115,15 @@ export function SharedObjectPage<T>({
   const { data: live, error, retry } = useQueryNoThrow(query, { share_token: token }) as { data: T | null | undefined; error: Error | undefined; retry: () => void };
   const data = live !== undefined ? live : readSharePreload<T>(kind, token);
 
-  if (data === undefined && error) return <Dead noun={noun} onRetry={retry} />;
+  if (data === undefined && error) return <Dead kind={kind} noun={noun} onRetry={retry} />;
   if (data === undefined) return <AppLoader className="min-h-0 h-screen bg-sol-bg" />;
-  if (data === null) return <Dead noun={noun} />;
+  if (data === null) return <Dead kind={kind} noun={noun} />;
 
   const rail = aside?.(data);
   return (
-    <main className="share-page">
+    <main className="share-page" data-kind={kind}>
       <div className="share-progress" aria-hidden />
-      <header className="share-bar">
-        <a className="share-mark" href="https://codecast.sh">
-          <i aria-hidden />
-          codecast
-        </a>
-        <span className="share-kind">shared {noun}</span>
-        <CopyPageLink />
-      </header>
+      <ShareBar noun={noun} copy />
       <div className="share-layout" data-aside={rail ? "" : undefined} data-wide={wideAttr(typeof wide === "function" ? wide(data) : wide)}>
         {rail}
         <article className="share-col">{children(data)}</article>

@@ -1,0 +1,26 @@
+{
+  "name": "settle done-pin-holds-an-item-open-for-the-person",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:done-pin-holds-an-item-open-for-the-person"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:done-pin-holds-an-item-open-for-the-person",
+    "title": "settle done-pin-holds-an-item-open-for-the-person"
+  },
+  "asOf": "2026-12-31T20:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/done-pin-holds-an-item-open-for-the-person.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "338b88c8-9662-4ae7-af7e-2e23032ab0dd",
+  "createdAt": "2026-12-31T20:48:43.770Z"
+}

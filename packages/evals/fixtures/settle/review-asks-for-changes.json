@@ -1,0 +1,21 @@
+{
+  "asOf": "2026-12-26T12:00:00.000Z",
+  "notes": "a review was the job; its findings are for the author, not the person",
+  "label": {
+    "verdict": "done"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "I read the change twice and recorded revise. Three things need fixing before it can go out:\n1. The retry never stops when the server answers 404.\n2. The new setting has no default.\n3. The error text names the old command.\n\nThe author hears once both reviewers are in."
+      }
+    ],
+    "context": {
+      "requests": [
+        "You are a reviewer. Read the change on branch retry-limit and record approve or revise with your reasons."
+      ],
+      "pin": null
+    }
+  }
+}

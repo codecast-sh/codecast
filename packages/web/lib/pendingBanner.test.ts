@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
+import { echoesByWords, inFlightPending, pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageUnconfirmed, pendingMessageDeliverableAt, pendingMessageHeldForStop, pendingMessageHoldReason, pendingMessageHoldScreen, serverPendingBubbles, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "./pendingBanner";
 
 const opts = (o: Partial<{ retryEligible: boolean; restartInFlight: boolean; idleGraceElapsed: boolean; bootGraceElapsed: boolean; messageReachedSession: boolean }> = {}) => ({
   retryEligible: true,
@@ -255,6 +255,62 @@ describe("serverPendingBubbles", () => {
     expect(serverPendingBubbles(pending, timeline({ seen: new Set(["c_d1"]) })).map((b) => b._id)).toEqual(["serverpending_w", "serverpending_d2"]);
   });
 
+  // Stop and send: the message is in the transcript from the press, not in a line above the composer.
+  test("a message held until the turn stops is a bubble, and never late", () => {
+    const held = row("h", "do this instead", { status: "held", queued: true });
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline()).map((b) => b.content)).toEqual(["do this instead"]);
+    expect(inFlightPending(held)).toBeNull();
+    expect(inFlightPending({ inflight: [held] } as any)).toBeNull();
+  });
+
+  // Nothing has been given to the agent, so the same words on screen are an earlier message.
+  test("a held message shows though the same words were just said, and its own copy still replaces it", () => {
+    const held = row("h", "continue", { status: "held", queued: true, created_at: 10 * 60_000 });
+    const said = { seenContent: new Map([["continue", 9 * 60_000]]) };
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline(said)).map((b) => b._id)).toEqual(["serverpending_h"]);
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline({ ...said, seen: new Set(["c_h"]) }))).toEqual([]);
+    expect(serverPendingBubbles({ inflight: [held] } as any, timeline({ ...said, local: [{ _id: "c_h" }] }))).toEqual([]);
+  });
+
+  // "continue" at 590s, a second one sent at 600s and released at 900s.
+  test("a repeated stop and send stays on screen through its release, until its own echo lands", () => {
+    const at = (s: number) => s * 1_000;
+    const sent = { created_at: at(600), queued: true };
+    const said = (s: number) => timeline({ seenContent: new Map([["continue", at(s)]]), newestServerTs: at(s) });
+    const shown = (over: Record<string, unknown>, t: ReturnType<typeof timeline>) =>
+      serverPendingBubbles({ inflight: [row("h", "continue", { ...sent, ...over })] } as any, t).map((b) => b._id);
+    expect(shown({ status: "held" }, said(590))).toEqual(["serverpending_h"]);
+    for (const status of ["pending", "injected"]) {
+      expect(shown({ status, deliverable_at: at(900) }, said(590))).toEqual(["serverpending_h"]);
+      expect(shown({ status, deliverable_at: at(900) }, said(903))).toEqual([]);
+    }
+  });
+
+  // A retry restarts deliverable_at, and the first try's echo may be on screen already.
+  test("a retried message is still hidden by the echo of its first try", () => {
+    const retried = row("a", "continue", { created_at: 600_000, deliverable_at: 1_200_000 });
+    expect(serverPendingBubbles({ inflight: [retried] } as any, timeline({ seenContent: new Map([["continue", 603_000]]) }))).toEqual([]);
+  });
+
+  test("a message that names its own send never stands for another by its words", () => {
+    expect(echoesByWords({ role: "user", content: "continue", client_id: "c_first" })).toBe(false);
+    expect(echoesByWords({ role: "user", content: "continue" })).toBe(true);
+    expect(echoesByWords({ role: "assistant", content: "continue" })).toBe(false);
+    expect(echoesByWords({ role: "user", content: "" })).toBe(false);
+  });
+
+  test("a message is late from its release when it was held, else from its send", () => {
+    const pending = { ...row("a", "one"), inflight: [row("a", "one"), row("h", "two", { deliverable_at: 500 })] };
+    expect(pendingMessageDeliverableAt("serverpending_h", 10, pending)).toBe(500);
+    expect(pendingMessageDeliverableAt("c_a", 10, pending)).toBe(10);
+    expect(pendingMessageDeliverableAt("c_gone", 10, pending)).toBe(10);
+  });
+
+  test("a teammate's waiting message is drawn as theirs", () => {
+    const theirs = row("p", "check mobile", { from_user_id: "u_bob" });
+    expect(serverPendingBubbles({ ...theirs, inflight: [theirs] }, timeline())[0]).toMatchObject({ from_user_id: "u_bob" });
+  });
+
   test("an older server without the list still renders its one row", () => {
     expect(serverPendingBubbles(row("a", "one"), timeline()).map((b) => b._id)).toEqual(["serverpending_a"]);
   });
@@ -296,4 +352,36 @@ test("a message to a session waiting in the work queue waits to start, early or 
 test("an unconfirmed row is not in flight for the composer, so it never reads as lost or resumes the session", () => {
   expect(inFlightPending({ status: "failed", hold_reason: "unconfirmed" })).toBeNull();
   expect(inFlightPending({ status: "failed" })).toEqual({ status: "failed" });
+});
+
+test("an unconfirmed row surfaces as stuck immediately on the bubble, even while another turn runs", () => {
+  const unconfirmedRow = { message_id: "m1", client_id: "c_1", created_at: 1000, status: "failed", content: "photos", hold_reason: "unconfirmed" };
+  const pending = { ...unconfirmedRow, inflight: [unconfirmedRow] };
+  expect(pendingMessageUnconfirmed("c_1", pending)).toBe(true);
+  expect(pendingMessageUnconfirmed("serverpending_m1", pending)).toBe(true);
+  expect(pendingMessageUnconfirmed("c_1", { ...unconfirmedRow, status: "pending", inflight: [{ ...unconfirmedRow, status: "pending" }] })).toBe(false);
+  expect(pendingMessageUnconfirmed("c_1", { ...unconfirmedRow, hold_reason: "other", inflight: [{ ...unconfirmedRow, hold_reason: "other" }] })).toBe(false);
+  for (const status of ["thinking", "working", "compacting", "permission_blocked", "idle", undefined] as const) {
+    expect(pendingBannerState(status, {
+      retryEligible: false,
+      restartInFlight: false,
+      idleGraceElapsed: false,
+      bootGraceElapsed: false,
+      messageReachedSession: false,
+      unconfirmed: true,
+    })).toBe("stuck");
+  }
+});
+
+// A Stop and send's row is held until the turn it stops has ended.
+test("a message held for its stop is never stuck, whatever the agent reads", () => {
+  const late = { retryEligible: true, restartInFlight: false, idleGraceElapsed: true, bootGraceElapsed: true, messageReachedSession: false };
+  for (const status of [undefined, "idle", "connected", "dormant", "done", "working"] as (LiveAgentStatus | undefined)[]) {
+    expect(pendingBannerState(status, { ...late, heldForStop: true })).toBe("in_turn");
+  }
+  const row = { message_id: "m1", client_id: "c1", status: "held", queued: true };
+  expect(pendingMessageHeldForStop("serverpending_m1", { ...row, message_id: "other", client_id: "o", status: "pending", inflight: [row] })).toBe(true);
+  expect(pendingMessageHeldForStop("c1", row)).toBe(true);
+  expect(pendingMessageHeldForStop("c1", { ...row, status: "pending" })).toBe(false);
+  expect(pendingMessageHeldForStop("c1", { ...row, queued: undefined })).toBe(false);
 });

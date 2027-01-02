@@ -69,4 +69,13 @@ describe("backend switch hold in the daemon", () => {
     expect(hold).toBeLessThan(resume.indexOf("force_reconstitute"));
     expect(src).toMatch(/DETACHED_COMMANDS: ReadonlySet<string> = new Set\(\[[^\]]*"switch_claude_backend"/);
   });
+
+  test("a switch that fell back says so as a line in the conversation, never as a session error", () => {
+    // setSessionError without force is refused while the session is live, and with force it marks a healthy session failed.
+    const at = src.indexOf("outcome.fellBack) await");
+    expect(at).toBeGreaterThan(0);
+    const line = src.slice(src.lastIndexOf("\n", at), src.indexOf("\n", at));
+    expect(line).toContain("sayBackendFallback(syncServiceRef, conversationId, outcome.fellBack");
+    expect(line).not.toContain("setSessionError");
+  });
 });

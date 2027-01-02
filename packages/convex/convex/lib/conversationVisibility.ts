@@ -11,7 +11,7 @@
 // that lead back into the function modules.
 import { makePermanent } from "./accessKeys";
 import { isTeamOwnedConversation, keepTeamSessionVisible, refuseHidingTeamSession, TEAM_SESSION_STAYS_SHARED } from "./viewerTriage";
-import { buildMoveToTeamUpdate, isTeamMember, PRIVATE_LOCK, teamVisibleConvTeam } from "../privacy";
+import { buildMoveToTeamUpdate, isTeamMember, PRIVATE_LOCK, teamReadLevel, teamVisibleConvTeam } from "../privacy";
 import { internal } from "../_generated/api";
 import { advanceCommentsAccessRevision } from "../commentViewWrites";
 import type { Scheduler } from "convex/server";
@@ -24,7 +24,6 @@ import { withOwnersAudit } from "./ownersAudit";
 import { invalidateForConversation } from "./changesDirty";
 import { restampDecisionTeams } from "./decisionTeam";
 import { rerouteEscalatedWait } from "./inboxOwners";
-import { redrawPrCard } from "../sessionOwners";
 
 type AccessCtx = { db: any; scheduler?: Scheduler };
 
@@ -54,7 +53,6 @@ export async function patchConversationVisibility(
     is_private?: boolean;
     auto_shared?: boolean;
     team_visibility?: string;
-    pr_status?: unknown;
   },
   updates: Record<string, any>,
   /** Who moved it; the owner when the caller does not know (a sweep, a late
@@ -78,8 +76,6 @@ export async function patchConversationVisibility(
     if (Object.keys(updates).length === 0) return 0;
   }
   updates = closingMessageLinks(conversation, updates);
-  const readersOf = (c: Record<string, any>) => String(teamVisibleConvTeam(c as any) ?? "");
-  if (readersOf(conversation) !== readersOf({ ...conversation, ...updates })) updates = { ...updates, ...(await redrawPrCard(ctx, conversation)) };
   const drop = await roleDropForVisibility(ctx, { ...conversation, ...updates });
   const write = () => ctx.db.patch(conversation._id, drop ? { ...updates, ...drop.patch } : updates);
   // The role coming off with the team's sight of it is an owners change.
@@ -161,4 +157,38 @@ export async function moveConversationToWorkspace(ctx: any, userId: Id<"users">,
   if (from && String(from) !== String(team)) {
     await ctx.scheduler?.runAfter(0, internal.folderMove.hideChildren, { parent_id: conv._id, cursor: null, depth: 0 });
   }
+}
+
+type SharingFacts = {
+  user_id: Id<"users">;
+  team_id?: Id<"teams">;
+  is_private: boolean;
+  auto_shared?: boolean;
+  team_visibility?: "summary" | "full" | "private";
+  started_at?: number;
+};
+
+/**
+ * The sharing of a session that carries another session's words: a fork, an
+ * agent switch, a handoff, a row the daemon found continuing another. `wanted`
+ * is what the caller would give it (its folder's rule, or the original's own
+ * sharing); the original caps it. The words never reach a team that could not
+ * read them in the original, and one shared as a summary stays a summary.
+ *
+ * Where the folder's rule would share it and the original does not, the copy is
+ * locked, since a later pass over the folder reads the copy's own (new) start
+ * time and would open it.
+ */
+export async function copyPrivacy<P extends { team_id?: Id<"teams">; is_private: boolean; auto_shared?: true; team_visibility?: "summary" | "full" | "private" }>(
+  ctx: { db: any },
+  original: SharingFacts,
+  wanted: P,
+  folderShares = false,
+): Promise<P | (P & typeof PRIVATE_LOCK)> {
+  const lock = { ...wanted, ...PRIVATE_LOCK };
+  if (original.is_private && original.team_visibility === "private") return lock;
+  if (wanted.is_private || !wanted.team_id) return folderShares ? lock : wanted;
+  const level = String(original.team_id ?? "") === String(wanted.team_id) ? await teamReadLevel(ctx, original) : "none";
+  if (level === "none") return lock;
+  return level === "summary" ? { ...wanted, team_visibility: "summary" } : wanted;
 }

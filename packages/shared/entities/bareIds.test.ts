@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { BARE_ID_AFTER, BARE_ID_BEFORE, BARE_ID_SOURCE, bareEntityIdRegex, entityRoute, entityTypeFromId, flowSlugOf } from "./index";
+import { RESERVED_OBJECT_PREFIXES } from "../contracts/mods";
+import { CHANGE_SHORT_ID_PREFIX } from "../contracts/codeChange";
+import { BARE_ID_AFTER, BARE_ID_BEFORE, BARE_ID_SOURCE, bareEntityIdRegex, buildEntityUrl, ENTITY_ROUTE, entityRoute, entityTypeFromId, flowSlugOf, normalizeEntityType, parseEntityUrl, SHORT_ID_PREFIX } from "./index";
 
 // A scanner that embeds the id branch in its own alternation (the phone's
 // markdown tokenizer) must bound it the way the shared scanner does, or a
@@ -38,6 +40,37 @@ describe("bare ids in prose", () => {
   });
 });
 
+
+describe("a code change, chg-N", () => {
+  test("reads as a change in prose and in a link, and opens its page", () => {
+    expect(SHORT_ID_PREFIX[CHANGE_SHORT_ID_PREFIX]).toBe("change");
+    for (const re of [bareEntityIdRegex(), embedded()]) expect(ids(re, "chg-12 carries ct-3, then chg-7.")).toEqual(["chg-12", "ct-3", "chg-7"]);
+    expect(entityTypeFromId("chg-12")).toBe("change");
+    expect(entityRoute("change", "chg-12")).toBe("/changes/chg-12");
+    expect(buildEntityUrl("change", "chg-12")).toBe("https://codecast.sh/changes/chg-12");
+    for (const url of ["https://codecast.sh/changes/chg-12", "/changes/chg-12?tab=code", "/change/chg-12"]) expect(parseEntityUrl(url)).toEqual({ type: "change", id: "chg-12" });
+    expect(normalizeEntityType("changes")).toBe("change");
+  });
+  test("takes digits only", () => {
+    for (const text of ["chg-over", "chg-12b", "x-chg-12", "a chg- prefix"]) expect(ids(bareEntityIdRegex(), text)).toEqual([]);
+    expect(entityTypeFromId("chg-over")).toBeNull();
+  });
+  test("the list and an old link to the daily edition name no change", () => {
+    for (const url of ["/changes", "/changes?d=2026-10-02", "https://codecast.sh/changes?w=2026-W40", "/changes?risk=1", "/changes?story=s_1"]) expect(parseEntityUrl(url)).toBeNull();
+  });
+});
+
+describe("the registry", () => {
+  test("every prefix has a kind with a route, and no mod may claim one", () => {
+    // Registered after a mod could have claimed them; reserving one would refuse that mod's next push.
+    const CLAIMABLE = ["src", "rp", "eg", "mw", "sec", "pj"];
+    for (const [prefix, type] of Object.entries(SHORT_ID_PREFIX)) {
+      expect(ENTITY_ROUTE[type]).toStartWith("/");
+      expect(entityTypeFromId(`${prefix}-7`)).toBe(type);
+      expect([prefix, RESERVED_OBJECT_PREFIXES.has(prefix)]).toEqual([prefix, !CLAIMABLE.includes(prefix)]);
+    }
+  });
+});
 
 describe("a flow, named by its slug", () => {
   test("flow:<slug> scans in prose, types as a flow and routes to the library", () => {

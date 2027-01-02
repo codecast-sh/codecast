@@ -365,3 +365,26 @@ real("closing a vanished scope finds the agent killed after an earlier test", ()
   expect((await exited)[1]).toBe("SIGKILL");
   expect(await child.memoryResult).toContain("(pid " + child.pid + ")");
 }), 15000);
+
+test("a release or a landing leaves the daemon's group only where the sessions share it", () => {
+  const daemon = "0::/system.slice/codecast-daemon.service";
+  expect(scopes.shipsAmongSessions(daemon, false)).toBe(true);
+  expect(scopes.shipsAmongSessions(daemon, true)).toBe(false);
+  expect(scopes.shipsAmongSessions("0::/user.slice/user-1000.slice/session-3.scope", false)).toBe(false);
+  expect(scopes.shipsAmongSessions("0::/user.slice/user-1000.slice/user@1000.service/codecastship.slice/cast-ship-1.scope", false)).toBe(false);
+});
+
+real("a release keeps running when a child of it is killed for memory, in a group with more CPU than the rest", async () => {
+  const child = spawn("bash", ["-c", "read -r; " + hog(80) + "; echo child $?; sleep .3"], { stdio: ["pipe", "pipe", "inherit"] });
+  let output = "";
+  child.stdout!.on("data", (b) => { output += String(b); });
+  const exit = once(child, "exit");
+  expect(await scopes.enterShipShare(child.pid!)).toBe(true);
+  const group = readFileSync("/proc/" + child.pid + "/cgroup", "utf8").trim().slice("0::".length);
+  expect(group).toMatch(/\/codecastship\.slice\/cast-ship-[a-f0-9-]+\.scope$/);
+  expect(readFileSync("/sys/fs/cgroup" + group + "/../cpu.weight", "utf8").trim()).toBe("1000");
+  execFileSync("systemctl", ["--user", "set-property", "--runtime", group.split("/").at(-1)!, "MemoryMax=64M", "MemorySwapMax=0"], { env });
+  child.stdin!.end("go\n");
+  expect(await exit).toEqual([0, null]);
+  expect(output.trim()).toBe("child 137");
+}, 15000);

@@ -67,13 +67,13 @@ describe("undoing a stash holds the restored row until the server echoes it", ()
     expect(conversation().inbox_stashed_at ?? null).toBe(null);
   });
 
-  test("the pin and snooze the stash cleared come back and stay", () => {
+  test("the snooze the stash cleared comes back and stays, and the pin never left", () => {
     seed({ is_pinned: true, inbox_pinned_at: PIN_AT, inbox_snoozed_until: SNOOZE_UNTIL });
     useInboxStore.getState().stashSession(ID);
-    expect(session().is_pinned).toBe(false);
+    expect(session().is_pinned).toBe(true);
 
     performUndo();
-    const stashedEcho = { inbox_stashed_at: 5, is_pinned: false, inbox_pinned_at: null, inbox_snoozed_until: null };
+    const stashedEcho = { inbox_stashed_at: 5, is_pinned: true, inbox_pinned_at: PIN_AT, inbox_snoozed_until: null };
     useInboxStore.getState().syncTable("sessions", [row(stashedEcho)]);
     expect(session().is_pinned).toBe(true);
     expect(session().inbox_pinned_at).toBe(PIN_AT);
@@ -341,18 +341,18 @@ describe("undo after the echo of a clear that the meta leaves out", () => {
   };
   beforeEach(() => _resetUndoStacks());
 
-  test("stashing a pinned row, then undo, brings the pin back", () => {
+  test("killing a pinned row, then undo, brings the pin back", () => {
     seedLoaded({ is_pinned: true, inbox_pinned_at: PIN_AT });
-    useInboxStore.getState().stashSession(ID);
-    useInboxStore.getState().syncTable("sessions", [row({ inbox_stashed_at: STASHED_AT, is_pinned: false, inbox_pinned_at: null })]);
-    useInboxStore.getState().syncTable("conversations", [meta({ inbox_stashed_at: STASHED_AT })]);
+    useInboxStore.getState().killSession(ID);
+    useInboxStore.getState().syncTable("sessions", [row({ inbox_dismissed_at: STASHED_AT, is_pinned: false, inbox_pinned_at: null })]);
+    useInboxStore.getState().syncTable("conversations", [meta({ inbox_dismissed_at: STASHED_AT })]);
     expect("inbox_pinned_at" in conversation()).toBe(false);
 
     expect(performUndo()).toBe(true);
-    expect(session().inbox_stashed_at ?? null).toBe(null);
+    expect(session().inbox_dismissed_at ?? null).toBe(null);
     expect(session().inbox_pinned_at).toBe(PIN_AT);
     expect(conversation().inbox_pinned_at).toBe(PIN_AT);
-    expect(conversation().inbox_stashed_at ?? null).toBe(null);
+    expect(conversation().inbox_dismissed_at ?? null).toBe(null);
   });
 
   test("unpinning, then undo, pins again", () => {

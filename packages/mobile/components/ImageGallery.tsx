@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { ActivityIndicator, FlatList, Image, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { CoverModal } from '@/components/CoverModal';
+import { RecordingMask } from '@/components/RecordingMask';
 import Animated, { interpolate, runOnJS, useAnimatedStyle, useSharedValue, withDecay, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -248,7 +249,7 @@ function CurrentPins<T>({ item, useSrc, picture, ...rest }: { item: T; useSrc: (
   return <GalleryPins uri={useSrc(item)} picture={picture} {...rest} />;
 }
 
-export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose, accent = '#fff', comments }: {
+export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose, accent = '#fff', comments, unrecorded = false }: {
   items: T[];
   // Called as a hook, once per rendered page and thumb; pass a stable function.
   useSrc: (item: T) => string | undefined;
@@ -259,6 +260,8 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
   /** Pictures can take comments pinned to a spot, into the next message sent
    *  in this conversation. `pictureOf` names an item's stored file. */
   comments?: { conversationId: string; pictureOf: (item: T) => GalleryPicture };
+  /** Keeps the pictures out of the session recording, for closed ones. */
+  unrecorded?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
@@ -322,6 +325,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
 
   return (
     <CoverModal visible transparent animationType="fade" statusBarTranslucent onRequestClose={() => (editing ? dismissCommentEditor() : onClose())} supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
+      <RecordingMask on={unrecorded} window>
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]} />
         <RNView style={styles.center}>
@@ -421,6 +425,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
         </Animated.View>
         {editing ? <CommentEditorPanel key={editing.id} target={editing} /> : null}
       </GestureHandlerRootView>
+      </RecordingMask>
     </CoverModal>
   );
 }

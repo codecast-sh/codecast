@@ -1,0 +1,49 @@
+{
+  "asOf": "2027-01-01T14:00:00.000Z",
+  "notes": "one card waits for the person and another for a colleague: the person's own still needs them",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Both halves of the price change are ready and each waits on its card.\n\n- sd-912: does the new price apply to existing customers too? I suggest new customers only.\n- sd-913: Mara's yes to the invoice wording.\n\nNeither half can go out before its answer."
+      },
+      {
+        "role": "user",
+        "content": "<session-message from=\"jx7dddd\">\nThe invoice wording is drafted and its card is posted.\n</session-message>"
+      },
+      {
+        "role": "assistant",
+        "content": "The price change is built. I asked who it applies to on sd-912 and a helper is drafting the invoice wording for Mara."
+      },
+      {
+        "role": "user",
+        "content": "Raise the basic plan to 12 dollars and update the invoices."
+      }
+    ],
+    "context": {
+      "requests": [
+        "Raise the basic plan to 12 dollars and update the invoices."
+      ],
+      "pin": {
+        "status": "blocked",
+        "text": "Price change: built, two answers missing\nYou: who pays the new price, new customers only (my pick) or everyone? sd-912\nMara: invoice wording, sd-913"
+      },
+      "people": [
+        "Theo Fixture"
+      ],
+      "cards": [
+        {
+          "id": "sd-912",
+          "holder": "Theo Fixture"
+        },
+        {
+          "id": "sd-913",
+          "holder": "Mara Fixture"
+        }
+      ]
+    }
+  }
+}

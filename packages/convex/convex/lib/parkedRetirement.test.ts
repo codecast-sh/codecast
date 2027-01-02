@@ -4,14 +4,18 @@ import { placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 import { genProjectableRows, GEN_HOUR } from "@codecast/shared/contracts/__fixtures__/inboxProjectionGen";
 import { heartbeatBatch, reapStaleManagedSessions } from "../managedSessions";
 import { makeFakeDb } from "../testDb";
-import { isFinishedSession, PARK_RETIRE_MS } from "./parkedRetirement";
+import { PARK_RETIRE_MS } from "./parkedRetirement";
+import { isFinishedSession } from "./sessionSettle";
 
 const NOW = Date.now();
 const DONE = { thread_state_status: "done", last_message_role: "assistant" };
+const JUDGED = { settle_verdict: "done", settle_verdict_at: NOW - 3 * PARK_RETIRE_MS, updated_at: NOW - 3 * PARK_RETIRE_MS, last_message_role: "assistant" };
+const TOLD = { message_count: 7, hand_wake_notified_key: "7:", last_message_role: "assistant" };
 
 function world(conv: Record<string, unknown>, row: Record<string, unknown> = {}, messages: Record<string, unknown>[] = []) {
   const db = makeFakeDb({
     users: [{ _id: "owner" }],
+    authSessions: [{ _id: "auth-session", userId: "owner", expirationTime: Date.now() + 60_000 }],
     conversations: [{ _id: "conv", user_id: "owner", session_id: "s", status: "active", ...conv }],
     managed_sessions: [{
       _id: "managed", user_id: "owner", conversation_id: "conv", session_id: "s", agent_status: "hibernated",
@@ -30,6 +34,9 @@ function world(conv: Record<string, unknown>, row: Record<string, unknown> = {},
 describe("a parked session's row", () => {
   test.each([
     ["pinned done", DONE],
+    ["judged done, with no pin of its own", JUDGED],
+    ["a worker whose lead was told", TOLD],
+    ["a worker that reported to its lead itself", { ...TOLD, hand_wake_notified_key: undefined, last_turn_at: 5, reported_to_parent_at: 6 }],
     ["killed", { inbox_killed_at: 5, inbox_dismissed_at: 5, has_pending_messages: true }],
     ["closed", { inbox_closed_at: 5, inbox_dismissed_at: 5 }],
   ])("goes on its next beat once the session is %s, and the daemon is told", async (_, conv) => {
@@ -43,6 +50,14 @@ describe("a parked session's row", () => {
     ["is dormant", { ...DONE, thread_state_status: "dormant" }],
     ["is blocked", { ...DONE, thread_state_status: "blocked" }],
     ["never said where it stands", { last_message_role: "assistant" }],
+    ["is a worker that wrote again since its lead was told", { ...TOLD, message_count: 8 }],
+    ["is a told worker whose wait reached a person", { ...TOLD, wait_up_count: 7 }],
+    ["is a told worker with a dialog open", { ...TOLD, dialog_count: 7, dialog_key: "trust" }],
+    ["is a told worker pinned blocked", { ...TOLD, thread_state_status: "blocked" }],
+    ["was judged to need a person", { ...JUDGED, settle_verdict: "needs_input" }],
+    ["was judged done before its latest turn", { ...JUDGED, updated_at: NOW - 2 * PARK_RETIRE_MS }],
+    ["is judged done but pinned dormant", { ...JUDGED, thread_state_status: "dormant" }],
+    ["is judged done but waits on a run", { ...JUDGED, parked_wake_kind: "run" }],
     ["has a message on the way", { ...DONE, has_pending_messages: true }],
     ["has an unanswered message", { ...DONE, last_message_role: "user" }],
     ["stopped on an API error", { ...DONE, pending_api_error: true }],
@@ -71,12 +86,18 @@ describe("a parked session's row", () => {
   });
 
   // Losing the row must not move a session to another section of the inbox.
-  test("a finished session files the same with and without its row", () => {
+  test.each([
+    ["pinned done", () => ({ thread_state_status: "done" })],
+    ["judged done", (at: number) => ({ thread_state_status: undefined, settle_verdict: "done", settle_verdict_at: at + 1 })],
+    ["told to its lead", (_at: number, count: number) => ({ thread_state_status: undefined, hand_wake_notified_key: `${count}:`, owner_told: true, owners_model: true, owner_session_id: "lead" })],
+    ["told to its lead, on a team without owners", (_at: number, count: number) => ({ thread_state_status: undefined, hand_wake_notified_key: `${count}:`, owner_told: true })],
+  ])("a session %s files the same with and without its row", (_, said) => {
     const epoch = NOW;
     let finished = 0;
     for (const generated of genProjectableRows(41, 6_000, epoch)) {
-      const conv = { ...generated, thread_state_status: "done", last_message_role: "assistant" } as any;
+      const conv = { ...generated, last_message_role: "assistant" } as any;
       conv.updated_at = Math.min(conv.updated_at, epoch - PARK_RETIRE_MS);
+      Object.assign(conv, said(conv.updated_at, conv.message_count));
       if (!isFinishedSession(conv)) continue;
       finished++;
       const place = (live: Record<string, unknown>) => {

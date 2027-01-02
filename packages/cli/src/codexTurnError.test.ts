@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { CodexAppServer } from "./codexAppServer";
 import { parseCodexSessionFile } from "./parser";
 import { SAFETY_BANNER_PREFIX, classifyApiErrorBanner, codexErrorKind } from "@codecast/shared/contracts";
-import { codexTurnErrorMessage } from "./codexTurnError";
+import { codexTurnErrorMessage, codexTurnSessionError } from "./codexTurnError";
 
 const message = "This request was blocked by our safety systems. Reason: Potentially unintended activity.";
 const timestamp = "2026-09-05T15:36:22.260Z";
@@ -165,5 +165,22 @@ describe("Codex cyber policy stops (ct-49794)", () => {
     notify("turn/completed", { turn: { id: "turn1", status: "failed", error: { codexErrorInfo: "cyberPolicy", message: cyber } } });
     expect(classifyApiErrorBanner(result[2].at(-1).content)).toBe("safety");
     expect(codexErrorKind({ codexErrorInfo: "cyberPolicy" })).toBe("safety");
+  });
+});
+
+describe("what a failed Codex turn leaves on session_error", () => {
+  test("a park has its own card, so it never raises the red bar too", () => {
+    const message = "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 30th, 2026 2:12 PM.";
+    expect(codexTurnSessionError({ message, codexErrorInfo: "usageLimitExceeded" })).toBeUndefined();
+    expect(codexTurnSessionError({ message })).toBeUndefined(); // a turn that carried no code
+    expect(codexTurnSessionError({ message: "slow down", codex_error_info: "rate_limit_exceeded" })).toBeUndefined();
+    expect(codexTurnSessionError({ message: "too long", codex_error_info: "context_window_exceeded" })).toBeUndefined();
+  });
+
+  test("a failure with no cure of its own, an auth failure and a safety stop still say so", () => {
+    expect(codexTurnSessionError({ message: "Something else went wrong." })).toBe("Something else went wrong.");
+    expect(codexTurnSessionError({ message: "Your access token could not be refreshed", codex_error_info: "unauthorized" })).toBe("Your access token could not be refreshed");
+    expect(codexTurnSessionError({ message: "blocked", codex_error_info: "cyber_policy" })).toBe("blocked");
+    expect(codexTurnSessionError(null)).toBe("Codex turn failed without an error message");
   });
 });

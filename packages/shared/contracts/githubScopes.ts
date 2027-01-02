@@ -32,6 +32,7 @@ export type GithubNeed = "repo" | "read:org";
 
 // Broader scopes that cover a narrower one, per GitHub's scope documentation.
 const COVERED_BY: Record<string, readonly string[]> = {
+  "read:user": ["user"],
   "read:org": ["write:org", "admin:org"],
 };
 
@@ -63,8 +64,9 @@ export function githubGrantedScopes(user: GithubTokenHolder): string[] {
  * The token a feature may use as this person, or null: the one rule behind
  * every read of `users.github_access_token`. Null for no token and for a token
  * that lacks the scope, so callers keep their one "no token" answer.
+ * `read:user` asks only who the person is, which the basic sign-in covers.
  */
-export function githubTokenFor(user: GithubTokenHolder, need: GithubNeed): string | null {
+export function githubTokenFor(user: GithubTokenHolder, need: GithubNeed | "read:user"): string | null {
   if (!user?.github_access_token) return null;
   return githubScopeGranted(githubGrantedScopes(user), need) ? user.github_access_token : null;
 }

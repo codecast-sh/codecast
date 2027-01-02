@@ -79,6 +79,15 @@ test("outside the overlay, the open session's own status lands on its row", asyn
   expect(useInboxStore.getState().sessions[ID].agent_status).toBe("permission_blocked");
 });
 
+test("a teammate's session takes the row its answer brings: a question replaces an old Sleeping", async () => {
+  const theirs = { _id: ID, user_id: "them", owned_by_me: false, title: "Theirs", updated_at: 1, message_count: 3, thread_state: "Waiting", thread_state_status: "dormant", is_pinned: true };
+  useInboxStore.setState({ sessions: { [ID]: theirs } } as any);
+  answers.set(ID, { liveness: { [ID]: { agent_status: "idle" } }, row: { ...theirs, updated_at: 2, thread_state: "Which one?", thread_state_status: "blocked", is_pinned: false } });
+  await open();
+  answers.delete(ID);
+  expect(useInboxStore.getState().sessions[ID]).toMatchObject({ thread_state: "Which one?", thread_state_status: "blocked", is_pinned: false, agent_status: "idle" });
+});
+
 test("a session the overlay covers is not asked for again", async () => {
   useInboxStore.setState({ sessionsProjection: { mine: { stamps: { [ID]: { bucket: "working" } } } } } as any);
   await open();

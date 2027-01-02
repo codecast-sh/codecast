@@ -85,6 +85,7 @@ function fakeClient() {
     address: CONVEX_URL,
     options: {},
     verbose: false,
+    mutation: async () => null,
     action: async () => null,
     setAuth: (fetcher: typeof fetchAccessToken, onChange: (ok: boolean) => void) => {
       fetchAccessToken = fetcher;

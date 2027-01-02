@@ -1,11 +1,12 @@
+import { openToken } from "./lib/sealed";
 import { v } from "convex/values";
+import { inlineForeignText } from "@codecast/shared/contracts";
 import { internalMutation, internalQuery, internalAction, mutation, query, type ActionCtx } from "./functions";
 import { internal } from "./_generated/api";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
-import { canAccessConversation, canAccessPullRequest, workspaceForConversation } from "./lib/access";
+import { canAccessConversation, canAccessPullRequest } from "./lib/access";
 import { patchTask } from "./agentTasks";
-import { listSessionOwnerIds } from "./sessionOwners";
 import { insertTask } from "./lib/triggerInsert";
 import { moveShepherdTask, triggerSpent } from "./lib/agentTaskRows";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
@@ -20,6 +21,9 @@ import { codecastCommentMayWake, isLinked, shepherdOwner } from "./lib/prWakeAut
 import { codecastWriterName } from "./lib/prOutstanding";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
+import { checksOnHead } from "./lib/checkEntries";
+import { checksHeardOf, headNews, knownSince, noteNews, pullNews } from "./lib/githubNews";
+import { settleOnPull } from "./lib/codeChangePull";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 import { sweepBaseValidator, type SweepBase } from "./lib/baseSweep";
 import { getPullRequest, moveRowPartFields, splitPrPatch, withPrParts } from "./lib/prParts";
@@ -80,6 +84,12 @@ export async function patchPullRequest(
 
   const patch: Record<string, any> = { ...updates };
   const merged: any = { ...before, ...patch };
+  // Whatever brings another head (a push, an edit, a read from GitHub), the checks follow it here and nowhere else.
+  const head = patch.head_sha ?? before.head_sha;
+  // Checks are written to a pull request only at their commit, and statuses while it is open: the rest were kept by commit.
+  if (head && (head !== before.head_sha || (patch.state === "open" && before.state !== "open"))) {
+    patch.checks = merged.checks = checksOnHead(before as any, head, await checksHeardOf(ctx, before.repository, head));
+  }
   if ("checks" in patch) {
     merged.checks_state = foldChecksState(merged.checks);
     patch.checks_state = merged.checks_state;
@@ -110,6 +120,8 @@ export async function patchPullRequest(
   if (after.state === "merged" || after.state === "closed") {
     await closeOutShepherd(ctx, after, after.state);
   }
+  // One that closed holds its change's task no longer, and one that came back does (changes.md CH8).
+  if (after.state !== before.state) await settleOnPull(ctx, after);
   // Tasks waiting on this PR settle in a transaction of their own, from every
   // path that moves it (webhook, refresh, reconcile): task-graph.md TG2.
   if (after.waiting_task_ids?.length && (after.state !== before.state || after.checks_state !== before.checks_state)) {
@@ -162,25 +174,12 @@ export async function refreshConversationPrStatus(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return;
 
-  const shepherded: PR[] = await ctx.db
+  const prs: PR[] = await ctx.db
     .query("pull_requests")
     .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", conversationId))
     .collect();
-  // The card is one stored value for everyone who reads the session. A team's session shows what that team can open; a private
-  // one shows the person who runs it all of it, less what another owner of the session cannot open. Filtered before the fold,
-  // so the card's own pull request is held to the same rule.
-  const readers = workspaceForConversation(conversation);
-  const others = readers.type === "team" ? [] : (await listSessionOwnerIds(ctx, conversationId)).filter((id) => String(id) !== String(conversation.user_id));
-  const open = new Map<string, boolean>();
-  for (const p of shepherded) {
-    const team = String(p.team_id);
-    if (open.has(team)) continue;
-    let all = readers.type !== "team" || team === String(readers.teamId);
-    for (const id of others) all &&= await canAccessPullRequest(ctx, id, p);
-    open.set(team, all);
-  }
-  const prs = shepherded.filter((p) => open.get(String(p.team_id)));
 
+  // One stored value for everyone: each pull request on it carries its own team, and a reader is shown the ones they may open (lib/access prStatusFor).
   const next = cardStatus(prs, Date.now());
   if (!next) {
     if (conversation.pr_status) await ctx.db.patch(conversationId, { pr_status: undefined });
@@ -188,12 +187,6 @@ export async function refreshConversationPrStatus(
   }
   if (!sameCardStatus(conversation.pr_status, next)) await ctx.db.patch(conversationId, { pr_status: next });
 }
-
-/** A session's readers changed (sessionOwners.redrawPrCard): its card is drawn again for the new ones. */
-export const refreshCard = internalMutation({
-  args: { conversation_id: v.id("conversations") },
-  handler: async (ctx, args): Promise<void> => await refreshConversationPrStatus(ctx, args.conversation_id),
-});
 
 // ── The standing trigger ──
 
@@ -221,7 +214,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
   if (!conversation) return null;
 
   const { id } = await insertTask(ctx as any, conversation.user_id, {
-    title: `Shepherd PR #${pr.number}`,
+    title: `Shepherd ${inlineForeignText(pr.title) || "a pull request"}`,
     prompt: await ownBriefing(ctx, pr),
     originating_conversation_id: String(pr.shepherd_conversation_id),
     project_path: conversation.project_path,
@@ -547,10 +540,23 @@ export const applyMergeState = internalMutation({
     requested_reviewers: v.optional(v.array(v.string())),
     behind_by: v.optional(v.number()),
     state: v.optional(v.string()),
+    // GitHub's time on what was read, and when it was asked. Optional: a read begun before this deploy sends none.
+    said_at: v.optional(v.number()),
+    read_at: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ retry: boolean }> => {
     const before = await ctx.db.get(args.pr_id);
     if (!before) return { retry: false };
+
+    // GitHub can answer with how things stood before a delivery we have worked off already, and two reads can be written in
+    // the other order than they were asked. Such a read is neither written nor told: after a delivery GitHub is asked
+    // again, and a later read has written all that this one would.
+    const read_at = args.read_at ?? Date.now();
+    const said_at = args.said_at ?? read_at;
+    if (await knownSince(ctx, pullNews(before.github_pr_id), said_at, read_at)) return { retry: true };
+    if (await knownSince(ctx, headNews(before.github_pr_id), said_at, read_at)) return { retry: false };
+    // Noted also when it only confirms the row, or an older push still to come would take the head back.
+    if (args.said_at !== undefined) await noteNews(ctx, { about: headNews(before.github_pr_id), said_at }, read_at);
 
     // `mergeable: null` is not an answer, it is "ask again in a moment", and
     // GitHub gives it after every push to the base branch. Writing it down
@@ -662,7 +668,7 @@ export const refreshMergeState = internalAction({
 
 // A push to a base branch touches every open PR aimed at it, and a busy repo
 // has hundreds. One job per PR filled the scheduler's ten slots with GitHub
-// round trips for minutes after each merge to main (littlebird, ~212 PRs, ~425
+// round trips for minutes after each merge to main (meadowlark, ~212 PRs, ~425
 // jobs a push), so every other scheduled write in prod waited behind them.
 // A batch holds one slot and runs a few requests at a time.
 const MERGE_STATE_BATCH_SIZE = 100;
@@ -687,7 +693,7 @@ export async function scheduleMergeStateRefreshes(
 /** True when GitHub's head of `base.branch` is a later commit than the push this sweep was scheduled for. */
 export async function basePushedSince(repository: string, base: SweepBase, token: string): Promise<boolean> {
   const response = await fetch(`${GITHUB_API_BASE}/repos/${repository}/branches/${encodeURIComponent(base.branch)}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    headers: { Authorization: `Bearer ${await openToken(token, "github")}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
   }).catch(() => null);
   if (!response?.ok) return false;
   const head = (await response.json().catch(() => null))?.commit?.sha;

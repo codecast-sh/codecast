@@ -13,6 +13,15 @@ describe("describeDispatchFailure", () => {
       .toBe("Resume session didn't go through — you don't have access to that session");
   });
 
+  it("names what was refused when it is not a session", () => {
+    const refused = (action: string) => describeDispatchFailure({ action, args: [], message: "Uncaught Error: Not authorized" });
+    expect(refused("renameTeam")).toBe("Rename team didn't go through — you don't have access to that team");
+    expect(refused("updateTask")).toBe("Update task didn't go through — you don't have access to that task");
+    // These name a team or a project and change a session.
+    expect(refused("setTeamVisibility")).toEndWith("access to that session");
+    expect(refused("switchProject")).toEndWith("access to that session");
+  });
+
   it("falls back to a plain reason when the message holds none", () => {
     expect(describeDispatchFailure({ action: "archiveThing", args: undefined, message: "" }))
       .toBe("Archive thing didn't go through — rejected by the server");

@@ -78,6 +78,9 @@ export function parseTranscriptionSegments(
   return [{ ...speaker, text: whole, t0: 0, t1: Math.max(0, fallbackDurationMs) }];
 }
 
+/** A long recording takes minutes to read; past this it counts as failed, well before Convex ends the job at ten. */
+const TRANSCRIBE_MS = 5 * 60_000;
+
 export type RecordingSegment = ReturnType<typeof parseTranscriptionSegments>[number];
 
 /**
@@ -113,7 +116,7 @@ export async function transcribeAudio(
   if (language) form.append("language", language);
   form.append("model", RECORDING_TRANSCRIBE_MODEL);
   form.append("response_format", "verbose_json");
-  const resp = await openaiFetch(gate, "/v1/audio/transcriptions", { method: "POST", body: form });
+  const resp = await openaiFetch(gate, "/v1/audio/transcriptions", { method: "POST", body: form }, { timeout_ms: TRANSCRIBE_MS });
   if (!resp) throw new Error("OPENAI_API_KEY is not set");
   if (!resp.ok) throw new Error(`OpenAI ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
   return parseTranscriptionSegments(await resp.json(), fallbackDurationMs, opts);

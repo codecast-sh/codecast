@@ -260,6 +260,37 @@ export const resolveConversationRefRanked = async (
   return candidates[0];
 };
 
+// Why `ref` cannot say which of the caller's conversations is acting, or null when it names at most one of them. Two
+// things make it name several: an agent session id on more than one conversation (a session was linked to one that is
+// not its own, or a leftover duplicate was never removed), and a short id that several share. Taking the newest hands
+// one session another's approvals, and files a card in a session that never asked it (ct-86756: a Build hand's
+// presenter asked "for session jx7agpk", a newer session of the same person took the card, and the run's gate, asking
+// the hand, found none). Only conversations `isCallers` accepts count, so a stranger's is never named: its title is not
+// the caller's to read. The refusal names each by a ref that reaches it. Vault reads and requests, and asking,
+// recommending on and answering a decision, refuse by it.
+export const ambiguousCallerRef = async (
+  ctx: LookupCtx,
+  ref: string | undefined,
+  isCallers: (conversation: LookupRecord) => boolean | Promise<boolean>
+): Promise<string | null> => {
+  const named = (ref ?? "").trim();
+  // A full conversation id names one conversation, whatever shares its first characters.
+  if (!named || ctx.db.normalizeId?.("conversations", named)) return null;
+  const callers = async (candidates: LookupRecord[]) => {
+    const own: LookupRecord[] = [];
+    for (const candidate of candidates) if (await isCallers(candidate)) own.push(candidate);
+    return own;
+  };
+  const holders = await callers(await sessionIdCandidatesNewestFirst(ctx, named));
+  if (holders.length > 1) {
+    const refs = await Promise.all(holders.map((c) => distinctShortRef(ctx, c)));
+    return `This session's id is on ${holders.length} of your conversations (${refs.join(", ")}), so codecast cannot tell which one is asking and refused. What usually helps is a restart of codecast on the session's machine, then one new message to the session; leave the restart to a person. If it is refused again after that, one of these conversations is probably a leftover duplicate: give a person this list, and they decide which one to delete.`;
+  }
+  const twins = await callers(await shortIdCandidatesNewestFirst(ctx, named));
+  if (twins.length < 2) return null;
+  return `${named} names ${twins.length} of your sessions: ${(await nameTwins(ctx, named, twins)).join(", ")}. Pass the one you mean by its longer ref, or leave --session off inside that session.`;
+};
+
 // The session a command's `--session` names. The CLI passes the agent's own session id when it detects one, and a
 // person passes what codecast shows: a short id or a conversation id. The exact agent session id wins; any other
 // reference resolves like every other session lookup, the caller's own sessions first on a shared short id. Ownership
@@ -276,24 +307,17 @@ export const conversationOfSessionRef = async (
   return exact ?? (await findConversationByAnyRefWhere(ctx, ref, () => true, callerFirst(authUserId)));
 };
 
-// The session a write files something under (a card, a stack), named by `ref` as conversationOfSessionRef resolves
-// it. A short id that several of the caller's own sessions share names none of them: the lookup hands back the newest
-// twin, and a card asked that way lands in a session that never asked it (ct-86756: a Build hand's presenter asked
-// "for session jx7agpk", a newer session of the same person took the card, and the run's gate, asking the hand, found
-// none). The error names each twin by a ref that reaches it. Only the caller's own sessions count, and only when the
-// ref chose one of them: a stranger's session sharing the prefix is never named (its title is not the caller's to
-// read), and a ref that chose another account's session is left to the caller's access check.
+// The session a write acts from (a card, a stack, an answer, a recommendation), named by `ref` as conversationOfSessionRef
+// resolves it, or why the ref names none of the caller's own (ambiguousCallerRef). A ref that chose another account's
+// session is left to the caller's access check.
 export const writingSessionOfRef = async (
   ctx: LookupCtx,
   ref: string,
   authUserId: { toString(): string } | string
 ): Promise<{ conversation: LookupRecord | null; error?: string }> => {
-  const chosen = await conversationOfSessionRef(ctx, ref, authUserId);
-  if (!chosen || !hasMatchingUser(chosen, authUserId)) return { conversation: chosen };
-  const twins = (await otherShortIdMatches(ctx, ref, chosen)).filter((c) => hasMatchingUser(c, authUserId));
-  if (!twins.length) return { conversation: chosen };
-  const named = await nameTwins(ctx, ref, [chosen, ...twins]);
-  return { conversation: null, error: `${ref.trim()} names ${named.length} of your sessions: ${named.join(", ")}. Pass the one you mean by its longer ref, or leave --session off inside that session.` };
+  const ambiguous = await ambiguousCallerRef(ctx, ref, (c) => hasMatchingUser(c, authUserId));
+  if (ambiguous) return { conversation: null, error: ambiguous };
+  return { conversation: await conversationOfSessionRef(ctx, ref, authUserId) };
 };
 
 // Sessions that share the short id `ref`, each by a ref that reaches it and a label (its title), for a refusal to

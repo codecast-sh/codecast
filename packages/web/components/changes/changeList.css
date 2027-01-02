@@ -1,0 +1,93 @@
+/* /changes (docs/architecture/changes.md CH13). The tones are the lifecycle's; every size, color and radius is the
+   theme's. The list is a container, so a narrow pane lays out as a phone does. */
+.chl-col { width: 100%; max-width: 1040px; margin: 0 auto; padding: 12px 20px 48px; }
+.chl { container-type: inline-size; display: flex; flex-direction: column; gap: 18px; color: var(--sol-text); }
+.chl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 32px; margin-bottom: 14px; }
+.chl-head h1 { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-read); font-weight: 650; color: var(--sol-text); }
+.chl-head h1 svg { width: 16px; height: 16px; color: var(--sol-text-muted); }
+.chl-head .chl-filters { margin-left: auto; }
+.chl-note { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-meta); color: var(--sol-text-muted); }
+.chl-note svg { flex: none; width: 13px; height: 13px; }
+.chl-note button { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; border-radius: 6px; transition: background-color 120ms ease, color 120ms ease; }
+.chl-note button:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-text-dim) 10%, transparent); }
+
+/* The filters: words with a chevron, lit while they narrow the list. One row at any width: a long name is cut first. */
+.chl-filters { display: flex; align-items: center; gap: 14px; min-width: 0; max-width: 100%; }
+.chl-filters > * { flex: none; }
+.chl-filters > :has(> select) { flex: 0 1 auto; min-width: 0; max-width: 220px; }
+/* As wide as the value it shows, so the chevron stays beside it. */
+.chl-filters select { field-sizing: content; min-width: 0; padding-right: 16px; text-overflow: ellipsis; }
+.chl-filters select[data-on] { color: var(--sol-text); font-weight: 600; }
+.chl-mine, .chl-clear { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; border-radius: 6px; font-size: var(--fs-meta); color: var(--sol-text-muted); transition: background-color 120ms ease, color 120ms ease; }
+.chl-mine { padding: 0 9px; }
+.chl-clear { width: 26px; }
+.chl-mine svg, .chl-clear svg { width: 13px; height: 13px; }
+:is(.chl-mine, .chl-clear):hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-text-dim) 10%, transparent); }
+.chl-mine[aria-pressed="true"] { color: var(--sol-text); font-weight: 600; background: color-mix(in srgb, var(--sol-text-dim) 18%, transparent); }
+:is(.chl-mine, .chl-clear, .chl-fold, .chl-more, .chl-task, .chl-writer, .chl-note button):focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 1px; }
+
+/* A group. */
+.chl-group { --chl: var(--sol-text-muted); min-width: 0; }
+.chl-group[data-tone="blue"] { --chl: var(--sol-blue); }
+.chl-group[data-tone="yellow"] { --chl: var(--sol-yellow); }
+.chl-group[data-tone="green"] { --chl: var(--sol-green); }
+.chl-group[data-tone="dim"] { --chl: var(--sol-text-dim); }
+.chl-group-h { margin: 0; font-size: var(--fs-meta); }
+.chl-fold { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; margin-left: -4px; padding: 0 8px 0 4px; border-radius: 6px; font-weight: 600; color: var(--sol-text-muted); }
+.chl-fold:hover { color: var(--sol-text); }
+.chl-fold > i { width: 7px; height: 7px; border-radius: 999px; background: var(--chl); }
+.chl-chevron { width: 13px; height: 13px; color: var(--sol-text-dim); transition: transform 140ms ease; }
+.chl-fold[aria-expanded="true"] .chl-chevron { transform: rotate(90deg); }
+.chl-count { font-weight: 500; color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.chl-rows { list-style: none; margin: 4px 0 0; padding: 0; }
+.chl-rows:empty { display: none; }
+.chl-more { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; min-height: 30px; margin-top: 2px; border-radius: 6px; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.chl-more:hover:not(:disabled) { color: var(--sol-text); background: color-mix(in srgb, var(--sol-text-dim) 8%, transparent); }
+.chl-more svg { width: 14px; height: 14px; }
+.chl-more[data-change-more="failed"] { color: var(--sol-red); }
+
+/* A row: glyph, title over its facts, state, face, age. The title's link covers it. The state has a column of its own
+   width, so the tracks run down the list on one edge and a long detail never takes the title's room. */
+.chl { --chl-state: 244px; --chl-face: 18px; }
+.chl[data-faceless] { --chl-face: 0px; }
+.chl-row { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr) minmax(0, var(--chl-state)) var(--chl-face) 56px; grid-template-areas: "glyph title state face when" ". meta state face when"; column-gap: 10px; row-gap: 2px; align-items: center; padding: 8px 10px; border-radius: 6px; }
+/* A line of its own between two rows: an inset shadow followed the row's round corners. */
+.chl-row + .chl-row::before { content: ""; position: absolute; top: 0; left: 10px; right: 10px; height: 1px; background: color-mix(in srgb, var(--sol-border) 32%, transparent); }
+.chl-rows > .chl-row { transition: background-color 120ms ease; }
+.chl-rows > .chl-row:has(> a.chl-title):hover { background: color-mix(in srgb, var(--sol-text-dim) 7%, transparent); }
+.chl-row:has(.chl-title:focus-visible) { outline: 2px solid var(--sol-blue); outline-offset: -2px; background: color-mix(in srgb, var(--sol-text-dim) 7%, transparent); }
+.chl-glyph { grid-area: glyph; width: 14px; height: 14px; color: var(--sol-text-dim); }
+.chl-title { grid-area: title; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-ui); font-weight: 500; color: var(--sol-text); text-decoration: none; outline: none; }
+a.chl-title::after { content: ""; position: absolute; inset: 0; }
+.chl-row[data-tone="dim"] .chl-title { color: var(--sol-text-muted); }
+.chl-meta { grid-area: meta; min-width: 0; display: flex; align-items: baseline; gap: 10px; overflow: hidden; white-space: nowrap; font-size: var(--fs-meta); color: var(--sol-text-dim); }
+.chl-meta:empty { display: none; }
+.chl-num, .chl-task { flex: none; font-variant-numeric: tabular-nums; }
+.chl-task { position: relative; z-index: 1; color: inherit; text-decoration: none; }
+.chl-task:hover { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
+.chl-repo { flex: none; color: var(--sol-text-muted); }
+.chl-branch, .chl-place { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chl-branch { font-family: var(--font-mono); }
+.chl-sha { flex: none; font-family: var(--font-mono); }
+.chl-writer { position: relative; z-index: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: inherit; text-decoration: none; }
+.chl-writer:hover { color: var(--sol-text); text-decoration: underline; text-underline-offset: 2px; }
+.chl-writer > svg { display: inline-block; width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; }
+.chl-writer[data-state="working"] > svg { color: var(--sol-yellow); }
+.chl-state { grid-area: state; display: flex; min-width: 0; max-width: 100%; font-size: var(--fs-ui); }
+.chl-now { position: relative; z-index: 1; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; text-decoration: none; }
+.chl-face { grid-area: face; display: inline-flex; }
+.chl-when { grid-area: when; justify-self: end; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chl-cold .chl-row { min-height: 54px; }
+.chl-cold-title { grid-area: title; }
+.chl-cold-meta { grid-area: meta; width: 30%; height: 10px; }
+.chl-cold-state { width: 92px; height: 10px; }
+.chl-cold .chl-cold-state { grid-area: state; }
+
+@container (max-width: 760px) { .chl-row { --chl-state: 190px; } }
+/* Narrow: the title takes two lines, the state goes under it and the facts under that. */
+@container (max-width: 560px) {
+  .chl-row { grid-template-columns: 14px minmax(0, 1fr) var(--chl-face) auto; grid-template-areas: "glyph title title title" ". state face when" ". meta meta meta"; align-items: center; row-gap: 4px; }
+  .chl-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+}
+@media (pointer: coarse) { .chl-mine, .chl-clear, .chl-more, .chl-fold, .chl-note button { min-height: 44px; } .chl-clear, .chl-note button { min-width: 44px; } }
+@media (prefers-reduced-motion: reduce) { .chl-rows > .chl-row, .chl-chevron, .chl-mine, .chl-clear, .chl-note button { transition: none; } }

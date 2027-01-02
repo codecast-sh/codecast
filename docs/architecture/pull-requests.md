@@ -244,7 +244,8 @@ Two rules keep the inbound side honest:
   scheduled before the mark existed carries no `chain` and counts as a new
   wake. A retry writes only when the list changed.
 - What the wake prompt lists (`lib/prOutstanding.ts`): line threads whose last
-  word is not the author's or the owner's, and the page's ordinary comments read
+  word is not the author's or the owner's (a line note anyone wrote in codecast
+  counts as the author's, so a teammate's is left out too), and the page's ordinary comments read
   as one conversation. The wake that first lists a page comment stamps it
   (`shepherd_listed_at`); it leaves the list when the author or owner speaks
   after that stamp, and a GitHub edit clears the stamp. The page has no threads,
@@ -348,16 +349,13 @@ it always did and lists the rest of its open ones in `others` (the last opened
 first, which never moves, so a check run rewrites nothing; at most 20: id,
 repository, number, title, state), written in the same patch and
 only when something changed. The cards read them as chips behind a "+N".
-The card is one stored value for every reader of the session, so it is folded
-from what they can all open: a team-visible session lists only that team's
-pull requests (the card's own too, `workspaceForConversation`), a session
-private to its owner lists everything, and a link's viewer gets no card
-(`SHARE_HIDDEN_CONVERSATION_FIELDS`). A private session with another owner
-leaves out what that owner cannot open. A change of readers, of the visibility
-(`patchConversationVisibility`) or of the owners (`syncPrimaryOwnerCache`),
-takes the old card off in the same write and draws it again
-(`redrawPrCard`, `prShepherd.refreshCard`). A rebind draws it again too, for the
-session the pull request left.
+Every line on the card carries its pull request's own team, and a reader is
+shown the lines they may open (`prStatusFor`, `prStatusCargo`, `lib/access.ts`):
+the first of them leads the card, and a reader who may open none has no card. A
+link's viewer has none at all (`lib/shareLinkFields`). Nothing about who reads the
+session is decided when the card is written, so a change of its visibility or of
+its owners needs no redraw. A rebind draws the card again, for the session the
+pull request left.
 
 ## S5. One action layer
 

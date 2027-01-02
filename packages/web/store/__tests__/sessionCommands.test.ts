@@ -3,6 +3,8 @@
 // tick, dispatches its same-named side effect, settles from the echo, and a
 // refusal ends the row failed through the standard dispatch-failure path.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { registerOnDevice, sessionCommandRow } from "@codecast/convex/convex/daemonCommandUtils";
+import { makeFakeDb } from "@codecast/convex/convex/testDb";
 import { useInboxStore } from "../inboxStore";
 import { applyDispatchFailure } from "../../lib/dispatchBinding";
 import {
@@ -112,6 +114,29 @@ test("device move paints its target, dispatches moveSessionToDevice, and narrate
   expect(settled.to_label).toBe("Cloud Mac");
   const status = deviceMoveStatusOf(settled, Object.values(store().sessionCommands) as any, now + 4);
   expect(status.resumed?._id).toBe("resume1");
+});
+
+test("a move that sends the held start instead of a resume counts as moved", () => {
+  const move = { _id: "m", conversation_id: CONV, command: "move_to_device", kind: "move" as const, requested_at: 1_000, executed_at: 1_001, result: "ok", error: null };
+  const start = { ...move, _id: "s", command: "start_session", kind: undefined, requested_at: 1_002, executed_at: 1_003, result: "{}" };
+  expect(deviceMoveStatusOf(move, [move, start] as any, 200_000)).toMatchObject({ resumed: { _id: "s" } });
+});
+
+test("the move header recognizes a held start registered before its daemon report", async () => {
+  dispatchWith(async () => ({ command_id: "start" }));
+  await requestSessionMove(CONV, { device_id: "dest", is_remote: false, label: "Laptop" });
+  const move = only();
+  const db = makeFakeDb({
+    conversations: [{ _id: CONV, owner_device_id: "dest", held_start: "start" }],
+    daemon_commands: [{
+      _id: "start", request_id: move._id, command: "start_session", args: JSON.stringify({ conversation_id: CONV }),
+      created_at: move.requested_at, target_device_id: "dest", waits_for_device: true,
+    }],
+  });
+  await registerOnDevice({ db }, CONV, "dest");
+  store().syncTable("sessionCommands", [sessionCommandRow(await db.get("start"))]);
+  const settled = only();
+  expect(deviceMoveStatusOf(settled, [settled], Date.now())).toMatchObject({ failure: null, resumed: { command_id: "start" } });
 });
 
 test("a refused move ends failed with the server's reason", async () => {

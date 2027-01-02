@@ -15,7 +15,8 @@ import { verifyApiToken } from "./apiTokens";
 import { createDataContext, explicitWorkspace } from "./data";
 import { canAccessConversation } from "./lib/access";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
-import { isHandoffComment } from "./lib/runAgentSessions";
+import { changesOfTask } from "./lib/codeChangeRead";
+import { newestHandoff } from "./lib/taskOwner";
 import { prUrlFromComments } from "./taskEvidence";
 import { normalizeRepository } from "./lib/gitRefs";
 import {
@@ -34,8 +35,6 @@ import {
 // updated_at): a stranded task is one nobody has touched since its handoff,
 // while one touched since may have moved on. The answer says when it capped.
 const IN_REVIEW_CAP = 1000;
-// A thread is read newest first until its newest handoff.
-const COMMENTS_PER_TASK = 500;
 // A task's newest events, and a pull request's (external_events, light rows).
 // A pull request's merge or close is among its own newest events.
 const EVENTS_PER_TASK = 100;
@@ -60,15 +59,6 @@ async function recentTeamRepositories(ctx: { db: any }, viewerId: Id<"users">, t
     if (repos.size >= TEAM_REPOS_CAP || ++scanned >= TEAM_EVENTS_SCANNED) break;
   }
   return [...repos];
-}
-
-async function newestHandoff(ctx: { db: any }, taskId: Id<"tasks">) {
-  let read = 0;
-  for await (const c of ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", taskId)).order("desc")) {
-    if (isHandoffComment(c)) return c;
-    if (++read >= COMMENTS_PER_TASK) break;
-  }
-  return null;
 }
 
 // The events that set a pull request's state. A review, check or push after a
@@ -194,7 +184,9 @@ export async function strandedRows(ctx: { db: any }, scope: Scope, now: number, 
     const handoff = await newestHandoff(ctx, task._id);
     if (!handoff || now - handoff.created_at < days * 86_400_000) continue;
     const runs = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(RUNS_PER_TASK);
-    const landings = [task.landed, ...runs.map((r: any) => r.merge)].filter(Boolean).map((l: any) => ({ at: l.at, sha: l.sha }));
+    // A change of its lands by any route, a run with no task included (docs/architecture/changes.md CH9).
+    const landed = (await changesOfTask(ctx, task._id)).flatMap((c) => (c.landed_at && c.landed_sha ? [{ at: c.landed_at, sha: c.landed_sha }] : []));
+    const landings = [...[task.landed, ...runs.map((r: any) => r.merge)].filter(Boolean).map((l: any) => ({ at: l.at, sha: l.sha })), ...landed];
     const linked = await linkedPullRequests(ctx, task._id, readable, prRowById);
     if (task.landed?.repository) linked.repos.add(task.landed.repository);
     const refs = handoffPrRefs(handoff.text, prUrlFromComments([handoff]));

@@ -48,11 +48,11 @@
 //   cast flow run change            # this session's own edits
 //   cast flow run change --task ct-N
 digraph change {
-  graph [kind="line", label="Ship", description="Pull request, CI beside an independent review, merge on green, deploy (a repository that ships straight to main: its check, the review, its ship command); the session fixes what they find, and you are asked only if it edits CI", takes="task,branch", goal="$task_title", on_failure=stop, fix="brief"]
+  graph [kind="line", label="Ship", description="Pull request, CI beside an independent review, merge on green, deploy (a repository that ships straight to main: its check, the review, its ship command); the session fixes what they find, and you are asked only if it edits CI", takes="change,branch", goal="$task_title", on_failure=stop, fix="brief"]
   rankdir=LR
   start [shape=Mdiamond]
   pr [label="PR", shape=parallelogram, timeout=600,
-    script="cast flow pr --branch \"$branch\" --base \"$default_branch\" --dir \"$run_dir\" --title \"$task_title\" --body \"Opened by the change flow for $task_id.\""]
+    script="cast flow pr --branch \"$branch\" --base \"$default_branch\" --dir \"$run_dir\" --title \"$task_title\" --body \"Opened by the change flow for $run_ref.\""]
   // A branch that dies fails the fan-out, which goes on to Verdicts (joined's failure edge): Verdicts asks again for what
   // never came, CI or the review.
   checks [label="CI and review", shape=component]
@@ -66,8 +66,8 @@ digraph change {
   verdicts [label="Verdicts", shape=parallelogram, timeout=60, fold=true, script="cast flow verdicts --dir \"$run_dir\" --review \"$review.json\""]
   // On success stdout is merge.json alone, so the run reads $merge.json.sha; a merge with no sha on main refuses (exit 2).
   // Its timeout is its 40 minutes in line for the repository's lease (exit 4 past them) and the hour the merge takes.
-  // Still in line, it runs again in the place it kept, three times at most (free visits: merge -> merge).
-  merge [label="Merge", shape=parallelogram, timeout=6000, max_free_visits=3,
+  // Still in line, it runs again in the place it kept, for up to a day in all (free visits: merge -> merge).
+  merge [label="Merge", shape=parallelogram, timeout=6000, max_free_visits=36,
     script="d=\"$run_dir\"; rm -f \"$d/merge.json\"; cast flow merge --pr \"$pr.json.number\" --branch \"$branch\" --dir \"$d\" > \"$d/merge.out\" 2> \"$d/merge.log\"; code=$?; if [ \"$code\" -eq 0 ]; then cat \"$d/merge.log\" \"$d/merge.out\" >&2; cat \"$d/merge.json\" || exit 2; else cat \"$d/merge.out\" \"$d/merge.log\"; fi; exit \"$code\""]
   // Someone pushed to the branch after this round pushed it: a new round reviews what is there, three times at most.
   moved [label="Branch moved", shape=parallelogram, timeout=60, script="echo \"$verdicts.json.why\""]
@@ -81,7 +81,7 @@ digraph change {
   // CI cannot vouch for a change to CI itself: the card the person answers asks that (Verdicts' card: the CI files, and
   // on a second ask what changed in them since the approval), then the reviewer's own question, which its note answers.
   ci_card [label="Why a person", shape=parallelogram, timeout=120,
-    script="cast task comment \"$task_id\" \"This change edits CI, so CI can't vouch for it: a person decides whether it ships.\" -t review >/dev/null; printf '%s\\n' \"Every change to CI goes to a person before it merges: that is this flow's rule, since CI cannot vouch for a change to itself.\" \"$verdicts.json.card\" \"**The reviewer's question:** $review_question\""]
+    script="cast flow note \"This change edits CI, so CI can't vouch for it: a person decides whether it ships.\" -t review >/dev/null; printf '%s\\n' \"Every change to CI goes to a person before it merges: that is this flow's rule, since CI cannot vouch for a change to itself.\" \"$verdicts.json.card\" \"**The reviewer's question:** $review_question\""]
   // A question typed at the approval card goes to its presenter, which carries the reviewer's note. A person's Ship holds
   // for the task's later rounds and runs until a person answers otherwise, a change of the task merges, or the change
   // edits a CI file the approved one did not (Verdicts, from the server's record: convex lib/ciApproval.ts).
@@ -100,7 +100,7 @@ digraph change {
     prompt="@change/conflict.md"]
 
   // An exit marked shared="<breakage>" is a stop of the pipeline every change goes through, not of this change: the
-  // same breakage on two changes is one incident for @release (convex flowStops.ts), whichever exit said it. Main
+  // same breakage on two changes is one incident for whoever's change caused it (convex flowStops.ts), whichever exit said it. Main
   // moving and a long line for the lease are congestion, not breakage: unmarked, each is the change's own to resume.
   nopr      [shape=Msquare, label="No pull request", stop="$pr.output"]
   rejected  [shape=Msquare, label="Rejected", stop="The reviewer rejected the change: $verdicts.json.why"]
@@ -111,23 +111,23 @@ digraph change {
   // same branch; resume="pr" says so to an incident that resumes the run. The resume comes before the station's own
   // words, which may be long (a stop keeps its first 1000 characters). Every other stop is the change's to fix, and a
   // fresh run (Ship again) follows the fix.
-  verdictless [shape=Msquare, label="No verdicts", machine=true, whole_stop=true, resume="pr", stop="Verdicts could not read the round. The change is not at fault: resume this run at PR (`cast workflow resume $task_id --at pr`) to run CI and a fresh review on the same change once that is fixed. Verdicts said: $verdicts.output"]
-  unreviewed [shape=Msquare, label="Review never finished", machine=true, whole_stop=true, resume="pr", stop="The review never finished, also when asked again. The change is not at fault: resume this run at PR (`cast workflow resume $task_id --at pr`) to run CI and a fresh review on the same change. What stopped it: $last_error"]
-  noci      [shape=Msquare, label="CI never reported", machine=true, whole_stop=true, resume="pr", shared="no_ci", stop="CI never reported on the pushed head, also after running it again. The change is not at fault: resume this run at PR (`cast workflow resume $task_id --at pr`) to run CI and a fresh review on the same change once GitHub runs CI on pull requests again. What CI said: $verdicts.json.why"]
-  moving    [shape=Msquare, label="Main keeps moving", whole_stop=true, resume="pr", stop="Main keeps moving under this change: CI ran again 3 times and main moved again each time. When main is quieter, resume this run at PR (`cast workflow resume $task_id --at pr`) to run CI and a fresh review on the same change. Merge said: $merge.output"]
-  in_line   [shape=Msquare, label="Still in line", machine=true, whole_stop=true, resume="pr", stop="The merge waited its turns in line for the repository's lease, and the line is still long. The change is not at fault: resume this run at PR (`cast workflow resume $task_id --at pr`) to run CI and a fresh review on the same change once the line is shorter. Merge said: $merge.output"]
+  verdictless [shape=Msquare, label="No verdicts", machine=true, whole_stop=true, resume="pr", stop="Verdicts could not read the round. The change is not at fault: resume this run at PR (`cast workflow resume $run_ref --at pr`) to run CI and a fresh review on the same change once that is fixed. Verdicts said: $verdicts.output"]
+  unreviewed [shape=Msquare, label="Review never finished", machine=true, whole_stop=true, resume="pr", stop="The review never finished, also when asked again. The change is not at fault: resume this run at PR (`cast workflow resume $run_ref --at pr`) to run CI and a fresh review on the same change. What stopped it: $last_error"]
+  noci      [shape=Msquare, label="CI never reported", machine=true, whole_stop=true, resume="pr", shared="no_ci", stop="CI never reported on the pushed head, also after running it again. The change is not at fault: resume this run at PR (`cast workflow resume $run_ref --at pr`) to run CI and a fresh review on the same change once GitHub runs CI on pull requests again. What CI said: $verdicts.json.why"]
+  moving    [shape=Msquare, label="Main keeps moving", whole_stop=true, resume="pr", stop="Main keeps moving under this change: CI ran again 3 times and main moved again each time. When main is quieter, resume this run at PR (`cast workflow resume $run_ref --at pr`) to run CI and a fresh review on the same change. Merge said: $merge.output"]
+  in_line   [shape=Msquare, label="Still in line", machine=true, whole_stop=true, resume="pr", stop="The merge waited its turns in line for the repository's lease, and the line is still long. The change is not at fault: resume this run at PR (`cast workflow resume $run_ref --at pr`) to run CI and a fresh review on the same change once the line is shorter. Merge said: $merge.output"]
   lost      [shape=Msquare, label="Pull request lost", stop="$retest.output"]
   moving_branch [shape=Msquare, label="Branch keeps moving", stop="The branch keeps moving: 3 pushes during review or CI, and a 4th: $verdicts.json.why"]
-  mainred   [shape=Msquare, label="Main stayed red", whole_stop=true, resume="pr", shared="main_red", stop="Main's CI did not go green while this change waited for it, so the change's failures could not be told from main's. Once main is green, resume this run at PR (`cast workflow resume $task_id --at pr`) to run CI and a fresh review on the same change. $wait_main.output"]
-  mainred_again [shape=Msquare, label="Main stayed red", whole_stop=true, resume="pr", shared="main_red", stop="Main CI went red under this change again after two waits for it, so the change's failures could not be told from main's. Once main is green, resume this run at PR (`cast workflow resume $task_id --at pr`) to run CI and a fresh review on the same change. What CI said: $verdicts.json.why"]
+  mainred   [shape=Msquare, label="Main stayed red", whole_stop=true, resume="pr", shared="main_red", stop="Main's CI did not go green while this change waited for it, so the change's failures could not be told from main's. Once main is green, resume this run at PR (`cast workflow resume $run_ref --at pr`) to run CI and a fresh review on the same change. $wait_main.output"]
+  mainred_again [shape=Msquare, label="Main stayed red", whole_stop=true, resume="pr", shared="main_red", stop="Main CI went red under this change again after two waits for it, so the change's failures could not be told from main's. Once main is green, resume this run at PR (`cast workflow resume $run_ref --at pr`) to run CI and a fresh review on the same change. What CI said: $verdicts.json.why"]
   unrebased [shape=Msquare, label="Not onto main", stop="$onto_main.output"]
   nobody    [shape=Msquare, label="Needs a person", stop="This change edits CI, so CI can't vouch for it, and no session is behind the run to take it to a person."]
   dropped   [shape=Msquare, label="Dropped", stop="$stop_reason"]
   // The decide segment's presenter posted no card (it failed, or found nothing a person must decide): the flow's own
-  // asking is at fault, not the change, so it goes to the flow's machine owner.
+  // asking is at fault, not the change, so it is a machine stop, told to the run's owner.
   unasked   [shape=Msquare, label="Nobody asked", machine=true, whole_stop=true, stop="$stop_reason"]
   unshipped [shape=Msquare, label="Not merged", stop="$merge.output"]
-  // A role's hand whose role keeps its merge off (a Release Captain's, by design): the role merges the change itself.
+  // A role's hand whose role keeps its merge off: the role merges the change itself.
   // Not a stop: the server records that merge and completes the run at Live once deploys carry it (deployCarries.ts).
   handed    [shape=Msquare, label="Handed to its role", keep_subject=true]
 
@@ -184,7 +184,7 @@ digraph change {
   merge -> fix_conflict [condition="outcome = failure and merge.exit_code = 1 and (merge.output contains \" conflicts with \" or merge.output contains \"rebuild the change on\") and change_conversation", label="conflict"]
   merge -> retest       [condition="outcome = failure and merge.exit_code = 3 and retest.visits < 3", label="retest"]
   merge -> moving       [condition="outcome = failure and merge.exit_code = 3", label="main keeps moving"]
-  merge -> merge        [condition="outcome = failure and merge.exit_code = 4 and merge.free.visits < 3", label="still in line", free_visit="merge"]
+  merge -> merge        [condition="outcome = failure and merge.exit_code = 4 and merge.free.visits < 36", label="still in line", free_visit="merge"]
   merge -> in_line      [condition="outcome = failure and merge.exit_code = 4", label="line still long"]
   merge -> handed       [condition="outcome = failure and merge.exit_code = 5", label="the role merges"]
   merge -> unshipped    [label="not merged"]
@@ -216,6 +216,9 @@ digraph change {
   direct_revise -> direct_check
   land -> direct_deploy [condition="outcome = success"]
   land -> direct_conflict [condition="outcome = failure and land.exit = conflict and change_conversation", label="conflicts with main"]
+  // No verdict covers the commit Land would put there (its exit 8, line/ship.sh): the branch is reviewed again. The
+  // Rebase station's visits end a run that keeps coming back here.
+  land -> direct_review [condition="outcome = failure and land.exit = unreviewed", label="not reviewed as it stands"]
   land -> direct_ci_red [condition="outcome = failure and land.exit = unshipped and land__ship.exit_code = 7 and change_conversation", label="CI red on the landing"]
   direct_conflict -> direct_check
   direct_ci_red -> direct_check

@@ -67,6 +67,7 @@ describe("the chokepoint is the only counting reader of the synced view keys", (
       ["hooks/useSyncOrgWaiting.ts", "feeder mount gate: the org waiting feed subscribes only under Everyone, counts nothing"],
       ["components/GlobalSessionPanel.tsx", "chokepoint memo dep + the scope toggle write"],
       ["components/FleetBoard.tsx", "chokepoint memo dep"],
+      ["components/WorkbenchSection.tsx", "layout drift check: compares live and saved scope, counts nothing"],
       ["hooks/usePriorityModels.ts", "chokepoint memo dep: placement re-runs when the scope moves"],
       ["lib/instantSessionSearch.ts", "chokepoint memo dep: scope only re-runs the memo, the rows come from instantSessionRows"],
       ["store/workbench.ts", "WORKBENCH_VIEW_KEYS: a layout copies the value whole, counts nothing"],

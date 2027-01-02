@@ -13,7 +13,7 @@ import { learnHostDeviceId } from "./prepare.js";
 import { resolveCastInvocation } from "../castInvocation.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { agentSpawnPath } from "../agentSpawnPath.js";
-import { withMirrorLock } from "./mirror/apply.js";
+import { withMirrorLock } from "./mirror/lock.js";
 
 /** Run `fn` holding the laptop's autoscale lock (waits up to a whole placement). */
 export function withAutoscaleLock<T>(fn: () => Promise<T>): Promise<T> {

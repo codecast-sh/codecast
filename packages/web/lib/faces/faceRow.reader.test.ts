@@ -1,6 +1,6 @@
 // The face row's shared reader (readFaceRow) and its input signature, and the
 // DM unread line a face carries. The model itself is tested in faceRow.test.ts.
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
 import { dmUnreadOf } from "./faceDmUnread";
 import { faceRowInputSig, isInCall, readFaceRow, resetFaceRow } from "./faceRow";
@@ -9,7 +9,10 @@ import { FIXTURE_TEAM, withTeamRoster } from "../../test-helpers/teamRoster";
 import { stampRoster } from "../activeTeam";
 
 describe("the shared reader", () => {
+  // The row is derived anew on every clock tick, so the clock stands still: two reads on each side of a tick are two rows.
+  afterEach(() => { setSystemTime(); });
   beforeEach(() => {
+    setSystemTime(new Date(NOW));
     resetFaceRow();
     useInboxStore.setState({
       currentUser: { _id: ME, name: "Me" },

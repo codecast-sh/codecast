@@ -215,6 +215,12 @@ export function paintedRow(s: PaintState, shortId: string): PriorityRow | undefi
   return (lookup(s.priorities, shortId) as PriorityRow | undefined) ?? detailOf(s, shortId)?.base;
 }
 
+/** Its orchestrator's start: the priority names the session at once, so its goal line offers Discuss, never a second Start. One it already has stands. */
+export function paintOrchestratorStart(s: PaintState, shortId: string, session: string): void {
+  const row = paintedRow(s, shortId);
+  if (row?.mine && !row.session_id) row.session_id = session;
+}
+
 /** A move on a priority the list does not hold (the phone opens one page): its own rank steps, as the server's echo will say. */
 export function paintDetachedMove(row: PriorityRow, to: PriorityMove): void {
   if (row.status !== "active" || row.rank == null) return;
@@ -498,7 +504,7 @@ export function prioritySig(r: PriorityRow): string {
   const sessions = r.sessions.map((s) => `${s.short_id}:${s.title}`).join(",");
   const items = (r.items ?? []).map(itemSig).join(",");
   const calls = (r.call_items ?? []).map((c) => `${c.call}.${c.item}`).join(",");
-  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, r.counts.finished, r.counts.in_flight, r.session_run ? 1 : 0, r.done_when, r.goal_brief, r.check_at, r.progress ? `${r.progress.pct}.${r.progress.confidence}.${r.progress.at}` : "", sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
+  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, r.counts.critical_done, r.counts.critical_total, r.counts.finished, r.counts.in_flight, r.session_run ? 1 : 0, r.session_id, r.done_when, r.goal_brief, r.check_at, r.progress ? `${r.progress.pct}.${r.progress.confidence}.${r.progress.at}` : "", sessions, items, r.items_partial ? 1 : 0, r.items_cut ? 1 : 0, calls].join("|");
 }
 
 /** The person's controls, as the page hands them to its rows. */

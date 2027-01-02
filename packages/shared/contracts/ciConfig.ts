@@ -48,9 +48,10 @@ export type CiSecretConfig = {
   /**
    * A GitHub App installation token minted per job from the app's key (which itself never reaches a job). It reaches
    * the run's own repository unless `repositories` names others in the installation, with the app's permissions
-   * unless `permissions` narrows them (GitHub's names: `{ contents = "write" }`).
+   * unless `permissions` narrows them (GitHub's names: `{ contents = "write" }`). `given` names a variable: when an
+   * unsandboxed run is started with a token in it, the job gets that one, and the key is not read.
    */
-  github_app?: { id: number; installation: number; key_secret: string; repositories?: string[]; permissions?: Record<string, string> };
+  github_app?: { id: number; installation: number; key_secret: string; repositories?: string[]; permissions?: Record<string, string>; given?: string };
   /** The jobs that get its real value. */
   jobs: string[];
   /** Not a secret (a region, a client id): never masked. */
@@ -204,6 +205,7 @@ export function parseCiConfig(raw: unknown): { config: CiConfig } | { problems: 
     need(app === undefined || (Number.isInteger(app.id) && Number.isInteger(app.installation) && typeof app.key_secret === "string"), `secrets.${name}.github_app needs id, installation and key_secret`);
     need(app?.repositories === undefined || (Array.isArray(app.repositories) && app.repositories.length > 0 && app.repositories.every((r: unknown) => typeof r === "string" && /^[\w.-]+$/.test(r))), `secrets.${name}.github_app.repositories lists repository names in the installation, without the owner`);
     need(app?.permissions === undefined || (app.permissions && typeof app.permissions === "object" && Object.values(app.permissions).every((p) => p === "read" || p === "write" || p === "admin")), `secrets.${name}.github_app.permissions maps GitHub permission names to read, write or admin`);
+    need(app?.given === undefined || ENV_NAME.test(app.given), `secrets.${name}.github_app.given must be a variable name`);
     need(!(app && s?.vault), `secrets.${name}: vault and github_app are two sources; pick one`);
     secrets[name] = { jobs: s?.jobs ?? [], ...(s?.vault ? { vault: s.vault } : {}), ...(app ? { github_app: app } : {}), ...(s?.public ? { public: true } : {}) };
   }

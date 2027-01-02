@@ -1,5 +1,5 @@
 // What the stable context reads from the server and the checkout, one function
-// per read, each answering null (or "") when it fails. stableContext.ts puts
+// per read, each answering null (or "") when it fails, but for fetchOrgWhere, which throws. stableContext.ts puts
 // them together, caches them and renders the text.
 
 import path from "path";
@@ -9,19 +9,21 @@ import { formatModGuide } from "./mods/guide.js";
 import type { PushedPoolRow } from "./workflow/flowPool.js";
 
 /**
- * Where the session sits in the org (shared/contracts/orgWhere), or null when the read fails. `cwd` is the session's
+ * Where the session sits in the org (shared/contracts/orgWhere), or null when the server has nothing to say of it.
+ * Throws when there is no answer, so a caller never takes an outage for an empty one. `cwd` is the session's
  * folder: before its row has synced, the folder's rules say which org it is in, never the person's active team.
  */
-export async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string, cwd?: string): Promise<OrgWhere | null> {
+export async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string, cwd?: string, timeoutMs = 15_000): Promise<OrgWhere | null> {
   const response = await fetch(`${siteUrl}/cli/org/where`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api_token: apiToken, session, ...(cwd ? { cwd } : {}) }),
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  if (!response.ok) return null;
+  if (!response.ok) throw new Error(`org/where answered HTTP ${response.status}`);
   const where = (await response.json()) as OrgWhere | null;
-  return Array.isArray(where?.roles) ? where : null;
+  if (where && !Array.isArray(where.roles)) throw new Error("org/where answered in a shape this cast does not know");
+  return where;
 }
 
 /**

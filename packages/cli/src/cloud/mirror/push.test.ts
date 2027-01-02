@@ -8,9 +8,10 @@ import type { MirrorStamp } from "./apply";
 import { MIRROR_RECEIVER_CAPABILITIES, SAFE_RECEIVER_VERSION, unsafeReceiver } from "./receiver";
 import { MIRROR_MAGIC, buildMirrorBundle, parseMirrorBundle, type BuiltBundle } from "./bundle";
 import {
-  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readLocalStamps, readRemoteMirrorStamp, resetBuildCache, runMirrorTick,
-  writeLocalStamps, type BuildHomeMirrorOptions, type LocalMirrorStamps, type MirrorDeps, type MirrorPushOutcome,
+  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readRemoteMirrorStamp, resetBuildCache, runMirrorTick,
+  type BuildHomeMirrorOptions, type MirrorDeps, type MirrorPushOutcome,
 } from "./push";
+import { readLocalStamps, writeLocalStamps, type LocalMirrorStamps } from "./laptopStamps";
 
 let dir: string;
 let savedEnv: NodeJS.ProcessEnv;
@@ -511,6 +512,11 @@ describe("mirrorForPrepare", () => {
     await expect(mirrorForPrepare(host, "i-1", () => {}, { config: { user_id: "u" }, mirror: failed })).rejects.toThrow("e: EACCES");
     const unprov = (async () => ({ pushed: false, reason: "unprovisioned", changed: 0 })) as any;
     await expect(mirrorForPrepare(host, "i-1", () => {}, { config: { user_id: "u" }, mirror: unprov })).rejects.toThrow("cast hosts provision i-1");
+    // Another machine of the person's set this host's settings, or a pause holds them: they stay, and the session starts.
+    const other = (async () => ({ pushed: false, reason: "other_device", changed: 0 })) as any;
+    expect(await mirrorForPrepare(host, "i-1", () => {}, { config: { user_id: "u" }, mirror: other })).toContain("agent settings kept as they are on i-1");
+    const stranger = (async () => ({ pushed: false, reason: "other_user", changed: 0 })) as any;
+    await expect(mirrorForPrepare(host, "i-1", () => {}, { config: { user_id: "u" }, mirror: stranger })).rejects.toThrow("other_user");
     const inStep = (async () => ({ pushed: false, skipped: "in step", changed: 0, hash: "abcdef0123" })) as any;
     expect(await mirrorForPrepare(host, "i-1", () => {}, { config: { user_id: "u" }, mirror: inStep })).toBe("config mirror in step (abcdef01)");
   });

@@ -3,10 +3,11 @@
 // Exit 2 says this machine could not judge the change (line-profile.md LP4): no
 // test database, a missing tool. That stop is the machine's, not the change's.
 // A repository that names no check command has nothing to check with, and says so.
+// It takes one of the machine's places for check rounds, so further runs there wait in line (flows.md, Machine slots).
 digraph check {
   graph [kind="segment", label="Check", description="The project's check command on the change", takes="branch"]
   start [shape=Mdiamond]
-  verify [label="Verify", shape=parallelogram, timeout=3600,
+  verify [label="Verify", shape=parallelogram, timeout=3600, machine_slot="change_checks",
     script="cmd=$line.commands.check; [ -n \"$cmd\" ] || { echo \"this repository names no check command\"; exit 1; }; wt=\"$(cast ws path $worktree)\"; [ -n \"$wt\" ] && cd \"$wt\" && bash -c \"$cmd\""]
   passed [shape=Msquare, label="Passed"]
   failed [shape=Msquare, label="Checks failed", stop="The project's check failed on the change: $verify.summary"]

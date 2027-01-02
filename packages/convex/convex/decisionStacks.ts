@@ -20,12 +20,18 @@ import { nextShortId } from "./counters";
 import type { Doc, Id } from "./_generated/dataModel";
 import { liveRoleByHandle, userCanAccessRole, userCanAdminRole, type ScopedSeat } from "./lib/orgAccess";
 import { OPEN_CATEGORIES } from "./lib/decisionCategory";
-import { findDecision, findStack, finalizeAnswer, answerRefusal, refreshHolder, activeGrantFor, GRANT_TTL_MS } from "./sessionDecisions";
+import { findDecision, findStack, finalizeAnswer, answerRefusal, refreshHolder, GRANT_TTL_MS } from "./sessionDecisions";
+import { activeGrantFor, stackActsOn } from "./lib/stackAuthority";
+import { stackableBy } from "./lib/decisionAccess";
 import { currentDecisions } from "./lib/superseded";
 import { isPriorityCard, priorityCardVisibleTo, PRIORITY_CARD_HANDOFF_REFUSED } from "./lib/priorityCardAccess";
 
 type Ctx = { db: any };
 type StackRow = Doc<"decision_stacks">;
+
+// Giving a stack to a role writes grants, so it takes a signed-in person, as a card's own grant does
+// (sessionDecisions.grant): every agent session holds its host's token, and a role's host may delegate to it.
+const delegateNeedsPerson = (ref: string) => ({ error: `Only a signed-in person gives a stack to a role: on its page, https://codecast.sh/decisions/stacks${ref ? `/${ref}` : ""}` });
 
 function seatOf(stack: StackRow): ScopedSeat {
   return { host_user_id: stack.owner_user_id, scope_user_id: stack.scope_user_id, team_id: stack.team_id };
@@ -201,6 +207,7 @@ export const createStack = mutation({
     const userId = await authUser(ctx, args.api_token);
     if (!userId) return { error: "Unauthorized" };
     const { api_token: _t, ...rest } = args;
+    if (_t && (args.delegate || args.policy?.delegate_role_id)) return delegateNeedsPerson("");
     return createStackCore(ctx, userId, rest);
   },
 });
@@ -214,8 +221,7 @@ export async function addToStackCore(ctx: Ctx, userId: Id<"users">, stackRef: st
   if (!row) return { error: `Decision not found: ${decisionRef}` };
   // A stack's delegate role and policies would take it from its person (lib/priorityCardAccess, the rule).
   if (isPriorityCard(row)) return { error: PRIORITY_CARD_HANDOFF_REFUSED };
-  const people = (row.asked_user_ids ?? [row.user_id]).map(String);
-  if (!people.includes(String(userId)) && row.user_id.toString() !== userId.toString()) {
+  if (!stackableBy(row).some((id) => String(id) === String(userId))) {
     return { error: "Only a person the decision was asked of can add it to a stack" };
   }
   if (row.stack_id && row.stack_id !== stack._id) {
@@ -332,6 +338,7 @@ export const setStackPolicy = mutation({
     const found = await accessibleStack(ctx, userId, args.stack, true);
     if ("error" in found) return found;
     const { stack } = found;
+    if (args.api_token && args.delegate) return delegateNeedsPerson(stack.short_id);
     const now = Date.now();
     const policy = { ...stack.policy };
     if (args.clear_auto_default) policy.auto_default_after_ms = undefined;
@@ -456,7 +463,7 @@ export async function applyAutoDefaultsCore(ctx: Ctx, now: number): Promise<{ an
       // The deadline counts from when the decision joined the stack, not from
       // the ask: an old advisory added to a fresh stack still gets its window.
       const since = Math.max(m.created_at, (m as any).stack_joined_at ?? 0);
-      if (since + ms > now) continue;
+      if (since + ms > now || !(await stackActsOn(ctx, stack, m))) continue;
       const by = { kind: "policy" as const, id: `stack:${stack._id}` };
       // A hosted assistant's question waits for its owner, an Ask first one for a person (answerRefusal).
       if (await answerRefusal(ctx, m, by)) continue;

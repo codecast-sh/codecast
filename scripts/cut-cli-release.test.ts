@@ -19,7 +19,7 @@ const git = (cwd: string, ...args: string[]) => {
  * pass came on a rerun after a failed first attempt, which GitHub's `--status success` filter leaves out. Every
  * other commit has a failed run.
  */
-function world(opts: { versions: string[]; tags?: Record<number, string>; busyPolls?: number; green?: (poll: number) => number[]; reruns?: number[]; unfinished?: number[]; latest?: (shas: string[]) => object }) {
+function world(opts: { versions: string[]; tags?: Record<number, string>; busyPolls?: number; green?: (poll: number) => number[]; reruns?: number[]; unfinished?: number[]; codecast?: Record<number, object>; githubOff?: boolean; latest?: (shas: string[]) => object }) {
   const root = mkdtempSync(join(tmpdir(), "cut-cli-"));
   dirs.push(root);
   const repo = join(root, "repo");
@@ -50,8 +50,9 @@ function world(opts: { versions: string[]; tags?: Record<number, string>; busyPo
       return { databaseId: 1000 + i, headSha, status: open ? "queued" : "completed", conclusion: open ? "" : passed.includes(i) ? "success" : "failure", rerun: (opts.reruns ?? []).includes(i) };
     });
     runs.forEach((r, i) => writeFileSync(join(greenDir, `jobs-${poll}-${r.databaseId}`), JSON.stringify({ jobs: [{ name: "computer-macos", conclusion: "" }, { name: "verify", conclusion: passed.includes(i) ? "success" : "" }] })));
-    writeFileSync(join(greenDir, String(poll)), JSON.stringify(runs.reverse()));
+    writeFileSync(join(greenDir, String(poll)), JSON.stringify(opts.githubOff ? [] : runs.reverse()));
   }
+  shas.forEach((sha, i) => writeFileSync(join(greenDir, `statuses-${sha}`), JSON.stringify(opts.codecast?.[i] ? [{ context: "codecast/codecast-ci", creator: { login: "codecast-sh[bot]" }, ...opts.codecast[i] }] : [])));
   const log = join(root, "log");
   const stub = (name: string, body: string) => {
     writeFileSync(join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${log}\n${body}\n`);
@@ -68,6 +69,7 @@ if [[ "$1 $2" == "run list" && "$*" == *ci.yml* ]]; then
   if [[ "$*" == *"--status success"* ]]; then runs=$(jq -c '[.[] | select(.conclusion == "success" and (.rerun | not))]' <<<"$runs"); fi
   if [[ "$*" == *"-q "* ]]; then jq -r '.[].headSha' <<<"$runs"; else jq -c 'map(del(.rerun))' <<<"$runs"; fi
 fi
+if [[ "$1" == "api" && "$2" == */statuses* ]]; then id=\${2#*/commits/}; cat ${greenDir}/statuses-\${id%%/*}; fi
 if [[ "$1 $2" == "run view" ]]; then
   n=$(cat ${root}/ci 2>/dev/null || echo 1)
   cat ${greenDir}/jobs-$(( n - 1 < 19 ? n - 1 : 19 ))-$3
@@ -130,6 +132,18 @@ describe("the cli send (ct-102056)", () => {
     const r = w.run({ CAST_DEPLOY_SHA: w.shas[1], CAST_DEPLOY_ID: "dp-9" });
     expect(r.code).toBe(0);
     expect(cutOf(r.calls)).toBe(w.shas[2]);
+  });
+
+  test("with no CI on GitHub, the newest commit codecast CI passed is cut; a superseded or untriggered one is not", () => {
+    const w = world({ versions: ["1.0.1", "1.0.1", "1.0.1", "1.0.1"], githubOff: true, codecast: { 1: { state: "success" }, 2: { state: "error" }, 3: { state: "success", description: "not triggered: no CI job runs for this change" } } });
+    const r = w.run({ CAST_DEPLOY_SHA: w.shas[0], CAST_DEPLOY_ID: "dp-9" });
+    expect(r.code).toBe(0);
+    expect(cutOf(r.calls)).toBe(w.shas[1]);
+  });
+
+  test("codecast CI's failure outranks GitHub's pass, and a status someone else posted counts for nothing", () => {
+    const w = world({ versions: ["1.0.1", "1.0.1", "1.0.1"], green: () => [0, 2], codecast: { 1: { state: "success", creator: { login: "someone" } }, 2: { state: "failure" } } });
+    expect(cutOf(w.run().calls)).toBe(w.shas[0]);
   });
 
   test("a commit whose CI passed only on a rerun counts as green", () => {

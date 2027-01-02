@@ -283,12 +283,12 @@ describe("conversation inverses", () => {
 
   describe("Move to workspace", () => {
     const OTHER = "o".repeat(32);
-    beforeEach(() => useInboxStore.setState({ teams: [{ _id: TEAM, name: "Society Library" }, { _id: OTHER, name: "Union" }] } as any));
+    beforeEach(() => useInboxStore.setState({ teams: [{ _id: TEAM, name: "Harbor Library" }, { _id: OTHER, name: "Union" }] } as any));
 
     it("a Personal session moved into a team is shared with it at once; blind undo takes it back to Personal", async () => {
       seed({ is_private: true, team_visibility: "private" });
       s().moveSessionToWorkspace(CONV, TEAM);
-      expect(label()).toBe("Moved “Auth fix” to Society Library");
+      expect(label()).toBe("Moved “Auth fix” to Harbor Library");
       expect(s().conversations[CONV]).toMatchObject({ is_private: false, team_id: TEAM });
       expect(s().conversations[CONV].team_visibility).toBeUndefined();
       expect(getUndoHistory().items[0]?.confirm).toBeUndefined();
@@ -604,6 +604,23 @@ describe("triggers", () => {
     expect(undo).toEqual([["editTrigger", [TR, { prompt: "digest", title: "Nightly digest", mode: "propose", agent_type: "claude", project_path: "", schedule_type: "recurring", interval_ms: 3_600_000 }]]]);
     expect(label()).toBe("Edited “Nightly digest”");
     expect(s().agentTasks[TR]).toMatchObject({ prompt: "digest", title: "Nightly digest", interval_ms: 3_600_000 });
+  });
+
+  it("editTrigger that changes the agent and takes its pin off brings both back, and a profile pin the same", async () => {
+    useInboxStore.setState({
+      agentTasks: { [TR]: { _id: TR, title: "Sweep", prompt: "p", mode: "apply", agent_type: "claude", cc_account: "work", status: "scheduled", schedule_type: "recurring", interval_ms: 3_600_000, run_at: 10 } },
+      foreignTriggers: {},
+    } as any);
+    const undo = await undoOfSettled(() => s().editTrigger(TR, { agent_type: "codex", cc_account: "" }));
+    expect(undo).toEqual([["editTrigger", [TR, { agent_type: "claude", cc_account: "work" }]]]);
+    expect(s().agentTasks[TR]).toMatchObject({ agent_type: "claude", cc_account: "work" });
+    useInboxStore.setState({ agentTasks: { [TR]: { ...s().agentTasks[TR], cc_account: undefined, claude_profile: "claude-go" } } } as any);
+    _resetUndoStacks();
+    const forward = s().editTrigger(TR, { claude_profile: "" });
+    expect(forward).toBe(true);
+    expect(s().agentTasks[TR].claude_profile).toBeUndefined();
+    expect(undoEntry(getUndoHistory().items[0]!.id)).toBe(true);
+    expect(s().agentTasks[TR].claude_profile).toBe("claude-go");
   });
 
   it("editTrigger from recurring to an event goes back to the cadence", async () => {

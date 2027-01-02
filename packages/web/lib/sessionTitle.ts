@@ -6,11 +6,29 @@
 import { useInboxStore } from "../store/inboxStore";
 import { LRUCache } from "./lruCache";
 
+const shortTitlesByCollection = new WeakMap<object, Map<string, string>>();
 const titlesByCollection = new WeakMap<object, LRUCache<string, string | null>>();
 
 export function resolveSessionTitle(shortId: string): string | null {
   const s = useInboxStore.getState();
   for (const coll of [s.sessions, s.conversations] as Record<string, { title?: string }>[]) {
+    // Wire tags use seven-character IDs. A transcript can name many senders;
+    // index that common prefix once rather than enumerate the table per sender.
+    if (shortId.length === 7) {
+      let shortTitles = shortTitlesByCollection.get(coll);
+      if (!shortTitles) {
+        shortTitles = new Map();
+        for (const id in coll) {
+          const title = coll[id].title;
+          const prefix = id.slice(0, 7);
+          if (title && !shortTitles.has(prefix)) shortTitles.set(prefix, title);
+        }
+        shortTitlesByCollection.set(coll, shortTitles);
+      }
+      const title = shortTitles.get(shortId);
+      if (title !== undefined) return title;
+      continue;
+    }
     let titles = titlesByCollection.get(coll);
     if (!titles) titlesByCollection.set(coll, titles = new LRUCache(512));
     const cached = titles.get(shortId);

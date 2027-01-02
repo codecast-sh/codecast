@@ -57,6 +57,10 @@ import {
 import { query, action, internalAction, internalMutation, internalQuery } from "./functions";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { signStateWith, verifyStateWith } from "./lib/hmac";
+import { openOr, readyToSeal, sealOr } from "./lib/sealed";
+import { orKeyServiceError } from "./lib/keyService";
+import { googlePlace } from "./lib/sealedPlaces";
+import { readUnder } from "./lib/previousSecret";
 import { sha256Hex } from "./lib/hash";
 import { convexSiteUrl, webBaseUrl } from "./lib/slackOAuth";
 import {
@@ -193,15 +197,16 @@ export type GoogleReturnPath = (typeof GOOGLE_RETURN_PATHS)[number];
 export function googleReturnPath(raw: unknown): GoogleReturnPath | undefined {
   return (GOOGLE_RETURN_PATHS as readonly unknown[]).includes(raw) ? (raw as GoogleReturnPath) : undefined;
 }
-
 // How long a freshly-stored connection may sit unconfirmed before the confirm
 // token dies. Generous enough for a slow page load, short enough that a
 // relayed-but-never-confirmed grant doesn't linger.
 const CONFIRM_TTL_MS = 15 * 60 * 1000;
+/** The setting that holds the client secret: it signs the login state, and stored tokens are encrypted under it. */
+export const GOOGLE_SECRET_ENV = "GOOGLE_OAUTH_CLIENT_SECRET";
 
-function googleEnv(): { clientId: string; clientSecret: string } | null {
+export function googleEnv(): { clientId: string; clientSecret: string } | null {
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+  const clientSecret = process.env[GOOGLE_SECRET_ENV];
   if (!clientId || !clientSecret) return null;
   return { clientId, clientSecret };
 }
@@ -243,13 +248,12 @@ export function googleAuthorizeUrl(state: string, scopes: string[]): string {
 // AES-256-GCM under a key HKDF-derived from the OAuth client secret, reusing
 // the exact cipher/KDF parameters of the provider-key contract
 // (@codecast/shared/contracts/providerKeyCrypto.ts) with a domain-separating
-// info string. Consequence to know: rotating GOOGLE_OAUTH_CLIENT_SECRET
-// orphans stored ciphertexts — users reconnect (Google would also invalidate
-// the tokens' client binding on rotation, so nothing extra is lost).
-
-const REFRESH_TOKEN_HKDF_INFO = "codecast-google-refresh-token-v1";
+// info string. Replacing the client secret without reconnecting: keep the old
+// one as GOOGLE_OAUTH_CLIENT_SECRET_PREVIOUS until connectionKeyRotation has
+// moved what is stored (docs/architecture/vault.md "Replacing an app's
+// secret"). Changed on its own, it makes every stored sign-in unreadable.
+export const REFRESH_TOKEN_HKDF_INFO = "codecast-google-refresh-token-v1";
 const REFRESH_TOKEN_ENC_VERSION = "v1";
-
 /** In slices: spreading a whole Vault secret (up to 512 KB) into one call overflows the stack. */
 function b64(bytes: Uint8Array): string {
   let bin = "";
@@ -320,6 +324,9 @@ export async function decryptRefreshToken(
     return null; // wrong key (rotated secret) or corrupt ciphertext
   }
 }
+
+/** Decrypt what was stored under the secret in the setting `name`, or under its previous one while it is being replaced. */
+export const decryptUnder = (enc: string, name: string, info?: string): Promise<string | null> => readUnder(name, (secret) => decryptRefreshToken(enc, secret, info));
 
 // ── Confirm-token plumbing ──────────────────────────────────────────────────
 // The confirm token is a random secret that exists only in the redirect the
@@ -400,11 +407,10 @@ export const getConnectUrl = action({
 export const callbackHandler = async (ctx: any, request: Request): Promise<Response> => {
   const env = googleEnv();
   if (!env) return new Response(NOT_CONFIGURED, { status: 503 });
-
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
-  const st = state ? await verifyStateWith(env.clientSecret, state) : null;
+  const st = state ? await readUnder(GOOGLE_SECRET_ENV, (secret) => verifyStateWith(secret, state)) : null;
   // Only a verified state may pick the landing page; anything else lands on
   // the settings page.
   const landing = `${webBaseUrl()}${googleReturnPath(st?.return_to) ?? GOOGLE_RETURN_PATHS[0]}`;
@@ -451,17 +457,15 @@ export const callbackHandler = async (ctx: any, request: Request): Promise<Respo
     /* handled below */
   }
   if (!email) return errorRedirect("profile_failed");
-
   // Encrypt BEFORE anything is handed to the mutation — the plaintext refresh
   // token never crosses into db-writing code.
   const refreshTokenEnc = tok.refresh_token
-    ? await encryptRefreshToken(String(tok.refresh_token), env.clientSecret)
+    ? await orKeyServiceError(() => sealOr(ctx, String(tok.refresh_token), googlePlace(st.user_id, email!, "refresh_token_enc"), () => encryptRefreshToken(String(tok.refresh_token), env.clientSecret)))
     : undefined;
-
+  if (typeof refreshTokenEnc === "object") return errorRedirect("store_failed");
   // Minted per callback; only its hash is stored, and only this redirect ever
   // carries the token itself (module header: the relay defense).
   const confirmToken = b64url(crypto.getRandomValues(new Uint8Array(32)));
-
   const stored = await ctx.runMutation(internalApi.googleOAuth.storeConnection, {
     user_id: st.user_id,
     email,
@@ -559,30 +563,26 @@ export const finishConfirm = internalMutation({
   handler: async (
     ctx,
     args,
-  ): Promise<{ ok: boolean; error?: string; revoke_enc?: string }> => {
+  ): Promise<{ ok: boolean; error?: string; revoke_enc?: string; revoke_place?: ReturnType<typeof googlePlace> }> => {
     const rowId = (ctx.db as any).normalizeId("google_installations", args.installation_id);
     const row = rowId ? await ctx.db.get(rowId) : null;
     if (!row) return { ok: false, error: "no_such_installation" };
     const r = row as any;
     // Already confirmed — a re-clicked link is a no-op, not an error.
     if (!r.pending_confirm_hash) return { ok: true };
-    if (typeof r.pending_expires_at === "number" && Date.now() > r.pending_expires_at) {
-      // Expired pending rows are dead weight AND a live grant on the user's
-      // Google account — delete here, revoke upstream (via the action).
-      await ctx.db.delete(rowId);
-      return { ok: false, error: "expired", revoke_enc: r.refresh_token_enc };
-    }
-    if (r.pending_confirm_hash !== args.token_hash) {
-      // Wrong token, e.g. guessed. The row stays pending — the browser holding
-      // the real token may still confirm.
+    const expired = typeof r.pending_expires_at === "number" && Date.now() > r.pending_expires_at;
+    if (!expired && r.pending_confirm_hash !== args.token_hash) {
+      // A guessed token cannot destroy a grant the real browser can still confirm.
       return { ok: false, error: "bad_token" };
     }
-    if (r.scope_user_id.toString() !== args.user_id) {
-      // The relay, caught: the consenting browser's signed-in user is NOT the
-      // user the state named. The row binds the confirmer's Gmail to someone
-      // else's account — destroy it and revoke the grant.
+    if (expired || r.scope_user_id.toString() !== args.user_id) {
+      // Expired or relayed to a different user. Revoke only the pending row's grant.
       await ctx.db.delete(rowId);
-      return { ok: false, error: "wrong_account", revoke_enc: r.refresh_token_enc };
+      return {
+        ok: false, error: expired ? "expired" : "wrong_account",
+        revoke_enc: r.refresh_token_enc,
+        revoke_place: googlePlace(r.scope_user_id, r.email, "refresh_token_enc"),
+      };
     }
     await (ctx.db as any).patch(rowId, {
       pending_confirm_hash: undefined,
@@ -611,7 +611,8 @@ export const confirmConnection = action({
       token_hash: await sha256Hex(args.confirm_token),
     });
     if (res.revoke_enc) {
-      const refreshToken = await decryptRefreshToken(res.revoke_enc, env.clientSecret);
+      const revokeEnc = res.revoke_enc;
+      const refreshToken = await openOr(revokeEnc, res.revoke_place, () => decryptUnder(revokeEnc, GOOGLE_SECRET_ENV)).catch(() => null);
       if (refreshToken) await revokeAtGoogle(refreshToken);
     }
     if (res.ok) return { ok: true };
@@ -671,7 +672,7 @@ export const getOwnedConnection = internalQuery({
     installation_id: v.string(),
     include_pending: v.optional(v.boolean()),
   },
-  handler: async (ctx, args): Promise<(RefreshRow & { _id: string }) | null> => {
+  handler: async (ctx, args): Promise<(RefreshRow & { _id: string; user_id: string; email: string; refresh_token_enc: string }) | null> => {
     const userId = args.user_id ?? (await getAuthenticatedUserId(ctx, args.api_token));
     if (!userId) return null;
     const rowId = (ctx.db as any).normalizeId("google_installations", args.installation_id);
@@ -680,6 +681,8 @@ export const getOwnedConnection = internalQuery({
     if (row.pending_confirm_hash && !args.include_pending) return null;
     return {
       _id: rowId.toString(),
+      user_id: String(row.scope_user_id),
+      email: row.email,
       refresh_token_enc: row.refresh_token_enc,
       access_token_enc: row.access_token_enc,
       access_expires_at: row.access_expires_at,
@@ -752,7 +755,8 @@ export const disconnect = action({
       include_pending: true,
     });
     if (!conn) return { ok: false, error: "no_such_installation" };
-    const refreshToken = await decryptRefreshToken(conn.refresh_token_enc, env.clientSecret);
+    // Best effort like the revoke itself: the row goes even when the key service is away.
+    const refreshToken = await openOr(conn.refresh_token_enc, googlePlace(conn.user_id, conn.email, "refresh_token_enc"), () => decryptUnder(conn.refresh_token_enc, GOOGLE_SECRET_ENV)).catch(() => null);
     if (refreshToken) await revokeAtGoogle(refreshToken);
     await ctx.runMutation(internalApi.googleOAuth.deleteConnection, {
       installation_id: args.installation_id,
@@ -770,15 +774,21 @@ async function refreshConnection(
   force: boolean | undefined,
   errors: { noConnection: string; undecryptable: string; reconnect: string },
 ) {
+  let of = { user_id: "", email: "" };
   return await singleFlightRefresh({
     provider: "Google",
-    read: () => ctx.runQuery(internalApi.googleOAuth.getOwnedConnection, read),
+    read: async () => {
+      const row = await ctx.runQuery(internalApi.googleOAuth.getOwnedConnection, read);
+      if (row) of = row;
+      return row;
+    },
     claim: (installation_id, expected_enc, now) =>
       ctx.runMutation(internalApi.googleOAuth.claimRefresh, { installation_id, expected_enc, now }),
     write: (installation_id, outcome) =>
       ctx.runMutation(internalApi.googleOAuth.writeRefreshOutcome, { installation_id, ...outcome }),
-    decrypt: (enc) => decryptRefreshToken(enc, env.clientSecret),
-    encrypt: (plain) => encryptRefreshToken(plain, env.clientSecret),
+    decrypt: (enc, field) => openOr(enc, googlePlace(of.user_id, of.email, field), () => decryptUnder(enc, GOOGLE_SECRET_ENV)),
+    encrypt: (plain, field) => sealOr(ctx, plain, googlePlace(of.user_id, of.email, field), () => encryptRefreshToken(plain, env.clientSecret)),
+    ready: () => readyToSeal(ctx, googlePlace(of.user_id, of.email, "access_token_enc").scope),
     request: async (refreshToken) => {
       const resp = await fetch(GOOGLE_TOKEN_URL, {
         method: "POST",

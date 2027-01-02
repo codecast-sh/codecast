@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { autoSwitchCheck, reclassifyParkedApiErrorFlags, requestAccountSwitch, reviveAuthBlockedOnRemotes, throttleContinueCheck } from "./accountSwitch";
 import { onFreshApiErrorPark } from "./lib/apiErrorPark";
-import { AUTO_SWITCH_CODEX_CONTINUE_KEY, AUTO_SWITCH_CONTINUE_KEY, authRestartAttemptKey, resetCreditAttemptKey } from "./ccAccountsShared";
+import { AUTO_SWITCH_CONTINUE_KEY, authRestartAttemptKey } from "./ccAccountsShared";
 import { blockedKindsForAgent } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner } from "./inboxFilters";
 import { fixture } from "./accountSwitch.recovery.testkit";
@@ -104,8 +104,11 @@ describe("auth recovery through the backend handler", () => {
       f.conversation("conversations_dismissed", "auth", { inbox_dismissed_at: f.now }),
       f.conversation("conversations_sub", "auth", { is_subagent: true, runs_in_parent: true }),
       f.conversation("conversations_codex", "auth", { agent_type: "codex" }));
-    expect(await f.run()).toEqual({ acted: "nothing_blocked", dismissed: 1 });
+    // The signed-out Codex session waits for its own account, and gets no Claude restart.
+    expect(await f.run()).toMatchObject({ acted: "exhausted" });
+    expect(f.tables.conversations.find((c) => c._id === "conversations_sub")!.pending_api_error).toBe(false);
     expect(f.tables.daemon_commands).toHaveLength(0);
+    expect(f.tables.pending_messages).toHaveLength(0);
   });
 
   test("remote credential recovery handles a fleet without remote devices", async () => {
@@ -134,150 +137,6 @@ describe("auth recovery through the backend handler", () => {
     expect(f.tables.daemon_commands).toHaveLength(1);
     expect(f.tables.daemon_commands[0]).toMatchObject({ command: "switch_account", target_device_id: "remote" });
     expect(JSON.parse(f.tables.daemon_commands[0].args)).toMatchObject({ conversation_ids: ["conversations_remote"], continue_blocked: true });
-  });
-});
-
-// ct-49676. Before this, isBlockedConversation admitted a codex row only for a
-// safety banner, so a Codex session parked on its plan limit never reached
-// autoSwitchCheck at all: no continue, no reset-credit redeem, nothing. These
-// drive the real handler to prove the park now arrives AND that it is decided
-// against Codex's own account rather than the Claude one sitting next to it.
-describe("Codex limit parks through the backend handler", () => {
-  function codexFixture(opts: { credit?: number; optIn?: boolean; codexResetsIn?: number } = {}) {
-    const f = fixture();
-    (f.device as any).codex_accounts = {
-      active_email: "codex@example.com",
-      active_since: f.now - 600_000,
-      profiles: [{
-        name: "codex-a",
-        email: "codex@example.com",
-        usage: {
-          fetched_at: f.now - 1_000,
-          // Read off the fixture's own clock: a time taken apart from it can land a millisecond later.
-          session: { percent: 100, resets_at: f.now + (opts.codexResetsIn ?? 3_600_000) },
-          ...(opts.credit ? { reset_credits: { available: opts.credit } } : {}),
-        },
-      }],
-    } as any;
-    if (opts.optIn) (f.device as any).settings = { codex_reset_credit_auto: true };
-    // A codex session never carries `cc_account`: the daemon gates that pin on
-    // agentType "claude", so a plain continue always reaches it.
-    const park = (id = "conversations_codex") =>
-      f.conversation(id, "limit", { agent_type: "codex", cc_account: undefined });
-    return { ...f, park };
-  }
-  const commandArgs = (f: any) => f.tables.daemon_commands.map((c: any) => JSON.parse(c.args));
-
-  test("a parked Codex row reaches the loop instead of falling out as 'nothing blocked'", async () => {
-    const f = codexFixture();
-    f.tables.conversations.push(f.park());
-    const res = await f.run();
-    // The park is SEEN: the loop decided about it (its window is pegged and
-    // there is nothing else to try) rather than reporting nothing blocked.
-    expect(res).toMatchObject({ acted: "exhausted" });
-    expect((res as any).next_check_at).toBe(f.now + 3_600_000 + 2 * 60_000); // Codex's reset, not Claude's
-    expect(f.tables.daemon_commands).toHaveLength(0);
-  });
-
-  test("the reset credit is offered only with the opt-in on", async () => {
-    const off = codexFixture({ credit: 2 });
-    off.tables.conversations.push(off.park());
-    expect(await off.run()).toMatchObject({ acted: "exhausted" });
-    expect(off.tables.daemon_commands).toHaveLength(0);
-
-    const on = codexFixture({ credit: 2, optIn: true });
-    const park = on.park();
-    on.tables.conversations.push(park);
-    expect(await on.run()).toMatchObject({ acted: "redeem_reset_credit", profile: "codex-a", conversations: 1 });
-    expect(commandArgs(on)[0]).toMatchObject({
-      codex_reset_credit: { profile: "codex-a" },
-      conversation_ids: [park._id],
-      continue_blocked: true,
-    });
-    expect(on.device.cc_auto_switch_state.attempts).toContainEqual({ profile: resetCreditAttemptKey("codex-a"), at: expect.any(Number) });
-    // Once per park: a redeem still settling must not trigger a second one.
-    expect(await on.run()).toEqual({ acted: "cooldown" });
-    expect(on.tables.daemon_commands).toHaveLength(1);
-  });
-
-  test("a Codex park never spends a Claude account — a Claude swap cannot reach it", async () => {
-    const f = codexFixture();
-    f.device.cc_auto_switch = true;
-    f.device.cc_accounts.profiles.push({
-      name: "spare", email: "spare@example.com", token: { expires_at: f.now + 86_400_000 },
-      usage: { fetched_at: f.now, session: { percent: 4, resets_at: f.now + 3_600_000 } },
-    } as any);
-    f.tables.conversations.push(f.park());
-    expect(await f.run()).toMatchObject({ acted: "exhausted" });
-    // The idle Claude account with 4% used is right there and must stay put.
-    expect(commandArgs(f).some((a: any) => a.profile === "spare")).toBe(false);
-    expect(f.tables.daemon_commands).toHaveLength(0);
-  });
-
-  test("the free continue reads CODEX's window, not the healthy Claude one beside it", async () => {
-    // Claude's account has headroom the whole time; only the codex window
-    // moving is allowed to un-park a codex session. Continuing on Claude's
-    // meter would send it straight back into its own spent window.
-    const pegged = codexFixture();
-    pegged.device.cc_accounts.profiles[0].usage = { fetched_at: pegged.now, session: { percent: 5, resets_at: pegged.now + 3_600_000 } } as any;
-    pegged.tables.conversations.push(pegged.park());
-    expect(await pegged.run()).toMatchObject({ acted: "exhausted" });
-    expect(pegged.db._inserted.filter((i: any) => i.table === "pending_messages")).toHaveLength(0);
-
-    // Same machine, codex's own window has now rolled: continue for free.
-    const rolled = codexFixture({ codexResetsIn: -10_000 });
-    const park = rolled.park();
-    rolled.tables.conversations.push(park);
-    expect(await rolled.run()).toMatchObject({ acted: "codex_continue", conversations: 1 });
-    const sent = rolled.db._inserted.filter((i: any) => i.table === "pending_messages");
-    expect(sent.map((i: any) => i.doc.conversation_id)).toEqual([park._id]);
-    expect(sent[0].doc.content).toBe("continue");
-    expect(rolled.tables.daemon_commands).toHaveLength(0); // a message, not a restart: codex carries no pin
-  });
-
-  test("the two providers' free continues are independent", async () => {
-    // A Claude continue moments ago must not consume Codex's one free continue.
-    const f = codexFixture({ codexResetsIn: -10_000 });
-    f.device.cc_auto_switch_state = { attempts: [{ profile: AUTO_SWITCH_CONTINUE_KEY, at: f.now }] } as any;
-    f.tables.conversations.push(f.park());
-    expect(await f.run()).toMatchObject({ acted: "codex_continue" });
-    expect(f.device.cc_auto_switch_state.attempts).toContainEqual({ profile: AUTO_SWITCH_CODEX_CONTINUE_KEY, at: expect.any(Number) });
-
-    // And its own key does hold it back, so the codex continue is once per park.
-    const already = codexFixture({ codexResetsIn: -10_000 });
-    already.device.cc_auto_switch_state = { attempts: [{ profile: AUTO_SWITCH_CODEX_CONTINUE_KEY, at: already.now }] } as any;
-    already.tables.conversations.push(already.park());
-    expect(await already.run()).toMatchObject({ acted: "wait" });
-  });
-
-  test("with both parked, the next look is booked on whichever window rolls first", async () => {
-    // Codex resets in 30 minutes, Claude in three hours, and neither can act
-    // yet. Sleeping the Codex park on Claude's clock is the 2026-09-03 "booked
-    // at the wrong account's reset" gap one provider over.
-    const f = codexFixture({ codexResetsIn: 30 * 60_000 });
-    f.device.cc_accounts.profiles[0].usage = { fetched_at: f.now, session: { percent: 100, resets_at: f.now + 3 * 3_600_000 } } as any;
-    f.tables.conversations.push(f.park(), f.conversation("conversations_claude", "limit", { cc_account: undefined }));
-    const res = await f.run();
-    expect(res).toMatchObject({ acted: "exhausted" });
-    expect((res as any).next_check_at).toBe(f.now + 30 * 60_000 + 2 * 60_000);
-    expect(f.tables.daemon_commands).toHaveLength(0);
-  });
-
-  test("a Claude action books the follow-up that comes back for the Codex park", async () => {
-    // Both parked, Claude's window rolled: Claude recovers first (one action
-    // per cooldown), and the Codex rows are already stamped, so nothing else
-    // would ever wake the loop for them.
-    const f = codexFixture();
-    f.device.cc_accounts.profiles[0].usage = { fetched_at: f.now, session: { percent: 100, resets_at: f.now - 5_000 } } as any;
-    f.tables.conversations.push(f.park(), f.conversation("conversations_claude", "limit", { cc_account: undefined }));
-    expect(await f.run()).toMatchObject({ acted: "continue", conversations: 1 });
-    // Only the Claude row was continued.
-    const sent = f.db._inserted.filter((i: any) => i.table === "pending_messages");
-    expect(sent.map((i: any) => i.doc.conversation_id)).toEqual(["conversations_claude"]);
-    expect(f.device.cc_auto_switch_state.last_action_at).toBeGreaterThanOrEqual(f.now);
-    const followUp = f.device.cc_auto_switch_state.last_action_at + 3 * 60_000 + 5_000;
-    expect(f.device.cc_auto_switch_state.next_check_at).toBe(followUp);
-    expect(f.scheduled.some((s) => s.at === followUp)).toBe(true);
   });
 });
 
@@ -631,7 +490,7 @@ describe("staged continue behind a probe after a limit reset", () => {
     );
     f.tables.conversations.push(...rows);
     const sentIds = () => f.db._inserted.filter((i: any) => i.table === "pending_messages").map((i: any) => i.doc.conversation_id);
-    const tick = () => (throttleContinueCheck as any)._handler({ db: f.db, scheduler: f.scheduler }, { user_id: "users_owner" });
+    const tick = (slot?: boolean) => (throttleContinueCheck as any)._handler({ db: f.db, scheduler: f.scheduler }, { user_id: "users_owner", ...(slot ? { slot } : {}) });
     return { ...f, rows, sentIds, tick };
   };
 
@@ -660,7 +519,10 @@ describe("staged continue behind a probe after a limit reset", () => {
     for (const id of ["conversations_l1", "conversations_l2", "conversations_l3"]) {
       f.rows.find((r) => r._id === id)!.pending_api_error = false;
     }
-    expect(await f.tick()).toMatchObject({ acted: "released", continued: 1, remaining: 0 });
+    // A tick outside the line's times sends nothing; the one it booked does.
+    expect(await f.tick()).toMatchObject({ acted: "in_line", remaining: 1 });
+    expect(f.sentIds()).toHaveLength(4);
+    expect(await f.tick(true)).toMatchObject({ acted: "released", continued: 1, remaining: 0 });
     expect(f.sentIds()).toContain("conversations_l4");
     expect(f.device.cc_auto_switch_state.limit_probe).toBeUndefined();
     expect(f.device.cc_auto_switch_state.throttle_check_at).toBeUndefined();

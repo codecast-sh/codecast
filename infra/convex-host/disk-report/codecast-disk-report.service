@@ -1,0 +1,54 @@
+# Sends how full /srv and the root disk are (README.md, "How full the disks are"). Started by the timer beside it.
+[Unit]
+Description=Report free disk space
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/codecast-disk-report/disk-report.py
+# One attempt, and never longer than this. The next one is ten minutes away.
+TimeoutStartSec=30
+TimeoutStopSec=5
+Restart=no
+
+# A user that exists only while this runs, and leaves nothing behind.
+DynamicUser=yes
+User=codecast-disk-report
+
+# Last in line for everything, yet still served on a busy day.
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=1
+CPUQuota=25%
+MemoryMax=100M
+TasksMax=8
+
+# It reads two disk figures. Settings, logs, databases and containers are out of its reach.
+InaccessiblePaths=-/srv/convex -/srv/convex-logtail -/srv/postgres -/srv/pg-backup -/srv/caddy
+InaccessiblePaths=-/etc/caddy -/var/log -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# Names are looked up through this machine's resolver or the network's own; nothing else inside is reachable.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressAllow=127.0.0.53 172.31.0.2
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16

@@ -1,6 +1,6 @@
 import { hasAgentSetupMarker } from "@codecast/shared/contracts";
 import { sameMessageAuthor } from "./messageAuthors";
-import { isAlwaysVisibleToolCall, isHiddenStubMessage, parseCastCommand, stripSystemTags } from "../components/conversation/classify";
+import { isAlwaysVisibleToolCall, isHiddenStubMessage, parseCastCommand, shownContent, stripSystemTags } from "../components/conversation/classify";
 import type { Message, ReceiptEntry, TimelineItem, UserMessageKind } from "../components/conversation/types";
 
 
@@ -19,12 +19,14 @@ export function sentToRef(cmd: { category: string; subcommand: string; args: str
 export type TurnAggregates = ReturnType<typeof buildTurnAggregates>;
 
 /** Turns, receipts and routing for one timeline; see useTimelineTurns. O(n). */
-export function buildTurnAggregates({ timeline, messages, userKindOf, messageAuthors, hasMoreBelow }: {
+export function buildTurnAggregates({ timeline, messages, userKindOf, messageAuthors, hasMoreBelow, passedHeadOf }: {
   timeline: TimelineItem[];
   messages: Message[];
   userKindOf: (msgId: string) => UserMessageKind["kind"] | undefined;
   messageAuthors: Map<string, string | undefined>;
   hasMoreBelow: boolean | undefined;
+  /** Rows folded behind a pass line (buildPassRuns). They belong to no turn and no receipt: the line alone hides them, and opening it shows each one. */
+  passedHeadOf: ReadonlyMap<string, string>;
 }) {
 
     const TURN_BOUNDARY_KINDS = new Set(['normal', 'direct_user', 'command', 'plan', 'session_handoff', 'context_recovery', 'session_message', 'chat_wake', 'agent_switch', 'machine_move', 'session_escalation']);
@@ -75,8 +77,14 @@ export function buildTurnAggregates({ timeline, messages, userKindOf, messageAut
         continue;
       }
       if (msg.role !== 'assistant') continue;
+      const passed = passedHeadOf.has(msg._id);
+      if (passed) {
+        // Tools after the line start a receipt of their own below it, and a later reply's time never counts from a passed wake.
+        ownerId = null;
+        promptAt = null;
+      }
       if (isHiddenStubMessage(msg)) continue;
-      const hasText = !!(msg.content && stripSystemTags(msg.content).trim().length > 0);
+      const hasText = !!stripSystemTags(shownContent(msg) || "").trim();
       const tools = msg.tool_calls ?? [];
       if (curBoundary) {
         const routing = routingOf.get(curBoundary)!;
@@ -87,6 +95,7 @@ export function buildTurnAggregates({ timeline, messages, userKindOf, messageAut
       }
       const hasVisible = hasText || tools.length > 0 || (!!msg.images?.length);
       if (!hasVisible) continue;
+      if (passed) continue;
       if (previousAssistant && !sameMessageAuthor(previousAssistant, msg, messageAuthors)) {
         curKey = null;
         ownerId = null;
@@ -108,9 +117,10 @@ export function buildTurnAggregates({ timeline, messages, userKindOf, messageAut
       }
       const hideable = tools.filter(tc => !isAlwaysVisibleToolCall(tc, setupResults.get(tc.id)));
       const entry: ReceiptEntry = { messageId: msg._id, messageUuid: msg.message_uuid, timestamp: msg.timestamp, tools: hideable };
-      // Segment ownership: a text message opens a new segment and owns its own
-      // tools; a tool-only message folds into the current owner (or becomes one).
-      if (hasText) {
+      // Segment ownership: a message with words or a picture of its own opens a new
+      // segment and owns its own tools; a tool-only message folds into the current
+      // owner (or becomes one).
+      if (hasText || msg.images?.some((img) => !img.tool_use_id)) {
         ownerId = msg._id;
         receiptOf.set(msg._id, hideable.length ? [entry] : []);
       } else if (ownerId) {

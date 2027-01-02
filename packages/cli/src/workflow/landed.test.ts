@@ -1,12 +1,14 @@
 // Land's check (landed.ts): the commit on origin's main that carries a branch,
 // however it landed, and the line that ends Land when nothing did. Real git.
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { landedCommit, landedOrWait, recordMerge, runLanded, type LandedIO } from "./landed";
 
+// A case runs 15 or more git processes, which passed 5 s on a loaded machine.
+setDefaultTimeout(30_000);
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 let dir = "";
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: ENV }).trim();
@@ -283,6 +285,28 @@ test("a branch that merged main in lands with only its own commits' files", asyn
   git(work, "merge", "-q", "--no-edit", "origin/main");
   git(work, "push", "-q", "origin", "HEAD:main");
   expect(await landedCommit(work, "merged-in", "main", { since: start })).toEqual({ sha: git(work, "rev-parse", "HEAD"), files: ["own/b.txt"] });
+});
+
+// Dec 29 (ct-121344): a batch carried the change onto a neighbour's edit of the next line. It was on main with its run's
+// trailer, and Land still said nothing was merged.
+test("a change a batch carried onto a neighbour's edit lands as the commit with its run's trailer", async () => {
+  git(work, "fetch", "-q", "origin", "main");
+  git(work, "checkout", "-q", "-b", "carried", "origin/main");
+  const since = git(work, "rev-parse", "HEAD");
+  write(work, "api/a.ts", "mine\n");
+  git(work, "commit", "-qam", "my change");
+  git(other, "pull", "-q", "--rebase", "origin", "main");
+  write(other, "api/a.ts", "theirs\n");
+  git(other, "commit", "-qam", "a neighbour's");
+  write(other, "api/a.ts", "theirs\nmine\n");
+  git(other, "commit", "-qam", "my change\n\nCodecast-Run: run-carried");
+  const sha = git(other, "rev-parse", "HEAD");
+  expect(await landedCommit(work, "carried", "main", { since, run: "run-carried" })).toBeNull();
+  git(other, "push", "-q", "origin", "HEAD:main");
+  expect(await landedCommit(work, "carried", "main", { since, run: "run-carried" })).toEqual({ sha, files: ["api/a.ts"] });
+  // Another run's trailer proves nothing about this one.
+  expect(await landedCommit(work, "carried", "main", { since, run: "run-other" })).toBeNull();
+  expect(await landedCommit(work, "carried", "main", { since })).toBeNull();
 });
 
 describe("cast flow landed", () => {

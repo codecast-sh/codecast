@@ -6,6 +6,8 @@ import type { SessionPriorityBrief } from "./sessionPriority";
 import { EditRowLite, isValidBlameSha, MIN_SHA_PREFIX, CommitRowLite, pickRowForSha, SUMMARY_MATCH_WINDOW_MS, rankRowsBySummary } from "../blameCore";
 import { checkConversationAccess } from "../privacy";
 import { roleWorkedFor } from "./actor";
+import { leavesNoMemory } from "./searchSelf";
+import { PAGE_BYTES, finderWithin, rowsWithin } from "./commitRows";
 
 export const MAX_SHAS = 500;
 
@@ -55,10 +57,19 @@ export type ResolveCaches = {
   users: Map<string, { name?: string; image?: string }>;
   // Edit rows per file path list, read once for the line and commit matches.
   edits: Map<string, FileEditRow[]>;
+  /** An agent is asking: a session started without memory is not a session it may be told of (lib/noMemory.ts). */
+  leaveOutNoMemory?: boolean;
+  // What is left to read of the rows that hold a sha, which anybody may write.
+  findCommit: ReturnType<typeof finderWithin>;
+  hashRoom: { bytes: number };
 };
 
-export function newResolveCaches(): ResolveCaches {
-  return { conversations: new Map(), users: new Map(), edits: new Map() };
+/** Commit rows sharing a sha's first characters that one lookup reads, and what all of them read together. */
+const HASH_ROWS = 100;
+const HASH_BYTES = 3 * 1024 * 1024;
+
+export function newResolveCaches(leaveOutNoMemory?: boolean): ResolveCaches {
+  return { conversations: new Map(), users: new Map(), edits: new Map(), findCommit: finderWithin(PAGE_BYTES), hashRoom: { bytes: HASH_BYTES }, ...(leaveOutNoMemory ? { leaveOutNoMemory } : {}) };
 }
 
 /**
@@ -72,9 +83,10 @@ export type BlameViewer = Id<"users"> | null;
 export async function accessibleConversation(
   ctx: { db: any },
   viewer: BlameViewer,
-  cache: Map<string, Doc<"conversations"> | null>,
+  caches: Pick<ResolveCaches, "conversations" | "leaveOutNoMemory">,
   conversationId: Id<"conversations">,
 ): Promise<Doc<"conversations"> | null> {
+  const cache = caches.conversations;
   const key = conversationId.toString();
   if (cache.has(key)) return cache.get(key) ?? null;
   const conv = await ctx.db.get(conversationId);
@@ -83,7 +95,7 @@ export async function accessibleConversation(
     if (viewer === null) visible = conv;
     else {
       const access = await checkConversationAccess(ctx, viewer, conv);
-      if (access === "owner" || access === "team") visible = conv;
+      if ((access === "owner" || access === "team") && !(caches.leaveOutNoMemory && leavesNoMemory(conv))) visible = conv;
     }
   }
   cache.set(key, visible);
@@ -133,6 +145,7 @@ export async function resolveCommitSessions(
   viewer: BlameViewer,
   descriptors: CommitDescriptor[],
   caches: ResolveCaches = newResolveCaches(),
+  onCommit?: (row: Doc<"commits">) => void,
 ): Promise<Record<string, ResolvedSession>> {
   const byKey = new Map<string, CommitDescriptor>();
   for (const d of descriptors) byKey.set(d.sha.toLowerCase(), d);
@@ -146,19 +159,16 @@ export async function resolveCommitSessions(
     let via: BlameVia = "trailer";
 
     const trailerId = desc.session ? ctx.db.normalizeId("conversations", desc.session) : null;
-    if (trailerId) conv = await accessibleConversation(ctx, viewer, caches.conversations, trailerId);
+    if (trailerId) conv = await accessibleConversation(ctx, viewer, caches, trailerId);
 
     if (!conv) {
       via = "commit";
-      const named = await ctx.db
-        .query("commits")
-        .withIndex("by_sha", (q: any) => q.eq("sha", sha))
-        .collect();
-      for (const row of named) {
-        if (!row.conversation_id) continue;
-        conv = await accessibleConversation(ctx, viewer, caches.conversations, row.conversation_id);
-        if (conv) break;
-      }
+      const named: AsyncIterable<Doc<"commits">> = ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha));
+      await caches.findCommit(named, async (row) => {
+        onCommit?.(row);
+        if (row.conversation_id) conv = await accessibleConversation(ctx, viewer, caches, row.conversation_id);
+        return !!conv;
+      });
     }
 
     if (!conv) {
@@ -166,15 +176,15 @@ export async function resolveCommitSessions(
       // prefix of `sha` sorts within [sha7, sha]. Same-prefix non-matches can
       // land in the range too; pickRowForSha verifies with startsWith.
       const prefix = sha.slice(0, MIN_SHA_PREFIX);
-      const candidates = await ctx.db
-        .query("file_changes")
-        .withIndex("by_commit_hash", (q: any) =>
-          q.gte("commit_hash", prefix).lte("commit_hash", sha),
-        )
-        .collect();
+      const room = { rows: HASH_ROWS, bytes: caches.hashRoom.bytes };
+      const candidates: any[] = await rowsWithin(
+        ctx.db.query("file_changes").withIndex("by_commit_hash", (q: any) => q.gte("commit_hash", prefix).lte("commit_hash", sha)),
+        room,
+      );
+      caches.hashRoom.bytes = room.bytes;
       const accessible: CommitRowLite[] = [];
       for (const row of candidates) {
-        if (await accessibleConversation(ctx, viewer, caches.conversations, row.conversation_id))
+        if (await accessibleConversation(ctx, viewer, caches, row.conversation_id))
           accessible.push(row);
       }
       const best = pickRowForSha(sha, accessible);
@@ -200,7 +210,7 @@ export async function resolveCommitSessions(
         const candidate = await accessibleConversation(
           ctx,
           viewer,
-          caches.conversations,
+          caches,
           row.conversation_id as Id<"conversations">,
         );
         if (candidate) {

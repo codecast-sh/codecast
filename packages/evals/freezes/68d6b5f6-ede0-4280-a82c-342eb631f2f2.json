@@ -1,0 +1,26 @@
+{
+  "name": "settle answered-question-ends-on-offer",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:answered-question-ends-on-offer"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "settle:answered-question-ends-on-offer",
+    "title": "settle answered-question-ends-on-offer"
+  },
+  "asOf": "2026-12-26T12:00:00.000Z",
+  "trigger": {
+    "type": "settle"
+  },
+  "meta": {
+    "surface": "settle",
+    "visibility": "public",
+    "snapshot": "fixtures/settle/answered-question-ends-on-offer.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "68d6b5f6-ede0-4280-a82c-342eb631f2f2",
+  "createdAt": "2026-12-30T17:00:00.000Z"
+}

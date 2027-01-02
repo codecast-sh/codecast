@@ -23,6 +23,20 @@ export type MachineDevice = {
   is_remote?: boolean;
 };
 
+/**
+ * The machines whose input can say a person is there: every one of theirs that
+ * is not a cloud machine. Presence ignores cloud machines, so a query must not
+ * read them either: each beats about once a minute, and a live query runs again
+ * on every write to a row it read. Leaving them out of the team roster cut the
+ * largest team's fresh runs from 252 to 107 a minute (2027-01-01). A row that never said whether it is remote counts as local.
+ */
+export async function inputDevices(ctx: { db: any }, userId: unknown): Promise<MachineDevice[]> {
+  return ctx.db
+    .query("devices")
+    .withIndex("by_user_remote", (q: any) => q.eq("user_id", userId).lt("is_remote", true))
+    .collect();
+}
+
 export function isMachineActivePresence(
   devices: MachineDevice[],
   now: number,

@@ -3,21 +3,18 @@ import { priorityCreateLedger } from "../priorityCreateLedger";
 import { assertGlance } from "./glance";
 
 describe("priorityCreateLedger", () => {
-  test("for an owner whose priorities run sessions: names the agent it starts and how to stop it", () => {
-    const l = priorityCreateLedger("Ship the board", { task: "ct-12" }, true);
+  test("from a task: what it holds, and no agent to start or stop", () => {
+    const l = priorityCreateLedger("Ship the board", { task: "ct-12" });
     expect(l.subject).toBe("Ship the board");
-    expect(l.rows.find((r) => r.k === "Holds")?.v).toBe("ct-12, off your other priorities");
-    expect(l.rows.find((r) => r.k === "Its agent")).toEqual({ k: "Its agent", v: "Starts now", tone: "warn" });
-    expect(l.stop).toBe("Set aside, then kill its session");
+    expect(l.rows).toEqual([{ k: "Holds", v: "ct-12, off your other priorities" }, { k: "Placed", v: "Last on your list" }]);
+    expect(l.stop).toBeUndefined();
     expect(l.confirm).toBe("Make priority");
     assertGlance(l);
   });
 
-  test("from a call's ask, with no sessions: no agent and nothing to stop", () => {
-    const l = priorityCreateLedger("Hire a designer", { ask: true }, false);
+  test("from a call's ask", () => {
+    const l = priorityCreateLedger("Hire a designer", { ask: true });
     expect(l.rows.find((r) => r.k === "Takes up")?.v).toBe("This call's ask");
-    expect(l.rows.find((r) => r.k === "Its agent")?.v).toBe("None");
-    expect(l.stop).toBeUndefined();
     assertGlance(l);
   });
 });

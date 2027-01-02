@@ -50,7 +50,6 @@ import {
   isCallPanelWindow,
   isElectron,
   sendVoiceCommand,
-  showCallPanel,
   voiceHostElsewhere,
 } from "../desktop";
 import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
@@ -63,6 +62,7 @@ import { watchStall } from "./joinStall";
 import { announceScreenShare } from "./shareBanner";
 import { traceScribeAsk, traceScribeSeat } from "./scribeTrace";
 import { beginSeat, endSeat, isDeliberateRoom, joinSeatOnPurpose } from "./deliberateRoom";
+import { beginAnswer, endAnswer, isAnswering, newSeatPress, seatPressed, seatPressStands } from "./seatPress";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { getMicLevel, startLevelMeter, stopLevelMeter } from "./localMicLevel";
 import { peekOsPermissions, permissionHint, refreshOsPermissions } from "../osPermissions";
@@ -334,6 +334,9 @@ export type JoinOpts = {
    *  the team, its record kept to the people in it. Only a join that opens an
    *  empty room starts a huddle, so it means nothing anywhere else. */
   private?: boolean;
+  /** The person asked to leave the call they are on for this room (a face card
+   *  naming a teammate elsewhere), so the host does not hold them to it. */
+  switchRoom?: boolean;
 };
 
 /**
@@ -451,6 +454,7 @@ const retryJoinHere = (roomKey: string) =>
 async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   if (opts?.intent === "deliberate" && huddleInOtherWindow() && await focusExistingHuddle()) return;
   if (!convex) return opts?.intent === "deliberate" ? failUnready(roomKey, () => joinCallHere(roomKey, { ...opts, micTrack: undefined })) : undefined;
+  if (opts?.intent === "deliberate") seatPressed(roomKey);
   // A person stepping into a room the walkie holds IS the upgrade, whichever
   // button they pressed to do it (bindWalkieUpgrade). Decided before either
   // path below, so the engine's clock is stopped before any await.
@@ -919,9 +923,10 @@ async function yieldRoomToOtherWindow(onOtherDevice: string | null = null): Prom
  *  A leave is a hang-up (the person pressed End) unless `hangup: false` says
  *  the call fell away under them: the server stops a recording the moment
  *  the last teammate hangs up, and gives a fall-away the time to come back
- *  (calls.leaveRoom). */
-export async function leaveCall(roomKey?: string, opts?: { hangup?: boolean }): Promise<void> {
+ *  (calls.leaveRoom). `idle`: the walkie giving back a seat nobody chose. */
+export async function leaveCall(roomKey?: string, opts?: { hangup?: boolean; idle?: boolean }): Promise<void> {
   const hangup = opts?.hangup !== false;
+  if (hangup && !opts?.idle) newSeatPress();
   if (voiceHostElsewhere() && !currentRoomKey) {
     // The host hangs up; this window lets go of the row at the press too.
     noteLeft(roomKey ?? useInboxStore.getState().call.roomKey);
@@ -1308,9 +1313,10 @@ async function startHuddleHere(opts: StartHuddleOpts): Promise<void> {
   ringStubs(opts.roomKey, opts.toUserIds, true);
   try {
     await joinCall(opts.roomKey, { intent: "deliberate", private: opts.private });
-    if (useInboxStore.getState().call.phase !== "connected") {
+    const { phase, roomKey } = useInboxStore.getState().call;
+    if (phase !== "connected" || roomKey !== opts.roomKey) {
       ringStubs(opts.roomKey, opts.toUserIds, false);
-      if (useInboxStore.getState().call.phase === "error") rememberFailedAsk(opts.roomKey, () => startHuddleHere(opts));
+      if (phase === "error" && roomKey === opts.roomKey) rememberFailedAsk(opts.roomKey, () => startHuddleHere(opts));
       return;
     }
     await ringInto(opts.roomKey, opts.toUserIds, opts.anchorTitle, { ringChannel: opts.ringChannel });
@@ -1417,6 +1423,12 @@ export function releaseRing(invite: { _id: unknown }): void {
   st.syncTable("myCalls", { ...cur, incoming: [...(cur.incoming ?? []), invite] });
 }
 
+/** Is this call the person's by their own press: joined, handed over from
+ *  another window, or a ring they are answering? */
+export function callChosen(roomKey: string | null): boolean {
+  return isDeliberateRoom(roomKey) || isAnswering(roomKey);
+}
+
 async function acceptInviteHere(inviteId: string, roomKey: string, again = false): Promise<void> {
   forgetFailedAsk();
   if (huddleInOtherWindow() && await focusExistingHuddle()) return;
@@ -1435,6 +1447,7 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
   // an intent), so a "connecting" painted here would never be painted over.
   const seated = prior.roomKey === roomKey && prior.phase === "connected";
   if (!seated) setCall({ phase: "connecting", roomKey, error: null, errorFix: null, speaking: [] });
+  const press = beginAnswer(roomKey);
   try {
     const res = await convex.mutation(api.calls.respondInvite, {
       invite_id: inviteId,
@@ -1448,7 +1461,9 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
     // whenever the call is genuinely still going; only an empty room ends it.
     // Asked too when the answer is repeated after a failed join: the invite
     // reads accepted by then, whether or not the caller waited.
-    if ((res?.expired || again) && !(await roomStillLive(res?.room_key ?? roomKey))) {
+    const over = (res?.expired || again) && !(await roomStillLive(res?.room_key ?? roomKey));
+    if (!seatPressStands(press)) return;
+    if (over) {
       if (switching) setCall({ ...prior });
       else setCall({ phase: "error", error: CALL_OVER });
       return;
@@ -1464,11 +1479,15 @@ async function acceptInviteHere(inviteId: string, roomKey: string, again = false
     // the mic opens and the camera comes back the way they left it.
     const answered = res?.room_key ?? roomKey;
     await joinCall(answered, { intent: "deliberate" });
-    if (useInboxStore.getState().call.phase === "error") rememberFailedAsk(answered, () => acceptInviteHere(inviteId, answered, true));
+    const { phase, roomKey: at } = useInboxStore.getState().call;
+    if (phase === "error" && at === answered) rememberFailedAsk(answered, () => acceptInviteHere(inviteId, answered, true));
   } catch (err: any) {
+    if (!seatPressStands(press)) return;
     if (switching) return setCall({ ...prior });
     setCall({ phase: "error", error: humanizeConvexError(err, "Could not join the huddle") });
     rememberFailedAsk(roomKey, () => acceptInviteHere(inviteId, roomKey, true));
+  } finally {
+    endAnswer(press);
   }
 }
 
@@ -1572,26 +1591,16 @@ export async function admitKnock(roomKey: string, userId: string): Promise<void>
  * `runVoiceCommand` hands the ones it does not own here). The same functions
  * the remote would have run, minus the forwarding they begin with.
  *
- * A deliberate join for a room OTHER than the one this host is already
- * talking in does what the remote's own join used to do when a huddle lived
- * in another window: it raises the huddle rather than switching rooms under
- * the person mid-sentence.
+ * Whether a join may leave the call the person is on is settled before it gets
+ * here (walkie's `joinMayGo`).
  */
 export async function runCallCommand(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
   switch (cmd) {
-    case "joinCall": {
-      const roomKey = String(a[0]);
-      const opts = (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts;
-      const call = useInboxStore.getState().call;
-      const busy = call.roomKey && call.roomKey !== roomKey && (call.phase === "connected" || call.phase === "connecting");
-      if (opts.intent === "deliberate" && busy && !opts.walkieJoin) {
-        await showCallPanel();
-        return;
-      }
-      return joinCallHere(roomKey, opts);
-    }
+    case "joinCall":
+      return joinCallHere(String(a[0]), (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts);
     case "leaveCall":
+      if (a[1] !== false) newSeatPress();
       return leaveCallHere(typeof a[0] === "string" ? a[0] : undefined, a[1] !== false);
     case "setMuted":
       return setMutedHere(!!a[0], a[1] && typeof a[1] === "object" ? a[1] : undefined);

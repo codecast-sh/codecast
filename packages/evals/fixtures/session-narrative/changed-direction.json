@@ -1,0 +1,92 @@
+{
+ "asOf": "2026-01-15T14:48:00.000Z",
+ "notes": "synthetic session: slow order search, a cache the person turned down, an index instead, and a rollout still going",
+ "snapshot": {
+  "rows": [
+   {
+    "line": 1,
+    "role": "user",
+    "content": "Searching orders in the admin takes forever, support is complaining. Can you make it faster?",
+    "timestamp": 1768485840000
+   },
+   {
+    "line": 2,
+    "role": "assistant",
+    "content": "I timed it on a copy of the shop's data. A search by customer name takes 4.2 seconds at the median. Almost all of it is one query that reads every row of the orders table, because the name is matched in the middle of the text.",
+    "timestamp": 1768486080000
+   },
+   {
+    "line": 3,
+    "role": "assistant",
+    "content": "I'd keep the results of common searches for ten minutes. That brings a repeated search to 0.1 seconds, though the first one stays at 4.2.",
+    "timestamp": 1768486320000
+   },
+   {
+    "line": 4,
+    "role": "user",
+    "content": "no caching. support needs to see an order the second it comes in",
+    "timestamp": 1768486560000
+   },
+   {
+    "line": 5,
+    "role": "assistant",
+    "content": "Understood, no cache. I'll add a text index on the customer name instead, so every search reads the current rows.",
+    "timestamp": 1768486800000
+   },
+   {
+    "line": 6,
+    "role": "assistant",
+    "content": "The index is built on the copy. The median went from 4.2 seconds to 0.18, and a new order shows up in the next search.",
+    "timestamp": 1768487040000,
+    "tool_calls": [
+     {
+      "name": "Bash",
+      "input": "{\"command\": \"git commit -m 'index customer names for order search'\"}"
+     }
+    ]
+   },
+   {
+    "line": 7,
+    "role": "user",
+    "content": "nice. does it also work for phone numbers? they search those all the time",
+    "timestamp": 1768487280000
+   },
+   {
+    "line": 8,
+    "role": "assistant",
+    "content": "Not yet. Phone numbers are stored as typed, with spaces and dashes, so the same number is written several ways and an index on them would miss most. I'd add a column holding only the digits and index that.",
+    "timestamp": 1768487520000
+   },
+   {
+    "line": 9,
+    "role": "user",
+    "content": "yes do that",
+    "timestamp": 1768487760000
+   },
+   {
+    "line": 10,
+    "role": "assistant",
+    "content": "Done on the copy: phone searches take 0.2 seconds and find a number however it was typed. 312 of 48,000 orders have no usable digits, so those can still only be found by name.",
+    "timestamp": 1768488000000
+   },
+   {
+    "line": 11,
+    "role": "assistant",
+    "content": "Building the index on the live database would lock new orders for about 3 minutes, so I'm building it in a way that doesn't lock. That takes about 40 minutes.",
+    "timestamp": 1768488240000,
+    "tool_calls": [
+     {
+      "name": "Bash",
+      "input": "{\"command\": \"deploy.sh --migrate\"}"
+     }
+    ]
+   },
+   {
+    "line": 12,
+    "role": "assistant",
+    "content": "The name index is live and support's searches now take 0.2 seconds at the median. The phone column is still being filled on the live database, at 60 percent, so phone searches are as slow as before until it finishes. Then I'll switch the phone search over and check it.",
+    "timestamp": 1768488480000
+   }
+  ]
+ }
+}

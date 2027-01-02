@@ -8,7 +8,9 @@ import { useInboxStore } from "../../store/inboxStore";
 import { startFireAndForgetFrom } from "../fireAndForget";
 
 const STUB = "stubfaf1";
-const real = { createSession: useInboxStore.getState().createSession, openCompose: useInboxStore.getState().openCompose };
+// The real create paints the session's own row before it answers, which is where the Temporary intent is stamped.
+const paintStub = (id: string) => useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [id]: { ...s.sessions[id], _id: id, session_id: id } } }) as any);
+const real = { createSession: useInboxStore.getState().createSession, markTemporary: useInboxStore.getState().markTemporary, openCompose: useInboxStore.getState().openCompose };
 
 function stub(fields: Record<string, unknown> = {}) {
   useInboxStore.getState().syncRecord("sessions", STUB, {
@@ -50,6 +52,20 @@ describe("Ship it", () => {
     expect(opts.session_id).not.toBe(STUB);
   });
 
+  test("a Temporary switch left on the stub is honored: the create is private and the new session is marked once it has an id", async () => {
+    stub({ _temporary: true, _visibility: "summary", _team: "team" });
+    const calls: any[] = [];
+    const marked: string[] = [];
+    const created = "k17shippedtemporaryconversation0";
+    useInboxStore.setState({ createSession: async (opts: any) => { calls.push(opts); paintStub(opts.session_id); return created; }, markTemporary: async (id: string) => { marked.push(id); } } as any);
+    await startFireAndForgetFrom(STUB, "tidy the imports");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls[0]).toMatchObject({ private: true, fire_and_forget: true });
+    expect(calls[0].team).toBeUndefined();
+    expect(calls[0].team_visibility).toBeUndefined();
+    expect(marked).toEqual([created]);
+  });
+
   test("the store paints the new row out of every list from the first frame", async () => {
     stub();
     const store = useInboxStore.getState();
@@ -70,6 +86,21 @@ describe("Ship it", () => {
     } as any);
     await startFireAndForgetFrom(STUB, "fix the typo");
     expect(reopened).toEqual([["fix the typo", { projectPath: "/Users/riley/src/app", gitRoot: "/Users/riley/src/app", agentType: "claude_code" }]]);
+  });
+
+  test("a machine that lacks the agent starts nothing and reopens the composer on it", async () => {
+    stub({ agent_type: "antigravity", target_device_id: "mini" });
+    const calls: any[] = [];
+    const reopened: any[] = [];
+    useInboxStore.setState({
+      machineRoster: [{ device_id: "mini", label: "Mac Mini", platform: "darwin", agent_clis: ["claude"] }],
+      createSession: async (opts: any) => { calls.push(opts); return "conv_1"; },
+      openCompose: (q: string, ctx: any) => { reopened.push([q, ctx]); },
+    } as any);
+    expect(await startFireAndForgetFrom(STUB, "fix the typo")).toBeNull();
+    expect(calls).toEqual([]);
+    expect(reopened).toEqual([["fix the typo", { projectPath: "/Users/riley/src/app", gitRoot: "/Users/riley/src/app", agentType: "antigravity", deviceId: "mini" }]]);
+    useInboxStore.setState({ machineRoster: [] } as any);
   });
 
   test("from the desktop's popup window, a refused start opens the main window's composer on the same words", async () => {

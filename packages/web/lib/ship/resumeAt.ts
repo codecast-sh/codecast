@@ -30,6 +30,18 @@ export function resumeOf(run: { status: string; current_node_id?: string | null;
   return at ? { at, label: nodes?.find((n) => n.id === at)?.label || at } : null;
 }
 
+type StoppedRun = Parameters<typeof resumeOf>[0] & { stop_station?: string | null; node_statuses?: ReadonlyArray<{ node_id: string; label?: string | null }> | null };
+/**
+ * The station a change's own page and its run's page both go on from: the one the stop's words name, else the one the
+ * server recorded the run stopped at (`stop_station`, convex flowStops.ts).
+ */
+export function resumeAtStop(run: StoppedRun, nodes?: ReadonlyArray<StopNode> | null, slug?: string | null): ResumeAt | null {
+  const said = resumeOf(run, nodes, slug);
+  const at = run.status === "failed" ? run.stop_station : null;
+  if (said || !at) return said;
+  return { at, label: nodes?.find((n) => n.id === at)?.label || run.node_statuses?.find((n) => n.node_id === at)?.label || at };
+}
+
 /** The press's words. */
 export const resumeWords = (r: ResumeAt) => `Resume at ${r.label}`;
 

@@ -42,7 +42,8 @@ describe("the notice's text", () => {
     const body = sendWaitNoticeBody("jxbob01", "busy", 61 * MINUTE, "hello");
     expect(body).toContain("has waited 61 minutes");
     expect(body).toContain("reads as busy");
-    expect(body).toContain("stays queued");
+    expect(body).toContain("The message is kept and goes in when it can.");
+    expect(body).not.toMatch(/queue/i);
     expect(body).toContain("cast send jxbob01 --status");
     expect(body).toContain("> hello");
   });
@@ -59,7 +60,7 @@ describe("a send still waiting after 60 minutes", () => {
   ] as const;
 
   for (const [reach, opts] of targets) {
-    test(`${reach}: tells the sender once and stays queued`, async () => {
+    test(`${reach}: tells the sender once and keeps the message`, async () => {
       const now = 1_000_000_000_000;
       const { ctx, tables } = world({ ...opts, now });
       await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: `wait ${reach}` });

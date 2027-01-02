@@ -1,3 +1,4 @@
+import { NO_MEMORY_VARS } from "@codecast/shared/contracts/noMemoryLaunch";
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "fs";
@@ -15,6 +16,8 @@ import {
   cleanTmuxGlobalEnv,
   nameUser,
   osUserName,
+  osUserHome,
+  passwdHome,
   passwdName,
 } from "./agentEnv.js";
 import { buildWatchdogShellScript } from "./supervision.js";
@@ -113,6 +116,8 @@ describe("claude settings persistence pin", () => {
 test("a cloud host names itself in every agent launch; the laptop's launch line is unchanged", () => {
   expect(agentEnvScrub(true)).toBe(`${agentEnvScrub(false)} CODECAST_CLOUD=1`);
   expect(agentEnvScrub(true).startsWith("env -u CLAUDECODE")).toBe(true);
+  // A precheck may be what started the tmux server: its trigger is not the pane's.
+  expect(agentEnvScrub(false)).toContain(" -u CODECAST_TRIGGER_ID ");
   expect(agentEnvScrub(false)).not.toContain("CODECAST_CLOUD");
 });
 
@@ -134,11 +139,21 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
     expect(under("someone-else", print)).toBe(me);
   });
 
+  test("the user's home is the machine's answer, whatever HOME says", () => {
+    const home = osUserHome();
+    expect(home).toStartWith("/");
+    const made = execFileSync(process.execPath, ["-e", `console.log(require("./agentEnv.ts").osUserHome())`], { cwd: import.meta.dir, encoding: "utf-8", env: { ...process.env, HOME: "/tmp/made-up" } });
+    expect(made.trim()).toBe(home!);
+  });
+
   test("a passwd line is matched on its uid alone, the first one winning", () => {
     const passwd = "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/home/ann:/bin/sh\nann2:x:1000:1000::/:/bin/sh\nbob:x:10:1000::/:/bin/sh\n";
     expect(passwdName(passwd, 1000)).toBe("ann");
     expect(passwdName(passwd, 10)).toBe("bob");
     expect(passwdName(passwd, 7)).toBeNull();
+    expect(passwdHome("ann:x:1000:1000:Ann:/home/ann:/bin/bash\n", 1000)).toBe("/home/ann");
+    expect(passwdHome("ann:********:501:20::0:0:Ann:/Users/ann:/bin/zsh\n", 501)).toBe("/Users/ann");
+    expect(passwdHome("", 501)).toBeNull();
   });
 
   // A cast run from cron missed the unit and started a second daemon beside it, outside systemd and its memory limits (ct-116562).
@@ -146,7 +161,7 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unit-"));
     try {
       fs.writeFileSync(path.join(dir, "codecast-daemon.service"), `[Service]\nUser=${me}\nExecStart=/usr/local/bin/cast _daemon\n`);
-      expect(under(null, `console.log(require("./systemdDaemonUnit.ts").findSystemDaemonUnit(undefined, ${JSON.stringify(dir)}))`)).toBe("codecast-daemon.service");
+      expect(under(null, `console.log(require("./systemdUnits.ts").findSystemDaemonUnit(undefined, ${JSON.stringify(dir)}))`)).toBe("codecast-daemon.service");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -190,7 +205,16 @@ describe.skipIf(process.platform === "win32")("osUserName", () => {
   test("a tmux server already running gets the user's name, and loses every session marker, though each call may fail", () => {
     const calls: string[] = [];
     cleanTmuxGlobalEnv((args) => { calls.push(args.join(" ")); throw new Error("unknown variable"); }, "ann");
-    expect(calls).toEqual([...AGENT_SCRUBBED_ENV_VARS.map((v) => `set-environment -gu ${v}`), "set-environment -g USER ann"]);
+    expect(calls).toEqual(["show-environment -g", ...[...AGENT_SCRUBBED_ENV_VARS, "CODECAST_NO_MEMORY", "CODECAST_TRIGGER_ID"].map((v) => `set-environment -gu ${v}`), "set-environment -g USER ann"]);
+  });
+
+  test("a server that holds the flag of a session without memory loses it and the agents' switches, one that holds only a switch keeps it", () => {
+    const run = (shown: string) => { const calls: string[] = []; cleanTmuxGlobalEnv((args) => { calls.push(args.join(" ")); return args[0] === "show-environment" ? shown : ""; }, "ann"); return calls; };
+    const withFlag = run("USER=x\nCODECAST_NO_MEMORY=1\nCLAUDE_CODE_DISABLE_AUTO_MEMORY=1\n");
+    for (const v of NO_MEMORY_VARS) expect(withFlag).toContain(`set-environment -gu ${v}`);
+    expect(withFlag.filter((c) => c === "set-environment -gu CODECAST_NO_MEMORY")).toHaveLength(1);
+    const own = run("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1\n");
+    expect(own).not.toContain("set-environment -gu CLAUDE_CODE_DISABLE_AUTO_MEMORY");
   });
 
   test("a USER already set is kept", () => {

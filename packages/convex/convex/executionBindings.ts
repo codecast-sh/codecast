@@ -18,7 +18,7 @@ import {
 import { hideViewerClosesOnWake } from "./lib/viewerTriage";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { insertRiskResendPendingMessage, reviveConversationOnDelivery } from "./pendingMessageWrites";
+import { endedByDone, insertRiskResendPendingMessage, rearmTriggersOnWake, reviveConversationOnDelivery } from "./pendingMessageWrites";
 import { isConversationSafetyBlocked } from "./conversationSafety";
 
 export const EXECUTION_PROTOCOL_VERSION = 1 as const;
@@ -419,6 +419,14 @@ export async function allocateFencedDeliveryMetadata(
     executionEpoch,
     deliveryId: clientId,
   };
+}
+
+/** Ends a continue parked for a machine kept for its records, or about to be. After a fenced one the next in order is first. */
+export async function endParked(ctx: DbCtx, message: any): Promise<void> {
+  if (!isFencedPendingMessage(message)) return void (await ctx.db.patch(message._id, { status: "cancelled" as const }));
+  await ctx.db.patch(message._id, { delivery_status: "cancelled-by-supersession" as const, status: "cancelled" as const });
+  const head = await executionHead(ctx, message.conversation_id);
+  if (head) await advanceNonterminalHead(ctx, head, Date.now());
 }
 
 export function isFencedPendingMessage(message: any): boolean {
@@ -1595,6 +1603,8 @@ export async function claimNextDeliveryInDb(
     }
     return { state: "empty" as const };
   }
+  // Parked for a machine kept for its records (lib/recordsHold.ts). It keeps its place, and nothing passes it.
+  if (message.status === "held") return { state: "empty" as const };
   if (message.conversation_sequence !== head.next_nonterminal_sequence) {
     fail(
       "DELIVERY_SEQUENCE_HEAD_MISMATCH",
@@ -1784,7 +1794,7 @@ export async function startDeliveryInDb(
   // definition — clear any kill/dismiss stamps it still carries (the fenced
   // twin of the legacy status path's revival). A fenced delivery that outlived
   // a kill otherwise runs a session the record still calls retired.
-  await reviveConversationOnDelivery(ctx, head.conversation_id);
+  await reviveConversationOnDelivery(ctx, head.conversation_id, message);
   return startedPermitWire({ ...attempt, state: "delivery-started" });
 }
 
@@ -2036,6 +2046,7 @@ export async function abandonAmbiguousAndResendInDb(
     fail("RISK_RESEND_REQUIRES_NEW_ID", "risk-bearing resend must use a new logical delivery id");
   }
   const conversation = await requireOwnedConversation(ctx, fence.conversationId, userId);
+  if (endedByDone(conversation)) throw new Error("Reopen this session before resending.");
   const existingRows = await ctx.db
     .query("pending_messages")
     .withIndex("by_conversation_client_id", (q: any) =>
@@ -2077,6 +2088,9 @@ export async function abandonAmbiguousAndResendInDb(
     now: fence.now,
   });
 
+  await rearmTriggersOnWake(ctx, conversation, message, {
+    allocate: (clientId) => allocateFencedDeliveryMetadata(ctx, conversation, clientId), at: fence.now,
+  });
   const allocation = await allocateFencedDeliveryMetadata(ctx, conversation, fence.newClientId);
   if (!allocation) fail("EXECUTION_NOT_FENCED", "risk resend lost fenced execution authority");
   const messageId = await insertRiskResendPendingMessage(ctx, {
@@ -2278,7 +2292,7 @@ export async function cancelFencedDeliveriesOnKill(
   // collectOldLegacyPendingMessages). Capped for the same reason — the caller
   // schedules a continuation for anything left over.
   const messages: any[] = [];
-  for (const status of ["pending", "injected", "failed", "undeliverable"] as const) {
+  for (const status of ["pending", "held", "injected", "failed", "undeliverable"] as const) {
     if (messages.length >= limit) break;
     const query = ctx.db.query("pending_messages");
     const rows = await (maxKillGeneration === undefined

@@ -421,14 +421,13 @@ describe("landed and deploying", () => {
     expect(journeyWords(atDeploy("backend: live in dp-12; cli: dp-13 sending 4a6e413 (6m of 60m); web: waiting for its push deploy to carry 4a6e413 (2m of 30m)"))).toEqual({ words: "Deploying", tone: "working" });
     // Held only when the line says main's CI is red; running, not there yet, or the auto target's ordinary wait is a wait.
     const held = atDeploy("web: live in dp-12; backend: waiting on main CI at 9f8e7d6 (red since 1a2b3c4: test-web; held 22m, then 45m)");
-    expect(held.now).toMatchObject({ kind: "landed", hold: { kind: "red" }, waits: [{ on: "Deploy", since: 16, deadline: 16 + 90_900_000 }] });
+    expect(held.now).toMatchObject({ kind: "landed", hold: { kind: "red" }, waits: [{ on: "Deploy", since: 16, deadline: 16 + 695_700_000 }] });
     expect(journeyWords(held)).toEqual({ words: "Waiting for green main", tone: "wait" });
     expect(journeyWords(atDeploy("backend: waiting on main CI at 9f8e7d6 (running; held 2m, then 45m)"))).toEqual({ words: "Waiting on main CI", tone: "wait" });
     expect(journeyWords(atDeploy("backend: waiting on main CI at 9f8e7d6 (no CI yet; held 1m, then 45m)"))).toEqual({ words: "Waiting on main CI", tone: "wait" });
     expect(journeyWords(atDeploy("web: waiting for the server to send 4a6e413 once main CI is green (held 3m, then 30m)"))).toEqual({ words: "Waiting on main CI", tone: "wait" });
-    // A named role says who it waits for; a press or a person says so plainly.
-    expect(journeyWords(atDeploy("web: waiting for Release Captain to send it (held 3m, then 1d)"))).toEqual({ words: "Waiting for Release Captain to deploy", tone: "wait" });
-    expect(journeyWords(atDeploy("web: waiting for @release-captain to send it (held 3m, then 1d)"))).toEqual({ words: "Waiting for @release-captain to deploy", tone: "wait" });
+    // A press or a person says so plainly.
+    expect(journeyWords(atDeploy("web: waiting for a person to send it (held 3m, then 1d)"))).toEqual({ words: "Waiting for a person to deploy", tone: "wait" });
     expect(journeyWords(atDeploy("backend: waiting for a press on the Deploys page; web: waiting for its push deploy"))).toEqual({ words: "Waiting for a person to deploy", tone: "wait" });
     expect(journeyWords(atDeploy("web: waiting for its push deploy to carry 4a6e413 (2m of 30m)"))).toEqual({ words: "Waiting to deploy", tone: "wait" });
     expect(deployHold("4a6e413b2c landed; live on web dp-12, waiting for backend (going out in dp-13).").kind).toBe("out");
@@ -697,11 +696,10 @@ describe("Ship in one click (pl-1075)", () => {
     expect(shipConfirms({ kind: "never" }, { from: "box, 364 behind main" })).toBe(true);
     expect(shipConfirms({ kind: "if", when: null }, { runs: 3 })).toBe(true);
   });
-  test("a run waiting on its card says who answers, and the Release Captain by its title", () => {
+  test("a run waiting on its card says who answers, and a role by its title from the roster", () => {
     expect(gateWaitWords("person", "Jason")).toBe("Waiting for approval from Jason");
     expect(gateWaitWords("person")).toBe("Waiting for approval");
-    expect(whoWords("@release")).toBe("Release Captain");
-    expect(whoWords("@release", [{ handle: "release", name: "Release lead" }])).toBe("Release lead");
+    expect(whoWords("@growth")).toBe("@growth");
     expect(whoWords("@growth", [{ handle: "growth", name: "Head of Growth" }])).toBe("Head of Growth");
     const ci = [...ROUND, verdicts("decide", "green", "ship"), st("ci_card", "completed", 14), st("decide", "completed", 15), st("decide__decide", "running", 15)];
     const r = run({ status: "paused", user_id: ME, current_node_id: "decide__decide", gate_node_id: "decide__decide", gate_decision_id: "d1", gate_prompt: "Ship?", gate_decision_status: "pending", node_statuses: ci });

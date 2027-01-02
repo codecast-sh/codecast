@@ -22,6 +22,7 @@ import { slugToCwd } from "../../remote/session-move.js";
 import { computeFootprint, readToolCalls, type Footprint } from "../../migrate/footprint.js";
 import { collectMirrorFiles, type Inventory } from "../mirror/inventory.js";
 import { AGENT_AUTH_SOURCES, TOOL_AUTH_SOURCES, collectAgentAuthBundle, hostLoginName, hostLoginTravels, type HostLogins } from "../../remote/agentAuth.js";
+import { skippedLoginAdvice } from "../../remote/agentAuthOutcome.js";
 import { nodeRequirement, requiredHostTools, type HostToolRequirement, type RequiredHostTools } from "../hostTools.js";
 import { resolveHostSpec } from "../hostSetup.js";
 import { leftBehindInRepo } from "../../remote/leaveBehind.js";
@@ -123,7 +124,8 @@ export interface InventoryDeps {
 }
 
 function defaultRun(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number } = {}) {
-  const r = spawnSync(cmd, args, { cwd: opts.cwd, encoding: "utf-8", timeout: opts.timeoutMs ?? 30_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(cmd, args, { cwd: opts.cwd, encoding: "utf-8", timeout: opts.timeoutMs ?? 30_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }); // taking stock never writes a checkout's index
   return { status: r.status, stdout: r.stdout ?? "" };
 }
 
@@ -594,7 +596,7 @@ export async function readLaptopEnvironment(ledger: ParityLedger, deps: Inventor
       ledger.plan("login", id, { detail: f.path });
     }
     for (const s of collected.skipped) {
-      const fix = s.reason === "access token expired" || s.reason === "logged-out stub" ? `run ${s.id} login on this laptop, then cast cloud again` : undefined;
+      const advice = skippedLoginAdvice(s), fix = advice ? `${advice}; then cast cloud again` : undefined;
       ledger.skip("login", s.id, s.reason, fix ? { fix } : {});
     }
     for (const key of Object.keys(collected.bundle.claudeEnv ?? {})) ledger.plan("env", key, { detail: "from ~/.claude/settings.json" });

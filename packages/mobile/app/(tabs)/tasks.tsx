@@ -13,10 +13,10 @@ import {
   TouchableOpacity,
   View as RNView,
   Modal,
-  KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
 } from 'react-native';
+import { KeyboardAvoidingView } from '@/components/KeyboardAvoidingView';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { linkArrival } from "@/lib/linkArrival";

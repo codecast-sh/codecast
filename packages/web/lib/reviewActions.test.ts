@@ -550,6 +550,29 @@ describe("proposal answers in the batch", () => {
   });
 });
 
+// A plan-mode plan's notes (planNotesKey) sit in the conversation's batch under their own message key. Its card sends them
+// only with Request changes, so the web's composer counts, shows and sends them like any other: none is left unsent.
+describe("a plan's notes in the web composer", () => {
+  const planNote = (id: string): PendingComment => ({ id, messageId: "m9#plan", blockIndex: 2, quote: "Step two", body: "split it", createdAt: 9 });
+
+  test("a plain send takes the message's quotes and the plan's notes, once", () => {
+    seed([mk("1", 0, "q1", "n1"), planNote("p1")]);
+    expect(attachReviewToMessage(CONV, "typed")).toBe("> q1\n\nn1\n\n> Step two\n\nsplit it\n\ntyped");
+    expect(attachReviewToMessage(CONV, "again")).toBe("again");
+  });
+
+  test("the composer counts them, as its next send carries them", () => {
+    expect(batchSendWords([planNote("p1")]).quotes).toBe(1);
+    expect(batchSendWords([mk("1", 0, "q", ""), planNote("p1")]).quotes).toBe(2);
+  });
+
+  test("the card's own Request changes takes them, and leaves the message's quotes", () => {
+    seed([mk("1", 0, "q1", "n1"), planNote("p1")]);
+    expect(takeReviewBatch(CONV, "m9#plan")).toContain("split it");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["1"]);
+  });
+});
+
 describe("peekReviewBatch and moveReviewComments", () => {
   test("peek gives the text of one message's comments and takes none of them", () => {
     seed([{ ...mk("1", 0, "q1", "n1"), messageId: "m1#plan" }, mk("2", 1, "q2", "n2")]);

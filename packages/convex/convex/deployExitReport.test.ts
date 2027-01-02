@@ -1,3 +1,4 @@
+import { linkReaderFor } from "./lib/access";
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { setup } from "./deployRecord.testkit";
@@ -38,14 +39,21 @@ describe("the runner's exit report", () => {
       .toEqual({ status: after.status, note: after.note, output_tail: after.output_tail, finished_at: after.finished_at });
   });
 
-  test("a deploy a step already moved keeps its status and note, and gains the tail", async () => {
+  test("a deploy whose send began keeps its status and note, and gains the tail", async () => {
     const s = await setup();
-    const id = await lineDeploy(s, "dp-902", { status: "running", note: "waiting for CI" });
+    const id = await lineDeploy(s, "dp-902", { status: "running", entered: "send", note: "waiting for CI" });
     await s.t.mutation(api.deploys.report, { api_token: s.tokens.ana, deploy: "dp-902", exited: 1, output: "the run stopped\n", note: "the run stopped" });
     const after = (await row(s, id))!;
     expect(after.status).toBe("running");
     expect(after.note).toBe("waiting for CI");
     expect(after.output_tail).toBe("the run stopped\n");
+  });
+
+  test("a deploy that died before its send fails when it has no run on record, which nothing could resume", async () => {
+    const s = await setup();
+    const id = await lineDeploy(s, "dp-908", { status: "running", note: "waiting for CI", machine: "intern-box" });
+    expect((await s.t.mutation(api.deploys.report, { api_token: s.tokens.ana, deploy: "dp-908", exited: 1, note: "timed out" })).status).toBe("failed");
+    expect((await row(s, id))!.note).toBe("The deploy's runner on intern-box exited 1 before its send: timed out");
   });
 
   test("a report with neither a status nor an exit is refused, and the old status report still works", async () => {
@@ -54,6 +62,29 @@ describe("the runner's exit report", () => {
     await expect(s.t.mutation(api.deploys.report, { api_token: s.tokens.ana, deploy: "dp-903" })).rejects.toThrow(/names a status/);
     await s.t.mutation(api.deploys.report, { api_token: s.tokens.ana, deploy: "dp-903", status: "failed", note: "Stopped at Send: exited 1" });
     expect((await row(s, id))!).toMatchObject({ status: "failed", note: "Stopped at Send: exited 1" });
+  });
+});
+
+describe("who reports on a deploy", () => {
+  test("its sender, its machine's owner and an admin; another member's report changes nothing", async () => {
+    const s = await setup();
+    const id = await lineDeploy(s, "dp-905", { status: "running", action: "rollback", started_by: { kind: "person", name: "Ana", user_id: s.ids.ana }, device_id: "cy-box" });
+    await s.t.run(async (ctx) => {
+      await ctx.db.insert("devices", { user_id: s.ids.cy, device_id: "cy-box", label: "cy-box", last_seen: 1, created_at: 1 } as any);
+    });
+    const report = (who: "ana" | "ben" | "cy", over: Record<string, any>) => s.t.mutation(api.deploys.report, { api_token: s.tokens[who], deploy: "dp-905", ...over } as any);
+    const before = await row(s, id);
+    for (const over of [{ status: "cancelled" }, { status: "live", sha: "f".repeat(40) }, { exited: 1, output: "x" }]) {
+      await expect(report("ben", over)).rejects.toThrow("sent by someone else");
+    }
+    expect(await row(s, id)).toEqual(before);
+    await report("ana", { status: "running", note: "sending" });
+    await report("cy", { status: "running", note: "still sending" });
+    await s.t.run(async (ctx) => {
+      const m = (await ctx.db.query("team_memberships").collect()).find((x) => x.user_id === s.ids.ben)!;
+      await ctx.db.patch(m._id, { role: "admin" });
+    });
+    expect((await report("ben", { status: "failed", note: "ended by hand" })).status).toBe("failed");
   });
 });
 
@@ -68,7 +99,7 @@ describe("the output tail", () => {
     expect(after.output_tail!.endsWith("\nthe cause\n")).toBe(true);
     const got = await s.t.query(api.deploys.get, { api_token: s.tokens.ana, ref: "dp-904" });
     expect(got!.output_tail).toBe(after.output_tail);
-    const listed = await s.t.run(async (ctx) => shapeView(ctx, (await ctx.db.get(id))!));
+    const listed = await s.t.run(async (ctx) => shapeView(ctx, (await ctx.db.get(id))!, linkReaderFor(ctx, s.ids.ana)));
     expect("output_tail" in listed).toBe(false);
   });
 });
@@ -104,7 +135,7 @@ describe("the claim names the machine", () => {
     });
     await s.t.mutation(api.users.claimDaemonCommand, { api_token: s.tokens.ana, command_id: cloud, boot_id: "boot-1", device_id: "dev-line3" });
     await s.t.mutation(api.users.claimDaemonCommand, { api_token: s.tokens.ana, command_id: unknown, boot_id: "boot-2", device_id: "dev-gone" });
-    expect((await row(s, id))!.machine).toBe("union-line-3");
+    expect((await row(s, id))!.machine).toBe("Union Line 3");
     expect((await row(s, other))!.machine).toBe("dev-gone");
   });
 

@@ -52,6 +52,11 @@ describe("parseAgentDefinitionFile", () => {
     expect(def.isolated).toBe(true);
     expect(def.mode).toBe("propose");
   });
+  test("reads a file saved with CRLF as the same file saved with LF", () => {
+    for (const file of [CLAUDE_CODE_FILE, PI_FILE]) {
+      expect(parseAgentDefinitionFile(file.replace(/\n/g, "\r\n"))).toEqual(parseAgentDefinitionFile(file));
+    }
+  });
   test("a file with no frontmatter is all prompt", () => {
     const def = parseAgentDefinitionFile("Just a prompt.", "plain");
     expect(def).toEqual({ name: "plain", description: "", system_prompt: "Just a prompt." });

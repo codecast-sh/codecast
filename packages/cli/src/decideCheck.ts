@@ -66,8 +66,10 @@ export function cardToRead(shown: any, decisionId: string): CardToRead {
     kind: d.kind,
     form: d.form,
     report_url: d.report_url,
+    pages: d.reader_pages,
     task: shown.task?.short_id,
     asked_in: d.asked_in,
+    recipients: d.recipients,
     prior_checks: d.prior_checks,
     check_reply: d.check_reply,
   };
@@ -85,7 +87,7 @@ export async function startReaders(api: Api, decisionId: string, sessionId: stri
   const d = shown.decision;
   if (d.status !== "checking") throw new Error(`${d.short_id ?? decisionId} is ${d.status}, not waiting on readers`);
   const card = cardToRead(shown, decisionId);
-  const out = await runCast(["spawn", "--subagent", sessionId, "--json", "--", "-", "-"], readersSpawnInput(card, repoAddendum(cwd)));
+  const out = await runCast(["spawn", "--subagent", sessionId, "--card-reader", "--json", "--", "-", "-"], readersSpawnInput(card, repoAddendum(cwd)));
   const readers = readersFromRoster(out);
   await api({ decision_id: card.handle, session_id: sessionId, version: card.version, readers }, "/cli/decide/readers");
   return readers;

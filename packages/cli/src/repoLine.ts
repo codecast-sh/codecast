@@ -185,7 +185,7 @@ function lexAttrs(src: string, mask: Uint8Array, from: number, to: number): Attr
       while (i < to && src[i] !== '"') i += src[i] === "\\" ? 2 : 1;
       i++;
     } else {
-      while (i < to && !/[\s,;\]]/.test(src[i])) i++;
+      while (i < to && mask[i] && !/[\s,;\]]/.test(src[i])) i++;
     }
     attrs.push({ key, entryStart, valueStart, valueEnd: i, raw: src.slice(valueStart, i) });
   }

@@ -25,6 +25,7 @@ const { buildSingleAnswerPayload } = await import("../../lib/pollPayload");
 const { liveMarkOf, usePriorityLiveStates } = await import("../usePriorityModels");
 const { buildModels, lastDays, sessionRowStatus } = await import("../../lib/priorityList");
 const { NOW, row, sess } = await import("../../test-helpers/prioritiesList");
+const { closeWakeFields } = await import("@codecast/shared/contracts");
 
 const ID = fixtureId("linked1");
 const MIN = 60_000;
@@ -195,6 +196,60 @@ test("stashed: its row draws the stash tray, and its item reads idle", () => {
   expect(drawn()).toEqual({ mark: "stashed", asks: false, target: ID });
   const l = line(ID, { server: "idle" });
   expect([l.state, l.mark]).toEqual(["idle", "stashed"]);
+});
+
+// A Close a machine woke, and a Close of a session mid-turn, are the same hidden stash stamped with the close.
+const closedHidden = (at = NOW - MIN) => ({ inbox_closed_at: at, inbox_stashed_at: at, inbox_stash_hidden: true });
+
+test("closed, then woken out of sight by a machine: still closed on both inboxes, so the item is done; it is open again once its pin brings it back, and an ask still needs you", () => {
+  put({ [ID]: { ...asking(), thread_state_status: "done", ...closedHidden() } });
+  for (const inbox of ["sidebar", "phone"] as const) {
+    expect(drawn(ID, inbox)).toEqual({ mark: "killed", asks: false, target: ID });
+    expect(item(ID, { inbox, server: "idle" })).toBe("done");
+  }
+  // The person's own stash over an older close is a stash.
+  put({ [ID]: { ...asking(), ...closedHidden(), inbox_stashed_at: NOW } });
+  expect([mark(), item()]).toEqual(["stashed", "idle"]);
+  put({ [ID]: { ...asking(), thread_state_status: "done", inbox_closed_at: NOW - MIN } });
+  expect(item()).toBe("delivered");
+  put({ [ID]: { ...asking(), thread_state_status: undefined, awaiting_input: true, ...closedHidden() } });
+  expect(item()).toBe("needs_you");
+});
+
+test("Close on a stashed session whose agent is mid-turn takes its item off the open list at once", async () => {
+  const at = Date.now();
+  put({ [ID]: { ...asking(at - MIN), session_id: "sess-linked1", thread_state_status: "working", agent_status: "working", agent_status_updated_at: at - 1000, last_heartbeat: at - 1000, daemon_alive_until: at + 60_000, is_connected: true, inbox_stashed_at: at - MIN, inbox_stash_hidden: true } });
+  const Page = () => React.createElement("i", { "data-mark": usePriorityLiveStates([ID], at)(ID)?.mark ?? "" });
+  const page = await mountSurface(React.createElement(Page));
+  const shown = () => page.container.querySelector("[data-mark]")!.getAttribute("data-mark");
+  try {
+    expect(shown()).toBe("stashed");
+    await (React as any).act(async () => {
+      expect(st().closeSession(ID)?.aside).toEqual([ID]);
+    });
+    expect(st().sessions[ID].inbox_dismissed_at ?? null).toBeNull();
+    expect(shown()).toBe("killed");
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("a fire-and-forget session: its birth hide draws no row; a Close mid-turn, and a machine wake of a closed one, both read closed", () => {
+  const at = Date.now();
+  const ship = { ...asking(at - MIN), session_id: "sess-linked1", fire_and_forget: true, started_at: at - 60 * MIN, thread_state_status: "working", agent_status: "working", agent_status_updated_at: at - 1000, last_heartbeat: at - 1000, daemon_alive_until: at + 60_000, is_connected: true };
+  const both = () => (["sidebar", "phone"] as const).map((inbox) => [mark(ID, inbox), item(ID, { inbox, server: "idle" })]);
+  put({ [ID]: { ...ship, ...closedHidden(at - 60 * MIN) } });
+  expect(both()).toEqual([[null, "idle"], [null, "idle"]]);
+  for (const before of [{}, { inbox_closed_at: at - 60 * MIN, inbox_stashed_at: at - MIN, inbox_stash_hidden: true }]) {
+    put({ [ID]: { ...ship, ...before } });
+    expect(st().closeSession(ID)?.aside).toEqual([ID]);
+    expect(both()).toEqual([["killed", "done"], ["killed", "done"]]);
+  }
+  const closed = { ...asking(at - MIN), fire_and_forget: true, started_at: at - MIN - 1, inbox_closed_at: at - MIN, inbox_dismissed_at: at - MIN };
+  put({ [ID]: closed });
+  expect(both()).toEqual([["killed", "done"], ["killed", "done"]]);
+  put({ [ID]: { ...closed, ...closeWakeFields(closed) } });
+  expect(both()).toEqual([["killed", "done"], ["killed", "done"]]);
 });
 
 test("an ask queued for the viewer in Decisions needs you wherever its session sits: stashed, snoozed, dismissed, or not in the store, on both inboxes", () => {

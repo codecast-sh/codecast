@@ -1,21 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { getFunctionName } from "convex/server";
 import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
-import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
 import { cancelForPause, mayDispatchCore, nextCore, readRun, recordRun, send, settle, sweepCore } from "./deployDispatch";
-import { recordWorkflowRunDeploy } from "./deployTargetsCi";
 import { endingOf, liftEndedPauses, remindCore, rollback } from "./deployRollback";
 import { grant as grantPause, lift as liftPause, pause as pausePause, status as pauseStatus } from "./deployPause";
 import { dispatch } from "./dispatch";
 
-// A repository's deploy targets (docs/architecture/deploys.md DP10 to DP14):
-// published from the checkout, live from whichever path recorded it, the
-// commits on main after the live sha waiting by session with CI, and a deploy
-// of any target asked for from codecast. Synthetic data only.
+// A repository's deploy targets (docs/architecture/deploys.md DP10 to DP14): published from the checkout, live from
+// whichever path recorded it, the commits on main after the live sha waiting by session with CI, and a deploy of any
+// target asked for from codecast. Synthetic data only.
+import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, productionOf, published, pushMain, seed, sha, viewOf, takeNow } from "./deployTargets.testkit";
 
-import { BO, BO_TOKEN, ME, NOW, REPO, TARGETS, TEAM, TOKEN, WS, ctxFor, productionOf, published, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
+beforeEach(takeNow);
 
 describe("publishing targets (DP10)", () => {
   test("a checkout's targets are stored per repository, and one it stops declaring is retired", async () => {
@@ -23,6 +22,7 @@ describe("publishing targets (DP10)", () => {
     expect(t.deploy_targets.map((r) => [r.name, r.workspace, r.device_id, r.root])).toEqual([
       ["backend", WS, "ana-mac", "/repo"], ["web", WS, "ana-mac", "/repo"], ["cli", WS, "ana-mac", "/repo"],
     ]);
+    t.team_memberships[0].role = "admin";
     await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: TARGETS.slice(0, 2), device_id: "ana-mac", root: "/repo" });
     expect(t.deploy_targets.find((r) => r.name === "cli").retired_at).toBeNumber();
     expect((await viewOf(ctx)).map((x: any) => x.name)).toEqual(["backend", "web"]);
@@ -34,7 +34,7 @@ describe("the newest commit's targets stand (DP10, pipeline.md PL5)", () => {
     (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets, device_id: device, root: "/repo", ...(head ? { head_sha: head.sha, head_at: head.at } : {}) });
 
   test("a fresher checkout's set retires what it no longer declares; an older commit's set is refused and changes nothing", async () => {
-    const t = await seed();
+    const t = await seed("admin");
     const ctx = ctxFor(t);
     // Published before any commit was named: four targets, as an old clone declares them.
     await pub(ctx, TARGETS);
@@ -356,7 +356,7 @@ describe("a repository GitHub does not report", () => {
 });
 
 describe("a json live reader's url (pollLiveReaders)", () => {
-  test("only http(s) to a public host is fetched", () => {
+  test("only https to a public host is fetched", () => {
     for (const url of [
       "file:///etc/passwd",
       "ftp://dl.acme.dev/latest.json",
@@ -378,6 +378,7 @@ describe("a json live reader's url (pollLiveReaders)", () => {
       "http://db.internal/x",
       "http://printer.local/x",
       "https://user:pw@dl.acme.dev/latest.json",
+      "http://dl.acme.dev/latest.json",
     ]) expect([url, liveReaderUrlRefusal(url) !== null]).toEqual([url, true]);
   });
 
@@ -391,7 +392,7 @@ describe("a json live reader's url (pollLiveReaders)", () => {
   test("a public release document is still read", () => {
     for (const url of [
       "https://dl.acme.dev/latest.json",
-      "http://dl.acme.dev:8080/latest.json",
+      "https://dl.acme.dev:8443/latest.json",
       "https://8.8.8.8/latest.json",
       "https://172.32.0.1/x",
       "https://[2606:4700::1111]/x",
@@ -404,7 +405,7 @@ describe("production paused (DP17)", () => {
 
   test("a pause is held by admins and members an admin granted it, never by a deploy grant alone", async () => {
     const { t, ctx } = await published();
-    await expect((pausePause as any)._handler(ctx, { ...as(TOKEN), reason: "errors spiking" })).rejects.toThrow(/held by founders, engineers and the Release Captain/);
+    await expect((pausePause as any)._handler(ctx, { ...as(TOKEN), reason: "errors spiking" })).rejects.toThrow(/held by team admins and members granted the production pause permission/);
     t.team_memberships[0].role = "admin";
     await expect((grantPause as any)._handler(ctx, { ...as(BO_TOKEN), person: "Ana" })).rejects.toThrow(/Only a team admin/);
     expect(await (grantPause as any)._handler(ctx, { ...as(TOKEN), person: "bo@acme.dev" })).toEqual({ person: "Bo", holds: true });
@@ -419,12 +420,12 @@ describe("production paused (DP17)", () => {
     t.team_memberships[1].production_pause = true;
     await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 10_000);
     const p = await (pausePause as any)._handler(ctx, { ...as(TOKEN), reason: "errors spiking" });
-    expect(p).toMatchObject({ repository: REPO, by: "Ana", reason: "errors spiking", lifts: "Ana or the Release Captain lifts it.", until: null });
+    expect(p).toMatchObject({ repository: REPO, by: "Ana", reason: "errors spiking", lifts: "Ana lifts it.", until: null });
     await expect((pausePause as any)._handler(ctx, { ...as(BO_TOKEN), reason: "again" })).rejects.toThrow(/already paused by Ana/);
     await expect((request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "backend" })).rejects.toThrow(/Production is paused by Ana: errors spiking/);
     expect(await productionOf(ctx)).toMatchObject({ pause: { by: "Ana", reason: "errors spiking" }, can_pause: true });
     expect((await viewOf(ctx)).every((t: any) => !("pause" in t))).toBe(true);
-    await expect((liftPause as any)._handler(ctx, as(BO_TOKEN))).rejects.toThrow(/Ana paused production; they or the Release Captain lift it/);
+    await expect((liftPause as any)._handler(ctx, as(BO_TOKEN))).rejects.toThrow(/Ana paused production; only they can lift it/);
     expect(await (liftPause as any)._handler(ctx, as(TOKEN))).toEqual({ lifted: true, repository: REPO });
     expect(t.deploy_pauses[0]).toMatchObject({ lifted_by: "Ana" });
     expect(await (request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "backend" })).toMatchObject({ action: "deploy" });
@@ -450,7 +451,7 @@ describe("codecast's deploy queue through its GitHub app (DP18)", () => {
   const PROD = { name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "press", paths: [], workflow: "deploy.yml", rollback_inputs: { components: "backend-web" } };
 
   async function production() {
-    const t = await seed();
+    const t = await seed("admin");
     const scheduled: Array<{ fn: string; args: any }> = [];
     const ctx = { ...ctxFor(t), scheduler: { runAfter: async (_ms: number, fn: any, args: any) => { scheduled.push({ fn: String(fn?.[Symbol.for("functionName")] ?? fn), args }); return null; } } } as any;
     // No machine publishes it: only codecast's GitHub app can send it.
@@ -632,15 +633,28 @@ describe("codecast's deploy queue through its GitHub app (DP18)", () => {
 
 describe("rolling production back (DP19)", () => {
   const PROD = { name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "press", paths: [], workflow: "deploy.yml", rollback_inputs: { components: "backend-web" }, ci_workflow: "ci.yml" };
+  // Shaped like a server id, which a commit's trailer names.
+  const CONV_BO = "convbo".padEnd(32, "0");
+  const CONV_ANA = "convana".padEnd(32, "0");
   const CAPTAIN = { _id: "role_rc", short_id: "or-1", scope_type: "team", team_id: TEAM, host_user_id: ME, name: "Release Captain", handle: "release", scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "user", user_id: ME }, status: "active", authority: [{ id: "production-pause", kind: "write", label: "Pause", granted_by: ME, granted_at: 1 }] };
 
-  async function rolledBack(files2: string[]) {
+  /** Commit 2, by `conv`'s session (its owner pushed it) or Bo's login, is what the rollback takes off. */
+  async function rolledBack(files2: string[], by: { conv?: string; login?: string; role?: string } = {}) {
     const t = await seed();
+    t.users[0].github_username = "ana";
+    t.users[1].github_username = "bo";
+    t.conversations.push({ _id: CONV_BO, title: "Checkout totals", user_id: BO, team_id: TEAM, session_id: "sess-bo", team_visibility: "full", is_private: false },
+      { _id: CONV_ANA, title: "Totals", user_id: ME, team_id: TEAM, session_id: "sess-ana", team_visibility: "full", is_private: false });
+    t.pending_messages = [];
+    t.notifications = [];
+    if (by.role) t.team_memberships[1].role = by.role;
     t.team_memberships[0].role = "admin";
     t.org_roles.push(CAPTAIN);
     const ctx = ctxFor(t);
+    ctx.runMutation = async () => null;
     await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [PROD] });
-    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }, { n: 2, files: files2 }], NOW - 60_000);
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }, { n: 2, files: files2, ...(by.conv ? { conv: by.conv } : {}) }], NOW - 60_000);
+    if (by.login) Object.assign(t.commits.find((c) => c.sha === sha(2)), { pushed_by: by.login, author_login: by.login });
     await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 50_000 });
     await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(2), repository: REPO, source: "m", at: NOW - 40_000 });
     const r = await (rollback as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, reason: "checkout broken" });
@@ -649,21 +663,54 @@ describe("rolling production back (DP19)", () => {
   const ci = (t: Record<string, any[]>, n: number, status: string, conclusion?: string) =>
     t.commit_ci.push({ _id: `ci_${n}_${t.commit_ci.length}`, workspace: WS, team_id: TEAM, repository: REPO, sha: sha(n), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", run_id: `r${t.commit_ci.length}`, status, ...(conclusion ? { conclusion } : {}), started_at: NOW + t.commit_ci.length, updated_at: NOW });
 
-  test("a rollback pauses production first and files the revert of what it took off to the Release Captain", async () => {
+  test("a rollback pauses production first and files the revert of what it took off to whoever rolled back when nobody owns the change, never to a role", async () => {
     const { t, ctx, r } = await rolledBack(["api/b.ts"]);
     expect(r).toMatchObject({ ending: "revert", commits: 1, migrations: [] });
     const task = t.tasks.find((x) => x.short_id === r.task);
-    expect(task.title).toBe(`Revert what rollback ${r.deploy} took off production`);
+    expect(task.title).toBe("Revert what the production rollback took off");
     expect(task.description).toContain(`${sha(2).slice(0, 10)} change 2`);
-    expect(String(task.assignee)).toBe("role_rc");
+    expect(String(task.assignee)).toBe(ME);
     expect(t.deploy_pauses[0]).toMatchObject({ rollback: r.deploy, until: { kind: "revert", shas: [sha(2)] }, by: { kind: "person", name: "Ana" } });
     await expect((request as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, target: "production" })).rejects.toThrow(/Production is paused by Ana: Rollback/);
+  });
+
+  test("the task goes to the person behind the change it took off, and their session is told", async () => {
+    const { t, r } = await rolledBack(["api/b.ts"], { conv: CONV_BO, login: "bo" });
+    expect(t.tasks.find((x) => x.short_id === r.task).assignee).toBe(BO);
+    expect(t.pending_messages.map((m) => m.conversation_id)).toEqual([CONV_BO]);
+    expect(t.pending_messages[0].content).toContain(`took your change ${sha(2).slice(0, 10)} off production`);
+    expect(t.pending_messages[0].content).toContain(`${r.task} ends it and is yours`);
+  });
+
+  test("a trailer naming a session whose owner did not push the commit starts no turn there: its author gets the task", async () => {
+    const { t, r } = await rolledBack(["api/b.ts"], { conv: CONV_ANA, login: "bo" });
+    expect(t.tasks.find((x) => x.short_id === r.task).assignee).toBe(BO);
+    expect(t.pending_messages).toEqual([]);
+  });
+
+  test("a rollback's reminder goes to the change's session, and to the task's new person once it is reassigned", async () => {
+    const { t, ctx, r } = await rolledBack(["api/b.ts"], { conv: CONV_BO, login: "bo" });
+    t.teams[0].timezone = "America/Los_Angeles";
+    const morning = Date.parse("2026-11-25T18:00:00Z");
+    t.deploy_pauses[0].created_at = morning - 5 * 3_600_000;
+    t.pending_messages.length = 0;
+    t.notifications.length = 0;
+    expect(await remindCore(ctx, morning)).toBe(1);
+    expect(t.pending_messages.map((m) => m.conversation_id)).toEqual([CONV_BO]);
+    expect(t.pending_messages[0].content).toContain("Production is still paused");
+    expect(t.notifications).toEqual([]);
+    t.tasks.find((x) => x.short_id === r.task).assignee = ME;
+    t.deploy_pauses[0].reminded_at = morning - 5 * 3_600_000;
+    t.pending_messages.length = 0;
+    expect(await remindCore(ctx, morning)).toBe(1);
+    expect(t.pending_messages).toEqual([]);
+    expect(t.notifications.map((n) => [n.type, n.recipient_user_id])).toEqual([["production_paused", ME]]);
   });
 
   test("a range holding a migration is ended by a fix forward, never a revert", async () => {
     const { t, r } = await rolledBack(["api/b.ts", "backend/drizzle/0007_add_col.sql"]);
     expect(r).toMatchObject({ ending: "fix_forward", migrations: ["backend/drizzle/0007_add_col.sql"] });
-    expect(t.tasks.find((x) => x.short_id === r.task).title).toBe(`Fix forward what rollback ${r.deploy} took off production`);
+    expect(t.tasks.find((x) => x.short_id === r.task).title).toBe("Fix forward what the production rollback took off");
   });
 
   test("the pause lifts itself once the commit naming its task is green on main, not when it merges", async () => {
@@ -725,7 +772,7 @@ describe("a target pinned to one machine (DP10, DeployTarget.machine)", () => {
   const where = (t: any, name: string) => { const r = t.deploy_targets.find((x: any) => x.name === name); return [r.device_id, r.root, r.machine]; };
 
   test("only its machine places it; every other publish keeps it there, even one by a cast that drops the key", async () => {
-    const t = await seed();
+    const t = await seed("admin");
     const ctx = ctxFor(t);
     // Declared from another machine first: the pin stands, and nothing runs the target until its machine publishes.
     await pub(ctx, "box-0001", "/box/repo");
@@ -742,7 +789,7 @@ describe("a target pinned to one machine (DP10, DeployTarget.machine)", () => {
   });
 
   test("its own machine unpins it by publishing a file without the key", async () => {
-    const t = await seed();
+    const t = await seed("admin");
     const ctx = ctxFor(t);
     await pub(ctx, "a1b2c3d4e5f60718", "/mac/repo");
     await pub(ctx, "a1b2c3d4e5f60718", "/mac/repo", {});

@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseAnswered, leaseRouteMissing } from "./repoLease";
+import { stepProgress } from "./stepProgress";
+import type { ChildProcess } from "../proc";
 import { apiError } from "../castApi";
+import { pollUntil } from "../test-helpers/pollUntil";
 
 // The client side of the repository's lease: a holder that lost it (the server
 // says another holds it, or it has not renewed for half the lease) knows, and
@@ -129,13 +133,121 @@ describe("holdRepoLease", () => {
     await lease.release();
   });
 
-  test("a holder that has not renewed for half the lease (a sleeping laptop) counts it lost without asking", async () => {
+  // ct-119876: approved and green, its Land stood still for nine minutes and was sent back on the age of the last answer
+  // alone, before its late timer could run, while the server still held the lease for it.
+  test("a holder that stood still past half the lease asks the server, whose word decides", async () => {
+    const MIN = 60_000;
+    const cases: Array<{ answer: Record<string, unknown> | Error; held: boolean; why: RegExp | null }> = [
+      { answer: { held: true }, held: true, why: null },
+      { answer: { held: false, holder: "landing B" }, held: false, why: /^landing B holds it; the server last answered a renewal 9m ago, at 00:00:00 UTC, and this machine ran none of its renewals for 9m \(asleep or frozen\)/ },
+      { answer: new Error("fetch failed"), held: false, why: /^no renewal has been answered: the server last answered a renewal 9m ago, at 00:00:00 UTC, and this machine ran none of its renewals for 9m \(asleep or frozen\) \(last fault: fetch failed, at 00:09:00 UTC\)$/ },
+    ];
+    for (const c of cases) {
+      let clock = 0;
+      const lines: string[] = [];
+      const told: string[] = [];
+      const s = server([{ held: true }, c.answer]);
+      // The real timer never fires in this test: the check runs first, as it did there.
+      const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: MIN, now: () => clock, onLost: (why) => told.push(why), sleep: async () => {} });
+      clock = 9 * MIN;
+      expect(await lease.assertHeld()).toBe(c.held);
+      expect(s.ops).toEqual(["take", "renew"]);
+      expect(lines.filter((l) => l.startsWith("this machine ran no renewal of the lease on o/r for 9m until 00:09:00 UTC"))).toHaveLength(1);
+      expect(told).toHaveLength(c.why ? 1 : 0);
+      if (c.why) expect(told[0]).toMatch(c.why);
+      await lease.release();
+    }
+  });
+
+  test("a yes read long after it was asked for is not believed: the holder asks again and hears that another has the lease", async () => {
+    for (const first of [{ held: true }, new Error("The operation timed out")]) {
+      let clock = 0;
+      const ops: string[] = [];
+      const told: string[] = [];
+      // The process stands still for twelve minutes with its renewal on the way; the lease goes to the next in line.
+      const post = async (_p: string, body: Record<string, unknown>) => {
+        ops.push(String(body.op));
+        if (body.op !== "renew") return { held: true };
+        if (ops.filter((o) => o === "renew").length > 1) return { held: false, holder: "landing B" };
+        clock += 12 * 60_000;
+        if (first instanceof Error) throw first;
+        return first;
+      };
+      const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 1e9, now: () => clock, onLost: (why) => told.push(why), sleep: async () => {} });
+      expect(await lease.assertHeld()).toBe(false);
+      expect(ops).toEqual(["take", "renew", "renew"]);
+      expect(told).toHaveLength(1);
+      expect(told[0]).toMatch(/^landing B holds it; .*ran none of its renewals for 12m/);
+      await lease.release();
+    }
+  });
+
+  test("a renewal that hangs is a fault once its limit passes, said with its time, and the next one runs", async () => {
+    const lines: string[] = [];
+    let renews = 0;
+    let hangs = 1;
+    const post = (_p: string, body: Record<string, unknown>): Promise<any> => {
+      if (body.op !== "renew") return Promise.resolve({ held: true });
+      return ++renews <= hangs ? new Promise(() => {}) : Promise.resolve({ held: true });
+    };
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: 30, renewLimitMs: 10, sleep: async () => {} });
+    await pollUntil(() => lines.includes("renewed the lease on o/r again"), "the renewal after the hung one");
+    expect(lines.filter((l) => /^could not renew the lease on o\/r \(no answer within 0s\) at \d\d:\d\d:\d\d UTC; the server last answered a renewal/.test(l))).toHaveLength(1);
+    // A check that meets a hung renewal asks again too.
+    hangs = renews + 1;
+    expect(await lease.assertHeld()).toBe(true);
+    await lease.release();
+  });
+
+  // A step that prints nothing, as stepProgress watches it.
+  const silentStep = () => Object.assign(new EventEmitter(), { pid: 4242, exitCode: null, signalCode: null }) as unknown as ChildProcess;
+
+  test("looks at a silent step that hang or fail past the stall limit never hold the renewal up nor stop the step", async () => {
+    const looks: Array<() => Promise<string>> = [() => new Promise(() => {}), () => Promise.reject(new Error("ps failed")), () => Promise.resolve("")];
+    for (const signature of looks) {
+      let clock = 0;
+      const lines: string[] = [];
+      const stalls: string[] = [];
+      const idles: unknown[] = [];
+      const post = async (_p: string, body: Record<string, unknown>) => {
+        if (body.op === "renew") { idles.push(body.idle_ms); clock += 4 * 60_000; }
+        return { held: true };
+      };
+      const progress = stepProgress({ now: () => clock, signature, lookLimitMs: 10 });
+      progress.watch(silentStep(), "convex");
+      const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: (l) => lines.push(l), renewMs: 30, renewLimitMs: 1e9, staleMs: 1e9, progress, now: () => clock, onStalled: async (why) => { stalls.push(why); return true; } });
+      // Five renewals are twenty minutes on this clock, twice the stall limit.
+      await pollUntil(() => idles.length >= 5, "five renewals past the looks");
+      expect(stalls).toEqual([]);
+      // The server judges the idle time too, and keeps the last one it was given: each renewal says none.
+      expect(idles.every((ms) => ms === 0)).toBe(true);
+      // Said once, however many looks fail the same way.
+      expect(lines.filter((l) => l.startsWith("could not see whether the running step is moving ("))).toHaveLength(signature === looks[2] ? 0 : 1);
+      await lease.release();
+    }
+  });
+
+  test("a machine that stands still during a look at a silent step asks the server and stops nothing", async () => {
     let clock = 0;
-    const s = server([{ held: true }]);
-    const lease = await holdRepoLease(s.post, { repository: "o/r", holder: "merge A", log: () => {}, renewMs: 1e9, staleMs: 1000, now: () => clock });
-    clock = 1001;
-    expect(await lease.assertHeld()).toBe(false);
-    expect(s.ops).toEqual(["take"]);
+    let looks = 0;
+    const stalls: string[] = [];
+    const idles: unknown[] = [];
+    const post = async (_p: string, body: Record<string, unknown>) => {
+      if (body.op === "renew") idles.push(body.idle_ms);
+      return { held: true };
+    };
+    // The same processes with the same CPU each time; twelve minutes pass while the second look is on its way.
+    const progress = stepProgress({ now: () => clock, signature: async () => { if (++looks === 2) clock += 12 * 60_000; return "4242:0:00.01"; } });
+    progress.watch(silentStep(), "convex");
+    const lease = await holdRepoLease(post, { repository: "o/r", holder: "landing A", log: () => {}, renewMs: 20, progress, now: () => clock, onStalled: async (why) => { stalls.push(why); return true; } });
+    await pollUntil(() => idles.length >= 3, "the renewals after the standstill");
+    expect(stalls).toEqual([]);
+    expect(idles.every((ms) => ms === 0)).toBe(true);
+    expect(await lease.assertHeld()).toBe(true);
+    // The same silence between looks that were read is a stall still.
+    clock += 11 * 60_000;
+    await pollUntil(() => stalls.length > 0, "the stall of a step seen to do nothing");
+    expect(stalls[0]).toMatch(/^convex showed no progress .* for 11m$/);
     await lease.release();
   });
 

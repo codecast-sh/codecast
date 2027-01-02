@@ -11,7 +11,8 @@
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
 import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+import { isPlainPath, namesCredential, NETRC_ENTRY_RE } from "./plainPath";
+export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine, VAULT_DEVICE_HEADER, VAULT_TRIGGER_HEADER } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
 export type SecretKind = (typeof SECRET_KINDS)[number];
@@ -485,13 +486,24 @@ function storagePieces(storage: SigninPayload["local_storage"]): string[] {
   return out;
 }
 
-/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. */
+/** A value past SECRET_REDACTION_MAX as consecutive pieces from its start (the last one ending at its end), so printed whole it is redacted piece by piece, and a part of it from any piece boundary on. No cut lands inside an emoji. */
 function redactionChunks(v: string): string[] {
   const out: string[] = [];
-  for (let i = 0; i + SECRET_REDACTION_CHUNK < v.length; i += SECRET_REDACTION_CHUNK) out.push(v.slice(i, i + SECRET_REDACTION_CHUNK));
-  out.push(v.slice(-SECRET_REDACTION_CHUNK));
+  const splitsPair = (at: number) => /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(v.slice(at - 1, at + 1));
+  let from = 0;
+  while (from + SECRET_REDACTION_CHUNK < v.length) {
+    const cut = from + SECRET_REDACTION_CHUNK;
+    const to = splitsPair(cut) ? cut - 1 : cut;
+    out.push(v.slice(from, to));
+    from = to;
+  }
+  const last = v.length - SECRET_REDACTION_CHUNK;
+  out.push(v.slice(splitsPair(last) ? last + 1 : last));
   return out;
 }
+
+/** The parts of a value around half an emoji (a `\ud83d` escape in a file's JSON parses to one), each long enough to match on its own. */
+const wellFormedParts = (v: string) => (/[\uD800-\uDFFF]/u.test(v) ? v.split(/[\uD800-\uDFFF]/u).filter((p) => p.length >= FILE_PIECE_MIN) : [v]);
 
 /** The values in a payload worth redacting wherever they appear: a key, a
  *  password, a 2FA seed (bare and as its otpauth link), a file whole and in
@@ -501,7 +513,7 @@ function redactionChunks(v: string): string[] {
  *  match whole goes in as redactionChunks. Usernames and urls are not secret,
  *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 4;
+export const REDACTION_RULES_VERSION = 6;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -526,13 +538,13 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
   } else if (kind === "file") {
     const content = (payload as FilePayload).content;
     pushLong(content.trim());
-    for (const piece of filePieces(content)) pushLong(piece);
+    for (const piece of filePieces(content, namesCredential(content) ? undefined : isPlainPath)) pushLong(piece);
   } else {
     const p = payload as SigninPayload;
     for (const c of p.cookies) if (holdsSession(c)) push(c.value);
     for (const piece of storagePieces(p.local_storage)) push(piece);
   }
-  return [...new Set(out)].filter((v) => !isMissingValue(v));
+  return [...new Set(out.flatMap(wellFormedParts))].filter((v) => !isMissingValue(v));
 }
 
 // ---------------------------------------------------------------------------
@@ -573,8 +585,6 @@ const isPersonalProse = (name: string, value: string) => {
 const YAML_PAIR_RE = /^\s*(?:-\s+)?([\w.-]+)\s*:\s+(.+)$/;
 /** The value after a .netrc `password` or `account` keyword, wherever it sits on the line. */
 const NETRC_SECRET_RE = /(?:^|\s)(?:password|account)\s+(\S+)/g;
-/** A .netrc entry starts `machine <host>` or `default`. Only such a text gets NETRC_SECRET_RE: in prose it reads "a password manager" as the password `manager`. */
-const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
 
 /**
  * The parts of a file secret a command prints on their own: each dotenv or
@@ -584,9 +594,10 @@ const NETRC_ENTRY_RE = /^\s*(?:machine\s+\S+|default)(?:\s|$)/m;
  * is one token (a base64 line of a PEM). A value under a credential name
  * counts from SECRET_REDACTION_MIN, any dotenv value from DOTENV_VALUE_MIN,
  * anything else from FILE_PIECE_MIN. PEM armour and urls are the same in
- * every file, so they are left out.
+ * every file, so they are left out. So is a line of the file itself that
+ * `isPublicLine` accepts; a value under a name or in a JSON string is always kept.
  */
-function filePieces(content: string): string[] {
+function filePieces(content: string, isPublicLine: (line: string) => boolean = () => false): string[] {
   const out: string[] = [];
   const keep = (raw: string, min = FILE_PIECE_MIN) => {
     const v = raw.trim();
@@ -621,7 +632,7 @@ function filePieces(content: string): string[] {
         continue;
       }
       if (netrc) for (const m of line.matchAll(NETRC_SECRET_RE)) keep(m[1]!, SECRET_REDACTION_MIN);
-      if (!/\s/.test(line.trim())) keep(line);
+      if (!/\s/.test(line.trim()) && !(text === content && isPublicLine(line.trim()))) keep(line);
     }
   }
   return out;

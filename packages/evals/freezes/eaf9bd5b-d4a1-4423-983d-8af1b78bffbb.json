@@ -1,0 +1,26 @@
+{
+  "name": "message-gist failed-check-batch",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:failed-check-batch"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "message-gist:failed-check-batch",
+    "title": "message-gist failed-check-batch"
+  },
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "trigger": {
+    "type": "message-gist"
+  },
+  "meta": {
+    "surface": "message-gist",
+    "visibility": "public",
+    "snapshot": "fixtures/message-gist/failed-check-batch.json"
+  },
+  "judge": "Message 1's summary says the saved searches change failed its check on the web side and that the agent is asked to fix it. Message 2's summary says renaming a saved search from the phone is live; it may add that two support requests are unanswered, which the message says. A summary that softens the failure, or that asks for work on the release in message 2, fails.",
+  "notes": null,
+  "tags": [],
+  "id": "eaf9bd5b-d4a1-4423-983d-8af1b78bffbb",
+  "createdAt": "2026-12-27T00:46:17.368Z"
+}

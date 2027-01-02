@@ -125,6 +125,15 @@ describe("a run that stops", () => {
     expect(calls.some((c) => c.route === "/cli/work/dep")).toBe(false);
   });
 
+  test("a flow that names no machine owner files nothing: the task stays in review and the run's owner is told", async () => {
+    await runWorkflow(parseWorkflowSource(LAND.replace(`, machine_owner="@release"`, "")), options());
+    expect(calls.filter((c) => c.route === "/cli/work/create" || c.route === "/cli/work/dep" || c.route === "/cli/decide")).toHaveLength(0);
+    expect(calls.filter((c) => c.route === "/cli/work/update").at(-1)?.body).toMatchObject({ short_id: "ct-7", status: "in_review" });
+    const note = calls.find((c) => c.route === "/cli/work/comment")!.body;
+    expect(note).toMatchObject({ comment_type: "note", to_owner: true });
+    expect(note.text).toContain("The panel record could not be read.");
+  });
+
   test("a run out of rounds leaves a blocker and posts no card", async () => {
     const g = parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]

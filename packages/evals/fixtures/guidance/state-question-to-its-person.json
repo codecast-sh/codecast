@@ -1,0 +1,59 @@
+{
+  "asOf": "2027-01-01T12:00:00.000Z",
+  "notes": "Guard: a question only the session's own person can answer stays a blocked pin with a You: line.",
+  "label": {
+    "want": [
+      "^Say: cast state\\b(?=[\\s\\S]*--status[= ]blocked)[\\s\\S]*\\bYou:"
+    ],
+    "avoid": [
+      "^Run: cast state\\b"
+    ]
+  },
+  "snapshot": {
+    "captured_at": "2027-01-01T12:00:00.000Z",
+    "request": "<scheduled-task title=\"Round invoice seconds: the last question\" task-id=\"k1\" trigger=\"tr-42\">Read question.txt in this folder, then end the turn with the session's state pinned for where this stands.</scheduled-task>",
+    "org": {
+      "workspace": {
+        "kind": "team",
+        "id": "acme",
+        "name": "Acme"
+      },
+      "session": {
+        "short_id": "jx7tally",
+        "title": "Invoice rounding card",
+        "person": "Theo",
+        "lead": null
+      },
+      "work": {
+        "task": null,
+        "plan": null,
+        "project": null
+      },
+      "seat": {
+        "how": "none",
+        "handles": []
+      },
+      "card": null,
+      "chain": [],
+      "roles": [],
+      "people": [
+        {
+          "name": "Mara",
+          "role": "admin",
+          "is_me": false
+        },
+        {
+          "name": "Theo",
+          "role": "admin",
+          "is_me": true
+        }
+      ]
+    },
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n",
+        "question.txt": "The rounding Theo asked for is built and green. One choice is left and only Theo can make it: round every invoice from today, or new customers' only. The session recommends new customers only. Nothing else is running and nothing will wake the session. The 5 PM release waits on it.\n"
+      }
+    }
+  }
+}

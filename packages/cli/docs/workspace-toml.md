@@ -31,6 +31,23 @@ Paths relative to the main checkout. Use it for the files a worktree must own:
 `.env`, credentials, local certificates. A missing source is skipped, and a file
 already present in the worktree is never overwritten.
 
+A written list is the whole list: `copy = []` copies none of the files
+detection would pick. Leave the key out to keep detection's list (the `.env`
+family, or `.wt-setup-files`). The other `[setup]` lists still read an empty
+array as missing. Agent context files (`CLAUDE.local.md`, `.mcp.json`, an
+untracked skill) are added to any list, an empty one included. The daemon's
+older fallback route (a plain `git worktree add`) follows a written list too,
+whatever its length, and copies nothing when this file is there but cannot be
+read; only with no file, or no `copy` key, does it take `.wt-setup-files` or
+the `.env` family.
+
+`cast ws heal` copies by the list the project names at the time of the repair,
+read from this file (or, for a worktree a cloud start made, the input the start
+sent), not by the list saved when the worktree was made, so a file the project
+stopped naming does not come back. Its setup commands, ports and env stay as
+saved. When the file cannot be read, the repair copies nothing, says which file,
+and goes on. A repair never removes a file already in the worktree.
+
 The repo-root `.wt-setup-files` convention is still the include list: when that
 file exists, detection reads its lines (one path per line, `#` comments allowed)
 into `copy`. Write the manifest's `copy` only to override it.
@@ -39,6 +56,60 @@ On macOS the bytes are cloned rather than written. APFS gives the worktree a
 copy-on-write view of the same blocks, so copying a large credential directory
 costs no time and no disk. A filesystem without reflinks — and every other
 platform — falls back to a plain copy, so behaviour is identical either way.
+
+### `[setup.starter]`: a tracked file a new worktree starts from
+
+A private file that no worktree should get a copy of, and the tracked file each
+new worktree gets in its place:
+
+```toml
+[setup.starter]                    # private file = tracked file it starts from
+"app/.env" = "app/.env.worktree"
+"app/.env.local" = ""              # a file with one comment line
+```
+
+A starter path is never copied from the main checkout: `copy` and
+`.wt-setup-files` drop it in any spelling (`./app/.env`, `app//.env`, and any
+case on macOS), a copied folder leaves it and any link leading to it out, and a
+cloud start, a session move, a live sync and `cast sync` leave it on its own
+machine in both directions. Like the built-in leave-behind list, they are
+matched by the end of their path there, so a starter at the top level, such as
+`.env`, also holds back every file of that name in subfolders during moves and
+sync. A path counts when any manifest at hand names it:
+the main checkout's, the checkout acquire runs in, a cloud start's input, or
+the one a workspace's record saved.
+
+The file is written by `cast ws acquire` (also with `--skip-setup`), a pool
+claim, `cast ws heal`, deploy trees, the folders Land works in and the scratch
+trees codecast makes for evals and reviews. Its bytes come from git, never from a file on disk: the new
+tree's commit, or HEAD of the main checkout when that commit lacks it. A source
+in neither, or one that is not a regular file there, refuses the tree. Every
+path is checked before the first write:
+
+- a parent folder that is a link, or a folder at the path, is refused; a path
+  whose folder the tree does not have is skipped;
+- a regular file already there stays as it is;
+- a link (one a checkout hook made, say) is replaced in a tree that was never
+  ready. In a tree that was, attaching to it leaves the link and names it, and
+  heal and deploy refuse before they change anything. `cast ws starter <name>`
+  replaces it on purpose;
+- the file is written beside the path with mode 600 and renamed over it, so a
+  write never goes through a link.
+
+The main checkout never gets a starter, nor does a clone a session move finds
+already on the host. Acquire prints one line naming the files it wrote, never
+their contents. A starter path inside a `share` entry is refused, since the
+link would put the write in the main checkout.
+
+`cast ws acquire` refuses a manifest that cannot be read, one with a key
+`[setup]` does not know included. The daemon then falls back to its older plain
+`git worktree add`, which copies no setup file from such a repository. A
+repository with `[setup.starter]`, or whose unreadable manifest speaks of
+starters, never takes that fallback, whatever failed.
+
+Where a manifest speaks of starters, the scratch trees codecast makes with a
+plain `git worktree add` run no checkout hook, since one could link the private
+file in. Any other repository's hooks run there as they always have.
 
 ### `share` — gitignored directories the worktree borrows
 
@@ -268,7 +339,7 @@ A failed step is reported with its output and retried on the next wake; it never
 
 ## `[sync]`
 
-What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files like `.env` included, since both machines are the person's own. A short list of credential files never does (below). What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). A tracked file always travels. This table adjusts that for the repo:
+What travels between the laptop and a cloud host when a session starts there and while its folder is kept in step (`cloud/syncSide.ts`). By default the whole working folder travels, gitignored files included, since both machines are the person's own. A cloud start leaves untracked files named like a credential (`.env*`, keys, `credentials*.json`) unless `[setup] copy` or an `always` pattern names the file; without a copy list `.env` and `.env.local` still go, except when the start moved to another machine than the one asked for. Keeping a folder in step leaves every file with such a name on its own machine, tracked ones too, unless an `always` pattern names it: each side keeps its copy, a commit that changes one reaches a copy nobody edited, and a new laptop copy gets the files `[setup] copy` lists (with no list, the usual `.env` files) from the checkout beside it. The daemon's log names each file left out. A short list of credential files never travels (below). What stays on its own machine, each for a reason `cast sync status` names: dependency and build folders the host rebuilds (`node_modules`, `.venv`, `target`, `dist`, `dist-*`, `.next`, …), untracked audio and video (renders, recordings), untracked compiled programs (they run only where they were built), an untracked file over 100 MB, the largest untracked files while the lot is over 1 GB, files a running process owns (sockets, database journals), nested repositories, and per-machine folders (codecast's worktrees and logs, other agent tools' worktrees, a local Convex backend). Any other tracked file always travels. This table adjusts that for the repo:
 
 ```toml
 [sync]

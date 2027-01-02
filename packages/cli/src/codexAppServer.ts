@@ -1,13 +1,16 @@
 import { EventEmitter } from "events";
 import { spawn, type ChildProcess } from "./proc.js";
+import * as fs from "node:fs";
 import * as readline from "readline";
-import { STABLE_ENV_MODE, type CodexTurnError } from "@codecast/shared/contracts";
+import { MAX_IMAGE_SIZE } from "@codecast/shared/files";
+import { STABLE_ENV_MODE, codexErrorKind, type CodexTurnError } from "@codecast/shared/contracts";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { codexAuthIdentity } from "./codexAuthDecode.js";
 import { extractInlineImages } from "./inlineImage.js";
 import { withWorktreeConfig } from "./worktreeEnv.js";
 import type { ParsedMessage, ToolCall, ToolResult, ImageBlock } from "./parser.js";
+import { APPROVAL_METHODS, approvalResultForMethod, type ApprovalRequest } from "./codexApprovals.js";
 
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -190,7 +193,7 @@ interface DynamicToolCallItem { type: "dynamicToolCall"; id: string; tool: strin
 interface CollabAgentToolCallItem { type: "collabAgentToolCall"; id: string; tool: string; status: string; senderThreadId: string; receiverThreadIds: string[]; prompt?: string | null }
 interface WebSearchItem { type: "webSearch"; id: string; query: string }
 interface ImageViewItem { type: "imageView"; id: string; path: string }
-interface ImageGenerationItem { type: "imageGeneration"; id: string; result: string; status: string }
+interface ImageGenerationItem { type: "imageGeneration"; id: string; result?: string; savedPath?: string | null; status: string }
 interface ContextCompactionItem { type: "contextCompaction"; id: string }
 
 export type ThreadItem =
@@ -219,10 +222,17 @@ function imageMediaTypeForPath(imagePath: string): string {
   return "image/png";
 }
 
-export interface ApprovalRequest {
-  id: number | string;
-  method: string;
-  params: Record<string, unknown>;
+/** The picture a generation made. Its `result` is the image's own bytes in base64, never words to show. The file
+ *  Codex saved is preferred: every progress sync rebuilds the turn, and a path uploads once. Without a usable one
+ *  (a cloud task's path is on another machine; sync drops a file over its cap but shrinks bytes) the bytes go. */
+function generatedImage(item: ImageGenerationItem): ImageBlock | null {
+  if (item.savedPath) {
+    try {
+      const saved = fs.statSync(item.savedPath);
+      if (saved.isFile() && saved.size <= MAX_IMAGE_SIZE) return { mediaType: imageMediaTypeForPath(item.savedPath), localPath: item.savedPath };
+    } catch {} // missing, or in a folder this process may not read
+  }
+  return item.result ? { mediaType: "image/png", data: item.result } : null;
 }
 
 export interface CodexAppServerOptions {
@@ -233,6 +243,14 @@ export interface CodexAppServerOptions {
   reviveDelayMs?: number;
   /** Run this server under another CODEX_HOME: a profile's own login, config and threads. */
   codexHome?: string;
+  /** What Codex says of its limits as turns run: its own report, or the turn it refused for a spent one. `login` is the
+   *  account this process loaded (codexAuthIdentity), which a sign-in on disk since then does not change. */
+  onLimits?: (login: string, seen: CodexLimitsSeen) => void;
+}
+
+export interface CodexLimitsSeen {
+  rateLimits?: unknown;
+  refusal?: CodexTurnError;
 }
 
 interface PendingRequest {
@@ -266,59 +284,19 @@ export function threadForkTimeoutMsForBytes(bytes: number): number {
   return Math.min(10 * 60_000, THREAD_START_TIMEOUT_MS + extraMib * 15_000);
 }
 
-const APPROVAL_METHODS = new Set([
-  "execCommandApproval",
-  "applyPatchApproval",
-  "item/commandExecution/requestApproval",
-  "item/fileChange/requestApproval",
-  "item/permissions/requestApproval",
-  "item/tool/requestUserInput",
-  "item/tool/call",
-]);
-
 const SILENT_NOTIFICATIONS = new Set([
   "thread/tokenUsage/updated",
-  "account/rateLimits/updated",
   "turn/diff/updated",
   "item/commandExecution/terminalInteraction",
-  "serverRequest/resolved",
 ]);
-
-export function approvalResultForMethod(method: string, approved: boolean, params?: Record<string, unknown>): Record<string, unknown> {
-  switch (method) {
-    case "execCommandApproval":
-    case "applyPatchApproval":
-      return { decision: approved ? "approved" : "denied" };
-
-    case "item/commandExecution/requestApproval":
-      return { decision: approved ? "accept" : "decline" };
-
-    case "item/fileChange/requestApproval":
-      return { decision: approved ? "accept" : "decline" };
-
-    case "item/permissions/requestApproval": {
-      const requested = (params?.permissions || {}) as Record<string, unknown>;
-      return approved
-        ? { permissions: requested, scope: "session" }
-        : { permissions: {}, scope: "turn" };
-    }
-
-    case "item/tool/requestUserInput":
-      return { answers: {} };
-
-    case "item/tool/call":
-      return { contentItems: [], success: approved };
-
-    default:
-      return { decision: approved ? "approved" : "denied" };
-  }
-}
 
 export class CodexAppServer extends EventEmitter {
   private process: ChildProcess | null = null;
   private rl: readline.Interface | null = null;
   private nextId = 1;
   private pendingRequests = new Map<number | string, PendingRequest>();
+  /** Approvals Codex waits on, by request id; a restarted server numbers its own from the start again. */
+  private openApprovals = new Map<number | string, ApprovalRequest>();
   private turnAccumulators = new Map<string, TurnAccumulator>();
   private threadModels = new Map<string, string>();
   /** The policy the SERVER resolved for each live thread, taken from the
@@ -359,6 +337,7 @@ export class CodexAppServer extends EventEmitter {
   private codexBinary: string;
   private defaultPermissions?: CodexAppServerOptions["defaultPermissions"];
   private readonly codexHome?: string;
+  private readonly onLimits?: CodexAppServerOptions["onLimits"];
 
   constructor(opts: CodexAppServerOptions) {
     super();
@@ -366,6 +345,7 @@ export class CodexAppServer extends EventEmitter {
     this.onApproval = opts.onApproval;
     this.codexBinary = opts.codexBinary || "codex";
     this.defaultPermissions = opts.defaultPermissions;
+    this.onLimits = opts.onLimits;
     this.codexHome = opts.codexHome ?? (process.env.CODECAST_CODEX_HOME || undefined); // the machine's own server runs where machineCodexHome() says
     this.reviveMinMs = opts.reviveDelayMs ?? REVIVE_MIN_MS;
     this.reviveDelay = this.reviveMinMs;
@@ -712,6 +692,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   respondToApproval(id: number | string, approved: boolean, method?: string, params?: Record<string, unknown>): void {
+    this.openApprovals.delete(id);
     const result = approvalResultForMethod(method || "", approved, params);
     this.log(`[codex-app-server] approval response: method=${method} approved=${approved} result=${JSON.stringify(result)}`);
     this.writeMessage({ jsonrpc: "2.0", id, result });
@@ -841,6 +822,7 @@ export class CodexAppServer extends EventEmitter {
 
   private cleanup(): void {
     this.initialized = false;
+    this.openApprovals.clear();
     this.turnAccumulators.clear();
     if (this.rl) {
       this.rl.close();
@@ -948,15 +930,16 @@ export class CodexAppServer extends EventEmitter {
 
     if (APPROVAL_METHODS.has(method)) {
       const threadId = (params.threadId as string) || "";
-      const approval: ApprovalRequest = { id, method, params };
+      const approval: ApprovalRequest = { id, method, params, stillOpen: () => this.openApprovals.get(id) === approval };
+      this.openApprovals.set(id, approval);
       this.emit("approvalRequested", threadId, approval);
 
       if (this.onApproval) {
-        this.onApproval(threadId, approval).then((approved) => {
-          this.respondToApproval(id, approved, method, params);
-        }).catch((err) => {
+        // An answer to a request that is gone could land on a new server's request with the same id.
+        const answer = (approved: boolean) => { if (approval.stillOpen()) this.respondToApproval(id, approved, method, params); };
+        this.onApproval(threadId, approval).then(answer).catch((err) => {
           this.log(`[codex-app-server] approval handler error: ${err.message}`);
-          this.respondToApproval(id, false, method, params);
+          answer(false);
         });
       }
       return;
@@ -968,6 +951,15 @@ export class CodexAppServer extends EventEmitter {
       id,
       error: { code: -32601, message: "Method not found" },
     });
+  }
+
+  private limitsSeen(seen: CodexLimitsSeen): void {
+    if (!this.authIdentityAtSpawn) return;
+    try {
+      this.onLimits?.(this.authIdentityAtSpawn, seen);
+    } catch (err) {
+      this.log(`[codex-app-server] usage not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private handleNotification(msg: Record<string, unknown>): void {
@@ -999,6 +991,7 @@ export class CodexAppServer extends EventEmitter {
         this.turnAccumulators.delete(turn.id);
         const messages: ParsedMessage[] = threadItemsToMessages(items).map(message => ({ ...message, model: acc?.model }));
         if (turn.status === "failed") {
+          if (codexErrorKind(turn.error) === "limit") this.limitsSeen({ refusal: turn.error! });
           const timestamp = Math.max(Date.now(), ...messages.map(message => message.timestamp + 1));
           messages.push(codexTurnErrorMessage(turn.id, turn.error ?? {}, timestamp, acc?.model));
         }
@@ -1053,6 +1046,14 @@ export class CodexAppServer extends EventEmitter {
         this.emit("statusChanged", params.threadId as string, status);
         break;
       }
+
+      case "account/rateLimits/updated":
+        this.limitsSeen({ rateLimits: params.rateLimits });
+        break;
+
+      case "serverRequest/resolved":
+        this.openApprovals.delete(params.requestId as number | string);
+        break;
 
       default:
         if (!SILENT_NOTIFICATIONS.has(method)) {
@@ -1297,13 +1298,8 @@ export function threadItemToMessage(item: ThreadItem, timestamp = Date.now()): P
     }
 
     case "imageGeneration": {
-      return {
-        uuid: item.id,
-        role: "assistant",
-        content: item.result,
-        timestamp,
-        subtype: "imageGeneration",
-      };
+      const image = generatedImage(item);
+      return image && { uuid: item.id, role: "assistant", content: "", timestamp, images: [image] };
     }
 
     case "contextCompaction":

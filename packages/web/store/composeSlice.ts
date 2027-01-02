@@ -15,9 +15,11 @@
 // session stub the mounted ComposeView reports back, so the slice can tell an
 // empty composer from one holding a draft. Ephemeral UI state (raw set), like
 // the palette toggle.
+import { draftContent } from "../lib/draftContent";
 import type { DraftImageRow } from "../lib/draftImages";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
 import { isConvexId } from "../lib/entityLinks";
+import { dropTemporaryIntentEverywhere } from "./temporarySlice";
 import type { StartStamp } from "../lib/sessionStarts";
 import { withoutUndo } from "@platform/engine";
 import { sync } from "./mutativeMiddleware";
@@ -45,8 +47,11 @@ export type ComposeContext = {
  *  `task_start`: the session is started to do its linked task (a composer
  *  opened on the task), so it starts as the task's Start does: the brief, the
  *  task's model and effort, the note on its issue (dispatch createSession). A
- *  chat about a task (ContextChatInput) links it without this. */
-export type SessionStart = { priority?: string; task_start?: boolean };
+ *  chat about a task (ContextChatInput) links it without this.
+ *  `orchestrator`: the session is started as `priority`'s orchestrator (its
+ *  goal line's Start): the server fixes what it runs on, where and who reads
+ *  it, and gives its first message the brief. */
+export type SessionStart = { priority?: string; task_start?: boolean; orchestrator?: boolean };
 export type ComposeInstance = {
   id: number;
   mode: "modal" | "dock";
@@ -55,6 +60,16 @@ export type ComposeInstance = {
   context?: ComposeContext;
   stubId?: string;
 };
+
+/** A session's no-memory mark on its row (InboxSession). */
+export type NoMemoryFields = {
+  /** Runs without memory (docs/architecture/no-memory.md): set at birth and never turned off. A new-session stub holds the
+   *  composer's switch here (setStubNoMemory), and the create asks for it (createOptionsFromStub). */
+  no_memory?: boolean;
+};
+
+/** The No memory switch rides every create made from the stub and changes nothing about who sees the session. */
+export const noMemoryStart = (stub: NoMemoryFields | null | undefined): { no_memory?: true } => (stub?.no_memory === true ? { no_memory: true } : {});
 
 export type ComposeSliceState = {
   composes: ComposeInstance[];
@@ -75,6 +90,11 @@ export type ComposeSliceState = {
   stampStubStart: (id: string, stamp: StartStamp) => void;
   /** The composer's Ship it switch on a new-session stub (local only). */
   setStubFireAndForget: (id: string, on: boolean) => void;
+  /** The composer's Temporary switch on a new-session stub (local only): the create makes the session temporary (startedTemporary). */
+  setStubTemporary: (id: string, on: boolean) => void;
+  /** The composer's No memory switch on a new-session stub (local only): the create asks for a session without memory
+   *  (createOptionsFromStub). Written as the row's own `no_memory`, so the mark reads one field before and after the server's row. */
+  setStubNoMemory: (id: string, on: boolean) => void;
 };
 
 type StubDraft = { sessions: Record<string, any>; conversations: Record<string, any> };
@@ -132,11 +152,7 @@ export function composeDraftContent(
   state: { drafts: Record<string, any> },
   id: string | null | undefined,
 ): { text: string; images: DraftImageRow[] } | null {
-  if (!id) return null;
-  const d = state.drafts[id];
-  const text = typeof d?.draft_message === "string" ? d.draft_message.trim() : "";
-  const images = Array.isArray(d?.draft_image_storage_ids) ? (d.draft_image_storage_ids as DraftImageRow[]) : [];
-  return text || images.length > 0 ? { text, images } : null;
+  return id ? draftContent(state.drafts[id]) : null;
 }
 
 /** The newest kept compose draft no open composer holds: a local stub
@@ -216,6 +232,20 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       if (!row || isConvexId(id)) return;
       if (on) row._fireAndForget = true;
       else delete row._fireAndForget;
+    }),
+    setStubTemporary: sync(function (this: StubDraft, id: string, on: boolean) {
+      if (isConvexId(id)) return;
+      const row = this.sessions[id];
+      if (on) { if (row) row._temporary = true; }
+      else dropTemporaryIntentEverywhere(this, id, "setStubTemporary", get);
+    }),
+    setStubNoMemory: sync(function (this: StubDraft, id: string, on: boolean) {
+      if (isConvexId(id)) return;
+      for (const row of [this.sessions[id], this.conversations[id]]) {
+        if (!row) continue;
+        if (on) row.no_memory = true;
+        else delete row.no_memory;
+      }
     }),
   };
 }
