@@ -7767,6 +7767,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActio
   profileSignIn: { deviceId: string; profile: string; start?: boolean } | null;
   openProfileSignIn: (target: { deviceId: string; profile: string; start?: boolean }) => void;
   closeProfileSignIn: () => void;
+  // The same, for signing in to an account no machine holds yet (components/AddAccountDialog).
+  addAccount: "claude" | "codex" | null;
+  setAddAccount: (provider: "claude" | "codex" | null) => void;
   closePeopleWall: () => void;
   togglePeopleWall: () => void;
 
@@ -16052,6 +16055,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   profileSignIn: null,
   openProfileSignIn: (target: { deviceId: string; profile: string; start?: boolean }) => set({ profileSignIn: target }),
   closeProfileSignIn: () => set({ profileSignIn: null }),
+  addAccount: null,
+  setAddAccount: (provider: "claude" | "codex" | null) => set({ addAccount: provider }),
   closePeopleWall: () => set({ peopleWallOpen: false }),
   togglePeopleWall: () => set({ peopleWallOpen: !get().peopleWallOpen }),
 

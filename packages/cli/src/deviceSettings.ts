@@ -7,7 +7,7 @@ import { machineCap } from "./machineCaps.js";
 // local config, keyed by canonical slug (the web never sees the slug→config-key
 // mapping). Reported on every heartbeat so the Settings page mirrors what each
 // device actually has, and reflects a `cast install`/`--disable` within ~30s.
-export function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettings & MachineSettingValues & { subagents_per_machine: number; change_checks_per_machine: number; no_memory_launch: true }) | undefined {
+export function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippetSettings & MachineSettingValues & { subagents_per_machine: number; change_checks_per_machine: number; no_memory_launch: true; adds_accounts: true }) | undefined {
   if (!config) return undefined;
   const snippets: Record<string, boolean> = {};
   for (const s of SNIPPET_CATALOG) {
@@ -27,6 +27,7 @@ export function buildDeviceSettingsPayload(config: Config | null): (DeviceSnippe
     // handler re-reads the config before spending anything.
     codex_reset_credit_auto: config.codex_reset_credit_auto === true,
     ...reportedMachineValues(config as unknown as Record<string, unknown>),
+    adds_accounts: true, // start_login takes `add` (daemon.ts startLoginFlow)
     change_checks_per_machine: machineCap("change_checks"),
     subagents_per_machine: normalizeSubagentCaps(config.subagents).per_machine, // judges every worker counted on this machine, whoever spawned it
   };

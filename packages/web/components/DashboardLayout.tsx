@@ -112,6 +112,7 @@ import { useSyncCore } from "../hooks/useSyncCore";
 import { useChatChannelsSync } from "../hooks/useChatSync";
 import { useThreadRowsSync } from "../hooks/useThreadsSync";
 import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
+import { AddAccountDialogHost } from "./AddAccountDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
 import { AddressedPrefetchFeeder } from "../hooks/useAddressedPrefetch";
@@ -624,7 +625,7 @@ function InboxWarmLoop() {
  *  badge, the call surfaces. */
 function WindowOnlyEffects() {
   useChatToasts();
-  return <><Suspense fallback={null}><CallSyncEffects /></Suspense><SeatKillDialog /><HuddleStartHost /><ProfileSignInDialogHost /><ModRuntimes /><ConnectToast /></>;
+  return <><Suspense fallback={null}><CallSyncEffects /></Suspense><SeatKillDialog /><HuddleStartHost /><ProfileSignInDialogHost /><AddAccountDialogHost /><ModRuntimes /><ConnectToast /></>;
 }
 
 function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {

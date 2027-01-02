@@ -121,6 +121,19 @@ export function saveCodexProfile(name: string, opts: { autoNamed?: boolean } = {
   return storeCodexLogin(name, readActiveCodexAuth(), opts.autoNamed);
 }
 
+/** Save the login a sign-in to a further account produced. `already` when this
+ *  machine held that account before. */
+export function addCodexLogin(raw: string): { name: string; email?: string; already?: boolean } {
+  const summary = decodeCodexAuth(raw);
+  const active = activeCodexSummary();
+  const covering = profileCovering(readProfileIndex(), summary)?.[0];
+  if (active.usable && sameLogin(active, summary)) return { name: covering ?? "codex", email: summary.email, already: true };
+  const name = enrollCodexLogin(raw);
+  // A machine with no Codex login of its own starts using this one.
+  if (!active.usable && readActiveCodexAuth() === null) switchCodexAccount(name);
+  return { name, email: summary.email, ...(covering ? { already: true } : {}) };
+}
+
 /** A second sign-in gets its own temporary CODEX_HOME so a cancelled login
  * cannot sign the machine out or overwrite the grant its sessions use. */
 export function enrollCodexLogin(raw: string): string {

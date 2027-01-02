@@ -714,7 +714,7 @@ describe("the runway under each provider's accounts", () => {
     const got = withRunways(rows, [{ provider: "claude", accounts: [account("w@x.com", week(60, 100)), account("k@x.com", week(0, 100), "reserved")], pace, line: [] }], now);
     expect(got[0]!.pool_runway).toMatchObject({ state: "short", accounts: 1, with_room: 1 });
     expect(got[0]!.pool_runway).not.toHaveProperty("line");
-    expect(renderAccountUsage(got, now, c)).toContain("Runway: 1 of 1 account with room; at the last day's pace they run out in 10h, and the next reset that helps is in 4d. Add an account: Settings > Claude Accounts");
+    expect(renderAccountUsage(got, now, c)).toContain("Runway: 1 of 1 account with room; at the last day's pace they run out in 10h, and the next reset that helps is in 4d. Add an account: Settings > Account pool");
   });
 
   test("an account with no reading is said to be unread, never full", () => {
