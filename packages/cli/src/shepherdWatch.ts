@@ -2,12 +2,26 @@
 // (watchedPr.ts), and codecast keeps it in its own table (docs/architecture/pull-requests.md S7). The setting that
 // lets this machine poll is `cast pr shepherd polling on|off|status`.
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { apiPost, type PublishDeps } from "./castApi.js";
-import { readLocalConfig, setShepherdPolling } from "./config/readLocalConfig.js";
+import { defaultConfigDir } from "./config/configDir.js";
+import { readLocalConfig } from "./config/readLocalConfig.js";
+import { readConfigFile, sharedConfigFile } from "./config/sharedConfig.js";
 import { lookOnce, PROBLEM_TEXT, runGh, type LookDeps } from "./watchedPr.js";
 import type { PrLocator } from "./prCommand.js";
 
 const liveDeps: LookDeps = { run: runGh, now: () => Date.now() };
+
+/** Turn this machine's pull request polling on or off (`cast pr shepherd polling`), written back as stored. */
+export function setShepherdPolling(on: boolean): void {
+  const file = sharedConfigFile(defaultConfigDir());
+  const config = readConfigFile(file) ?? {};
+  if ((config.shepherd_polling === true) === on) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...config, shepherd_polling: on }, null, 2), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+}
 
 export const pollingOn = (): boolean => readLocalConfig()?.shepherd_polling === true;
 
