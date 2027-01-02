@@ -4,6 +4,7 @@
 // scanning, so its card wears a single chip: the one that most needs something,
 // then "+N", which opens the whole list in the same order. Pure: the card, the
 // map card and the thread panel all read it.
+import { shepherdNeed } from "@codecast/shared/contracts";
 import { shepherdLines, type StatusOthers } from "./prStatusOthers";
 import { showsCi, type LinkedPr } from "./sessionPullRequests";
 
@@ -16,17 +17,8 @@ export function prFaceKey(pr: LinkedPr): string {
   return pr.state;
 }
 
-// Lower needs more: what the author must fix, what waits on somebody, open with
-// nothing left to do, a draft, then what is over. A word nobody knows is plain open.
-const NEED: Record<string, number> = {
-  ci_red: 0, changes_requested: 0, conflicts: 0,
-  behind: 1, review_pending: 1, ci_pending: 1,
-  draft: 3,
-  merged: 4, closed: 4,
-};
-
-/** How much a pull request needs, 0 (breaks) to 4 (settled). */
-export const prNeed = (pr: LinkedPr): number => NEED[prFaceKey(pr)] ?? 2;
+/** How much a pull request needs, 0 (breaks) to 4 (settled): the order the server picks the card's primary by (contracts shepherdNeed). */
+export const prNeed = (pr: LinkedPr): number => shepherdNeed(prFaceKey(pr));
 
 export type CardPrs = {
   /** The one the card draws. */

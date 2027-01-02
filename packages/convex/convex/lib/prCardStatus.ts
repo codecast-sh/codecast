@@ -1,11 +1,14 @@
 // The pull requests a session shepherds, folded for its inbox card and thread panel
-// (conversations.pr_status). The first is the card's own, as ever, so an older
-// client reads it unchanged; every other open one rides in `others`, the last opened first. That order is the
-// pull requests' own and never moves: ordering by the last update would rewrite the card on every check run.
+// (conversations.pr_status). The first is the card's own, so an older client reads it unchanged; every other open
+// one rides in `others`, the last opened first. The card's own is the one that most needs somebody (contracts
+// shepherdNeed, the order the web's chip reads too), the last opened among equals. Both orders move only when a
+// state does: ordering by the last update would rewrite the card, and every card drawn from it, on every check run
+// and comment on any of the pull requests.
 // One home: nothing else on the row repeats them.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { foldShepherdState } from "./gitRefs";
+import { shepherdNeed } from "@codecast/shared/contracts";
 
 type PR = Doc<"pull_requests">;
 
@@ -14,25 +17,34 @@ export const OTHERS_MAX = 20;
 export type CardPull = { pr_id: Id<"pull_requests">; repository: string; number: number; title: string; state: string; team_id: Id<"teams"> };
 export type CardStatus = CardPull & { at: number; others?: CardPull[] };
 
+// What the card says of a pull request: the shepherd's own word for it, or draft when that word has nothing to fix
+// or wait on (a draft that breaks still says so), so a draft ranks and draws as one.
+const lineState = (pr: PR): string => {
+  const word = pr.shepherd_state ?? foldShepherdState(pr);
+  return pr.draft && pr.state === "open" && shepherdNeed(word) > 0 ? "draft" : word;
+};
+
 const line = (pr: PR): CardPull => ({
   pr_id: pr._id,
   repository: pr.repository,
   number: pr.number,
   title: pr.title,
-  state: pr.shepherd_state ?? foldShepherdState(pr),
+  state: lineState(pr),
   // The pull request's own team decides who reads its line (lib/access prStatusFor).
   team_id: pr.team_id,
 });
 
-/** An open pull request wins over a merged one; none at all is no status. */
+const newestOpened = (a: PR, b: PR) => b.created_at - a.created_at || b.number - a.number || String(a._id).localeCompare(String(b._id));
+
+/** An open pull request wins over a merged one, and the one that most needs somebody over the rest; none at all is no status. */
 export function cardStatus(prs: PR[], at: number): CardStatus | null {
-  const byNewest = [...prs].sort((a, b) => b.updated_at - a.updated_at);
-  const open = byNewest.filter((pr) => pr.state === "open");
-  const chosen = open[0] ?? byNewest[0];
+  const open = prs.filter((pr) => pr.state === "open").sort((a, b) => shepherdNeed(lineState(a)) - shepherdNeed(lineState(b)) || newestOpened(a, b));
+  // With none open, the last to end.
+  const chosen = open[0] ?? [...prs].sort((a, b) => b.updated_at - a.updated_at)[0];
   if (!chosen) return null;
   const others = open
-    .slice(1)
-    .sort((a, b) => b.created_at - a.created_at || b.number - a.number || String(a._id).localeCompare(String(b._id)))
+    .filter((pr) => pr !== chosen)
+    .sort(newestOpened)
     .slice(0, OTHERS_MAX)
     .map(line);
   return { ...line(chosen), at, ...(others.length ? { others } : {}) };
