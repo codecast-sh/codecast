@@ -22,13 +22,13 @@ const flowFile = (root: string) => fs.readFileSync(path.join(root, ".codecast/fl
 describe("cast flow edit change", () => {
   test("on codecast's own flow a station added before Land runs in every round", () => {
     const own = path.resolve(import.meta.dir, "../../../.codecast/flows");
-    const files = () => Object.fromEntries(["change.cast", "change/ci_red.md", "change/review.guide.md", "change/review_fix.md"].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
+    const files = () => Object.fromEntries(["change.cast", ...fs.readdirSync(path.join(own, "change")).map((f) => `change/${f}`)].map((f) => [`.codecast/flows/${f}`, fs.readFileSync(path.join(own, f), "utf8")]));
     const root = repo(files());
     edit(root, { op: "add", station: "lint", before: "land", run: "bun run lint", fix: "direct_ci_red" });
     const g = parseWorkflowFile(path.join(root, ".codecast/flows/change.cast"));
     const on = (id: string) => g.edges.filter((e) => e.from === id && !/failure/.test(e.condition ?? "")).map((e) => e.to);
     // Every round, the first and each after a fix, passes Lint on its way to Land.
-    expect([on("direct_review").includes("lint"), on("direct_ci_red"), on("lint")]).toEqual([true, ["lint"], ["land"]]);
+    expect([on("direct_review").includes("lint"), on("direct_ci_red"), on("fixed_ci"), on("lint")]).toEqual([true, ["fixed_ci"], ["direct_ci_red", "lint"], ["land"]]);
   });
 
   test("add creates the project's flow over the library's, one line, and prints the edit object", () => {

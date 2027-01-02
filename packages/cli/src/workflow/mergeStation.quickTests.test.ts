@@ -245,6 +245,7 @@ test("this repository's own quick tests parse, and each names a test file that e
   const root = resolve(import.meta.dir, "../../../..");
   const read = readQuickTests((cmd, args, cwd) => (args[0] === "show" ? defaultExec("cat", [join(root, QUICK_TESTS_FILE)], root) : defaultExec(cmd, args, cwd)), root, "HEAD");
   expect(read.error).toBeUndefined();
-  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure", "fast refresh boundaries", "record hold", "mobile guards", "counted limits", "cast startup size"]);
+  expect(read.tests.map((t) => t.name)).toEqual(["max lines", "convex entry closure", "fast refresh boundaries", "record hold", "mobile guards", "counted limits", "cast startup size",
+    "generated api", "email and name guards", "priority cards", "doc references", "ci workflow"]);
   for (const t of read.tests) for (const file of /^bun test ((?: ?\.\/\S+)+)$/.exec(t.run)![1].split(" ")) expect(existsSync(join(root, file)), file).toBe(true);
 });
