@@ -37,7 +37,17 @@ describe("released children survive their lead's retirement", () => {
           .filter((c) => c.command === "kill_session").map((c) => JSON.parse(c.args).conversation_id);
         expect(kills).not.toContain(String(kids[0]));
         expect(kills).toContain(String(s.ids.conv));
-        for (const id of kids.slice(1)) {
+        const [, attached, inProcess] = kids;
+        if (action === "fresh restart") {
+          // Still running and still the role's, so it goes on under the new seat (orgRoles.seatWorkers.test.ts).
+          const moved = (await ctx.db.get(attached))!;
+          const seat = (await ctx.db.query("conversations").collect()).find((c) => String(c.standing_role_id) === String(s.ids.role))!;
+          expect(String(seat._id)).not.toBe(String(s.ids.conv));
+          expect(String(moved.parent_conversation_id)).toBe(String(seat._id));
+          expect(moved.inbox_dismissed_at).toBeUndefined();
+          expect(kills).not.toContain(String(attached));
+        }
+        for (const id of action === "fresh restart" ? [inProcess] : [attached, inProcess]) {
           expect((await ctx.db.get(id))!.inbox_dismissed_at).toBeGreaterThan(0);
           expect(kills).toContain(String(id));
         }
