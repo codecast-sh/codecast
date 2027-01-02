@@ -127,6 +127,8 @@ describe("a placed run's refreeze", () => {
     const w = await placedWorld("stale");
     write(w.laptop, "b.txt", "newer\n");
     git(w.laptop, "commit", "-qm", "newer b", "--", "b.txt");
+    git(w.laptop, "push", "-q", "origin", "HEAD:main");
+    git(w.laptop, "fetch", "-q", "origin");
     write(w.laptop, "b.txt", "base\n");
     const old = Date.now() / 1000 - 3 * 86_400;
     fs.utimesSync(path.join(w.laptop, "b.txt"), old, old);
