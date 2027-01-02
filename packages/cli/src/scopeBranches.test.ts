@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { spawn } from "./proc.js";
+import { execFileSync, spawn } from "./proc.js";
 import { chooseBranch, describeEnded, endBranch, scopeBranches, scopeMembers, stillThere, type Member } from "./scopeBranches.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 
@@ -59,8 +59,13 @@ test("the agent keeps what it runs under and its own launcher, and an agent it s
 
 test("a tmux server and Codex's shared server stay, because other sessions live in them", () => {
   const server = row(50, 1, "tmux: server", 900);
-  const pane = row(51, 50, "python3", 800);
-  expect(ended([shell, agent, server, pane])).toEqual([51]);
+  const pane = [row(51, 50, "bash", 2), row(52, 51, "python3", 1800)];
+  expect(ended([shell, agent, server, ...pane])).toBe("small");
+  // Its parent in the pane has gone, and only the environment still says where it came from.
+  const lost = row(53, 1, "python3", 1700, { tmuxServer: 50 });
+  expect(ended([shell, agent, server, lost])).toBe("small");
+  // The agent's own pane is on a server outside the scope.
+  expect(ended([shell, agent, server, ...pane, ...loop(11).map((m) => ({ ...m, tmuxServer: 7 }))])).toEqual([20, 21, 22, 23, 24, 25, 26]);
   const shared = row(60, 11, "codex", 900, { client: null, command: "/opt/codex app-server --listen x --managed-daemon" });
   expect(ended([shell, agent, shared, row(61, 60, "python3", 3000)])).toBe("small");
 });
@@ -103,25 +108,55 @@ linux("a loop that keeps starting programs ends whole, and the agent and its oth
     for (const pid of known) try {
       for (const child of readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(" ")) if (child) known.add(Number(child));
     } catch {}
-    writeFileSync(join(dir, "next"), [...known].join("\n"));
-    renameSync(join(dir, "next"), join(dir, "cgroup.procs")); // the kernel never shows half a list
+    writeFileSync(join(dir, "cgroup.procs"), [...known].join("\n"));
   };
-  look();
-  const tick = setInterval(look, 2);
   try {
     let members: Member[] = [];
-    await pollUntil(async () => (members = await scopeMembers(dir)).length > 12 && !!scopeBranches(members), "the loop");
+    await pollUntil(async () => (look(), members = await scopeMembers(dir)).length > 12 && !!scopeBranches(members), "the loop");
     const branches = scopeBranches(members)!.branches;
     const branch = branches.find((b) => b.members.length > 1)!;
-    const gone = await endBranch(branch, dir, 300);
+    const gone = await endBranch(branch, dir, 300, (d) => { look(); return scopeMembers(d); }); // the kernel's list is never old
     expect(gone.length).toBeGreaterThanOrEqual(branch.members.length);
     expect(gone.length).toBeLessThan(100); // it was stopped first: left running it starts all 400
-    look();
-    const left = await scopeMembers(dir);
-    expect(left.map((m) => m.pid).sort()).toEqual([started.pid!, ...branches.find((b) => b.members.length === 1)!.members.map((m) => m.pid)].sort());
+    const quiet = branches.find((b) => b.members.length === 1)!.members[0]!;
+    // A killed program takes a moment to go. One that was missed would sleep on for minutes.
+    await pollUntil(async () => (look(), await scopeMembers(dir)).length === 2, "the loop to be gone");
+    expect(pids(await scopeMembers(dir))).toEqual(pids([members.find((m) => m.client)!, quiet]));
   } finally {
-    clearInterval(tick);
     for (const pid of [...known].reverse()) try { process.kill(pid, "SIGKILL"); } catch {}
     rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+linux("another session's pane on a tmux server the agent started is never chosen, nor what lost its parent there", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tmux-proof-"));
+  const socket = join(dir, "s");
+  const env = { ...process.env, TMUX: "" };
+  const agent = spawn("bash", ["-c", "exec -a claude sleep 300"], { stdio: "ignore" });
+  const tmux = (...args: string[]) => execFileSync("tmux", ["-S", socket, "-f", "/dev/null", ...args], { encoding: "utf8", env }).trim();
+  const fill = `x=$(head -c 30000000 /dev/zero | tr "\\0" x); echo $$ > ${dir}`;
+  try {
+    tmux("new-session", "-d", "-s", "own", "sleep 300");
+    tmux("new-session", "-d", "-s", "other", `bash -c '(${fill}/lost; sleep 300; :) & disown; exec bash -c "${fill.replaceAll('"', '\\"').replaceAll("$", "\\$")}/pane; sleep 300; :"'`);
+    const server = Number(tmux("display-message", "-p", "#{pid}"));
+    const known = new Set([agent.pid!, server]);
+    let members: Member[] = [];
+    await pollUntil(async () => {
+      for (const pid of known) try {
+        for (const child of readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(" ")) if (child) known.add(Number(child));
+      } catch {}
+      writeFileSync(join(dir, "cgroup.procs"), [...known].join("\n"));
+      members = await scopeMembers(dir);
+      return members.filter((m) => m.name === "bash" && m.memory > 20 * MiB).length >= 2;
+    }, "both programs of the other session");
+    expect(members.find((m) => m.pid === server)?.tmuxServer).toBeUndefined();
+    expect(pids(members.filter((m) => m.tmuxServer === server))).toEqual(pids(members.filter((m) => m.pid !== server && m.pid !== agent.pid)));
+    expect(chooseBranch(members, 64 * MiB)).toEqual({ spare: "small" });
+    // The same with every link to the server gone.
+    expect(chooseBranch(members.map((m) => (m.ppid === server ? { ...m, ppid: 1 } : m)), 64 * MiB)).toEqual({ spare: "small" });
+  } finally {
+    try { tmux("kill-server"); } catch {}
+    agent.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
   }
 }, 20_000);
