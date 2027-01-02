@@ -67,6 +67,12 @@ function readEnv(pid: number): Env | null {
   return strings && pickEnv(strings);
 }
 
+/** The session a process was started by, as its environment names it. */
+export function envSessionOf(pid: number, read: (pid: number) => Env | null = readEnv): string | null {
+  const env = read(pid);
+  return env && sessionIdFromEnv(env);
+}
+
 /**
  * Whether the environment a tmux server was started with puts it on the default
  * socket tmux answers from under `env`. tmux takes the socket TMUX names, else

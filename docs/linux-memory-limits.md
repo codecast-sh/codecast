@@ -96,17 +96,20 @@ touching the others. Each works alone, with or without `enabled`.
   Nothing is killed. It must be a whole number of at least 128, which leaves an
   agent client room for a shell and four programs of its own size.
 - `agentSoftGiB` is the memory in GiB above which Linux slows the session down
-  and takes memory back from it, systemd's MemoryHigh. Nothing is killed. It
-  must be at least 2, the floor of every size here, and below the host's
-  memory. With the hard limits on it must also be below the hard limit of an
-  agent session, which can shrink on a busy host.
+  and takes memory back from it, systemd's MemoryHigh. Swap is off for the
+  session. When the slowdown lasts, Codecast ends programs in the session, see
+  below. It must be at least 2, the floor of every size here, and below the
+  host's memory. With the hard limits on it must also be below the hard limit
+  of an agent session, which can shrink on a busy host.
 
 A missing value leaves that limit off. An invalid one does too, with a
 diagnostic. No default is given because the numbers are still being measured.
 
 With only these set, each new agent starts in a scope of its own under
 `codecastsessions.slice`. That slice has no limit, and the scope has no
-MemoryMax or MemorySwapMax. With the hard limits on, all limits sit on the one
+MemoryMax. `agentSoftGiB` also sets MemorySwapMax to 0 on the scope, because a
+loop otherwise fills the host's swap. `agentThreads` alone sets no memory
+property. With the hard limits on, all limits sit on the one
 scope in `codecastwork.slice`. When the hard limits are on and the host has no
 room for their slice, the session still gets its own limits. `cast queue` shows only the
 hard limits, so its slice reads "inactive" when only these are set. Sessions in
@@ -123,6 +126,38 @@ fills the cache up to it in a healthy session. The line comes when `high` in
 `memory.events` is still rising and `full avg10` in `memory.pressure` is at
 least 25, so for a quarter of the last ten seconds everything in the session
 that had work was waiting for memory.
+
+### Ending a loop above the soft limit
+
+The soft limit slows a loop and does not stop it. Measured on a 16 GB host with
+a limit of 2 GB and 40 programs of 300 MB, nothing was killed, the session used
+2.3 GB after 14 seconds and 2.8 GB after 110, still growing by about 5 MB a
+second, and the slowed programs raised the load average to 39. With swap allowed
+the loop used all 1.6 GB of free swap in about a minute. A thread limit of 20
+held the programs and not the memory. The slowed agent can hardly end the loop
+itself.
+
+So when the condition of the slowdown line holds for 30 seconds without a break,
+the daemon ends the branch of the session that uses the most memory, and after
+each further 10 seconds of it the next. A branch is a program the agent started,
+or one whose parent has gone, with everything below it. Programs that one
+command left behind count as one branch. The branch is stopped first, so a loop
+cannot start more, then gets SIGTERM and after 2 seconds SIGKILL. The
+conversation gets a line with the number of programs, their memory and the name
+of the largest.
+
+It never ends the agent or what the agent runs under, a tmux server, or
+Codex's shared server with what runs there. It ends nothing, and says so once,
+when it cannot tell which program is the agent, when the agent itself holds more
+than half of the session's memory, and when no branch uses a tenth of the limit.
+
+A daemon that starts takes up the running sessions that have a soft limit, as
+long as the setting is still there. While no daemon runs, nothing is ended.
+
+Ordinary sessions can be large. Among 91 agents on one host the median was 40
+threads and 0.4 GB, 90% stayed under 64 threads and 1.5 GB, and the highest were
+150 threads and 9.8 GB. A limit of 2 GB would slow ordinary sessions there, and
+could end a build or a test run in them.
 
 Read the values of every running session, and what it has used at most:
 
@@ -141,10 +176,10 @@ What these limits do not do:
 - They do not cover commands of Codex sessions on a shared app server, which
   run outside any session's scope, or sessions started before the setting.
 - The thread limit does not limit memory. A few large programs can fill a host.
-- The soft limit is not a ceiling. A session can go above it slowly, and on a
-  host with swap its memory moves there first. Many sessions together can still
-  fill the host.
-- Linux counts slowed programs as waiting, so they raise the load average.
+- The soft limit is not a ceiling. Many sessions together can still fill the
+  host, and so can programs that each leave their parent and their process group,
+  because they are ended one at a time.
+- Slowed programs count as waiting, so they raise the load average.
 
 ## Diagnostics and limits of coverage
 
@@ -159,7 +194,8 @@ after the cgroup disappears. Without it the message can be less specific.
 A session keeps its transcript and follows its existing resume path.
 
 After a daemon restart, running agents keep their kernel limits but lose
-the observer that reports memory kills to the session. Scope names contain
+the observer that reports memory kills and a reached thread limit to the
+session. Only the watch over the soft limit is taken up again. Scope names contain
 random IDs and the link to a conversation lives in the launching daemon.
 Use the kernel journal to investigate kills for those agents. New launches
 get observers as usual.

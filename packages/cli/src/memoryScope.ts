@@ -26,10 +26,13 @@ export function anonymousBytes(dir: string) {
 }
 type Kind = "agent" | "ci" | "shared";
 type Settings = { enabled?: boolean; agentGiB?: number; ciGiB?: number; totalGiB?: number; agentSoftGiB?: number; agentThreads?: number };
+/** How long a session may be held back at its soft limit before Codecast ends a branch of it, and then the next, in ms. */
+type Patience = { first: number; again: number };
+const patient: Patience = { first: 30_000, again: 10_000 };
 /** Bytes, and 0 for a hard limit that is not set: `total` of the slice, `limit` of the scope. `soft` is the scope's MemoryHigh, `tasks` its TasksMax in threads. */
-export type Limits = { slice: string; total: number; limit: number; soft?: number; tasks?: number };
-/** `agentAlive` is false once no agent process is left in the scope. */
-export type MemoryReport = (message: string, agentAlive: boolean) => void;
+export type Limits = { slice: string; total: number; limit: number; soft?: number; tasks?: number; patience?: Patience };
+/** `agentAlive` is false once no agent process is left in the scope, and undefined when that cannot be told. */
+export type MemoryReport = (message: string, agentAlive?: boolean) => void;
 const warn = (message: string) => console.warn("[memory]", message);
 // Admission asks again every second or so while a Local CI run waits.
 let lastWarning = "";
@@ -42,14 +45,20 @@ export function readKernelFile(file: string): string {
   try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; }
 }
 
-/** One process of a cgroup: its parent, its arguments and the agent client it is, or null when it cannot be read. */
+/** A process from its /proc stat and cmdline. `born` is its start in clock ticks since boot, which with the pid names it for good. */
+export function parseProcess(stat: string, cmdline: string) {
+  const end = stat.lastIndexOf(")");
+  const name = stat.slice(stat.indexOf("(") + 1, end);
+  const fields = stat.slice(end + 2).split(" ");
+  const args = cmdline.split("\0");
+  return { name, state: fields[0], parent: Number(fields[1]), pgid: Number(fields[2]), terminal: Number(fields[4]), born: Number(fields[19]), args,
+    client: agentBinaryFromPsRow(name, args.slice(0, 2).join(" ")) };
+}
+
+/** One process of a cgroup, or null when it cannot be read. */
 export function readProcess(pid: number, proc = "/proc") {
   const stat = readKernelFile(proc + "/" + pid + "/stat");
-  if (!stat) return null;
-  const end = stat.lastIndexOf(")");
-  const args = readKernelFile(proc + "/" + pid + "/cmdline").split("\0");
-  return { parent: Number(stat.slice(end + 2).split(" ")[1]), args,
-    client: agentBinaryFromPsRow(stat.slice(stat.indexOf("(") + 1, end), args.slice(0, 2).join(" ")) };
+  return stat ? parseProcess(stat, readKernelFile(proc + "/" + pid + "/cmdline")) : null;
 }
 
 const agentIn = (dir: string) => readKernelFile(dir + "/cgroup.procs").split("\n")
@@ -192,19 +201,30 @@ export function killedProcess(lines: string, unit: string) {
 // counter in a healthy session, and taking cache back costs almost no time.
 // `full` is the share of the last ten seconds in which every task that had work
 // waited for memory at once, which includes the sleeps the kernel gives tasks
-// of a scope above its soft limit.
+// of a scope above its soft limit. A loop measured on a 16 GB host passed 25
+// after about 10 s, and without a soft limit it stayed under 0.2.
 const slowedShare = 25;
+// Slowed tasks sleep up to 2 s at a time, so the counter can stand still for a look or two.
+const stillRising = 5_000;
+// A longer gap between two looks (a suspended machine) says nothing about the time between.
+const blindGap = 10_000;
 const slowed = (pressure: string) => Number(/^full avg10=([\d.]+)/m.exec(pressure)?.[1] ?? 0) >= slowedShare;
 const counter = (name: string, counters: string) => Number(new RegExp("^" + name + " (\\d+)", "m").exec(counters)?.[1] ?? 0);
 
 // OOMPolicy=continue leaves the agent running when a child dies. The
 // scope's Result alone cannot tell us that. The kernel names the victim in
 // the journal, and the scope path there distinguishes concurrent kills.
+const observed = new Set<string>();
 export function observe(dir: string, unit: string, limits: Limits, report: MemoryReport) {
+  observed.add(unit);
   const events = path.join(dir, "memory.events");
   let seen = 0;
   let high = 0;
   const told = new Set<string>();
+  const patience = limits.patience ?? patient;
+  let roseAt = -Infinity, lookedAt = 0, heldSince: number | undefined, wait = patience.first;
+  let relief: Promise<void> | undefined;
+  let telling = Promise.resolve();
   let lastPid: number | undefined;
   let last: string | undefined;
   let pending = Promise.resolve();
@@ -230,10 +250,46 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
     report(last, agentIn(dir));
   }
   // Nothing died, so this is never a failed session, only a line for an agent that works on. Once per scope.
-  function tellOnce(message: string) {
+  function tellOnce(message: string, agentAlive: boolean | undefined = agentIn(dir)) {
     if (told.has(message)) return;
     told.add(message);
-    if (agentIn(dir)) report(message, true); else warn(message);
+    if (agentAlive === false) warn(message); else report(message, agentAlive);
+  }
+  // The soft limit slows a loop and does not stop it, and a slowed agent can hardly stop it either.
+  async function relieve(soft: number) {
+    const { chooseBranch, describeEnded, endBranch, scopeBranches, scopeMembers } = await import("./scopeBranches.js");
+    const choice = chooseBranch(await scopeMembers(dir), soft);
+    if ("end" in choice) {
+      const ended = await endBranch(choice.end, dir);
+      if (ended.length) report(describeEnded(ended) + ", because this session stayed above its soft memory limit.", !!scopeBranches(await scopeMembers(dir)));
+    } else if (choice.spare === "no agent") {
+      tellOnce("This session stays above its soft memory limit. Codecast cannot tell which of its programs is the agent, so it ends none of them.", undefined);
+    } else {
+      tellOnce("This session stays above its soft memory limit. " + (choice.spare === "agent" ? "The agent itself holds most of the memory" : "No single program in it uses much") + ", so Codecast ends nothing.", true);
+    }
+  }
+  function checkSoft(soft: number, over: number) {
+    const now = Date.now();
+    const back = slowed(readKernelFile(dir + "/memory.pressure"));
+    if (over > high) roseAt = now;
+    if (back && over > high && !told.has("slowed")) {
+      told.add("slowed");
+      // Reading arguments can wait for a slowed process, so not on the event loop.
+      telling = import("./scopeBranches.js").then(async ({ scopeBranches, scopeMembers }) => {
+        tellOnce("This session is above its soft memory limit of " + describe(soft) + ", so Linux is slowing it down. If that goes on for " +
+          patience.first / 1000 + " seconds, Codecast ends the programs in it that use the most memory.", !!scopeBranches(await scopeMembers(dir)));
+      }).catch((error) => warn(String(error)));
+    }
+    if (!back || now - roseAt > stillRising || now - lookedAt > blindGap) { heldSince = undefined; wait = patience.first; }
+    lookedAt = now;
+    if (!back || now - roseAt > stillRising || finished) return;
+    heldSince ??= now;
+    if (relief || now - heldSince < wait) return;
+    relief = relieve(soft).catch((error) => warn("Could not relieve a session above its soft limit. " + String(error))).then(() => {
+      relief = undefined;
+      heldSince = Date.now();
+      wait = patience.again;
+    });
   }
   function inspect() {
     const counters = limits.limit || limits.soft ? readKernelFile(events) : "";
@@ -242,9 +298,7 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
       tellOnce("This session reached its limit of " + limits.tasks + " threads. New programs in it fail with \"cannot fork\" until others in it end.");
     }
     const over = counter("high", counters);
-    if (limits.soft && over > high && slowed(readKernelFile(dir + "/memory.pressure"))) {
-      tellOnce("This session is above its soft memory limit of " + describe(limits.soft) + ", so Linux is slowing it down.");
-    }
+    if (limits.soft) checkSoft(limits.soft, over);
     high = over;
     const count = limits.limit ? counter("oom_kill", counters) : 0;
     if (count > seen) {
@@ -258,7 +312,8 @@ export function observe(dir: string, unit: string, limits: Limits, report: Memor
   async function close() {
     stopWatching();
     clearInterval(poll);
-    await pending;
+    await Promise.all([pending, telling, relief]);
+    observed.delete(unit);
     if (!limits.limit) return;
     // The last process can disappear together with its cgroup before the
     // event is readable. A continue scope can even have a successful Result.
@@ -315,7 +370,9 @@ export function scopeProperties(kind: Kind, limits: Limits): string[][] {
   if (kind === "shared") return [];
   return [
     ["Slice", "s", limits.slice],
-    ...(limits.limit ? [["MemoryMax", "t", String(limits.limit)], ["MemorySwapMax", "t", "0"]] : []),
+    ...(limits.limit ? [["MemoryMax", "t", String(limits.limit)]] : []),
+    // With swap a session above its soft limit would fill the host's swap instead of slowing down.
+    ...(limits.limit || limits.soft ? [["MemorySwapMax", "t", "0"]] : []),
     ...(limits.soft ? [["MemoryHigh", "t", String(limits.soft)]] : []),
     ...(limits.tasks ? [["TasksMax", "t", String(limits.tasks)]] : []),
     ["OOMPolicy", "s", kind === "ci" && limits.limit ? "kill" : "continue"],
@@ -371,6 +428,28 @@ export async function placeNewProcess(pid: number, kind: Kind, report: MemoryRep
   }
 }
 
+/**
+ * Takes up the sessions with a soft limit that an earlier daemon started: their limits hold in the kernel, but nothing
+ * ends a loop in them. Only while this daemon's own settings have a soft limit, so a test's daemon leaves them alone.
+ * `report` gets the scope's folder, because who is in it is known later than this. Returns how many were taken up.
+ */
+export function adoptScopes(report: (dir: string, message: string, agentAlive?: boolean) => void, root = base): number {
+  if (!configuredLimits("agent")?.soft) return 0;
+  let count = 0;
+  for (const name of [slice, sessionSlice]) {
+    let units: string[] = [];
+    try { units = fs.readdirSync(root + name); } catch { /* No session runs in it. */ }
+    for (const unit of units) {
+      const dir = root + name + "/" + unit;
+      const soft = Number(readKernelFile(dir + "/memory.high"));
+      if (!unit.startsWith("cast-agent-") || observed.has(unit) || !(soft > 0)) continue;
+      observe(dir, unit, { slice: name, total: 0, limit: 0, soft }, (message, agentAlive) => report(dir, message, agentAlive));
+      count++;
+    }
+  }
+  return count;
+}
+
 const shipSlice = "codecastship.slice";
 
 /** Whether work that ships is held back with the sessions: in the daemon's group, unless hard memory limits give them a slice of their own, or in the scope of a session with limits of its own. */
@@ -416,8 +495,8 @@ export type MemoryKillSync = Pick<SyncService, "setSessionError"> & {
 };
 
 /** A killed child is a line in the conversation of an agent that works on. session_error is for an agent that is gone: the apps show it as failed. */
-export async function reportMemoryKill(sync: MemoryKillSync, conversationId: string, message: string, agentAlive: boolean) {
-  if (agentAlive) await sync.addMessage({ conversationId, messageUuid: `memory-kill-${randomUUID()}`, role: "system", subtype: "informational", content: message + " The agent is still running.", timestamp: Date.now() });
+export async function reportMemoryKill(sync: MemoryKillSync, conversationId: string, message: string, agentAlive?: boolean) {
+  if (agentAlive !== false) await sync.addMessage({ conversationId, messageUuid: `memory-kill-${randomUUID()}`, role: "system", subtype: "informational", content: message + (agentAlive ? " The agent is still running." : ""), timestamp: Date.now() });
   else await sync.setSessionError(conversationId, message, { force: true });
 }
 

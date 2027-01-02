@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
-import { reportMemoryKill, scopePane } from "./memoryScope.js";
+import { adoptScopes, reportMemoryKill, scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -492,7 +492,7 @@ import { CAN_LOWER, logBackgroundTo, setBackgroundSessions, setGovernorBackgroun
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { darwinExecStrings } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
-import { followsCredentialStore, onDefaultTmuxSocket, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
+import { envSessionOf, followsCredentialStore, onDefaultTmuxSocket, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxSessionEnvUpdates, tmuxSessionKeyOf, withoutSessionIds } from "./processEnv.js";
 import { lastPermissionMode, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
 import { dropGreySuggestion } from "./greySuggestion.js"; import { offerKeepOption } from "./agentOffers.js"; import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
@@ -33371,6 +33371,15 @@ async function main(): Promise<void> {
     // A kill or Close sent while no daemon listened never ran: those hosts stop through the kill's own teardown, worktrees kept.
     void claudeSdkBackend?.stopRetiredHosts((c, s) => conversationForbidsResurrection(c, s, "BOOT-SWEEP", { trustStatusFallback: false }), (c, s) => killConversationBackends(c, "ends", s));
   }).catch((err) => log(`[claude-sdk] reattach failed: ${err instanceof Error ? err.message : String(err)}`));
+
+  const adopted = adoptScopes((dir, message, agentAlive) => void (async () => {
+    log(message, "warn");
+    const { scopeMembers } = await import("./scopeBranches.js");
+    const pids = (await scopeMembers(dir)).map((m) => m.pid);
+    const sid = [...sessionProcessCache].find(([, p]) => pids.includes(p.pid))?.[0] ?? pids.map((pid) => envSessionOf(pid)).find((id) => id && conversationCache[id]);
+    if (sid && conversationCache[sid]) await reportMemoryKill(ownLines(syncService), conversationCache[sid], message, agentAlive);
+  })().catch(logConvexFailure));
+  if (adopted) log(`[memory] watching ${adopted} running session(s) with a soft memory limit again`);
 
   // Streamed through redactSecrets, as the transcript message it hands off to is.
   replyStreamLaunch.tracker = new ReplyStreamTracker({
