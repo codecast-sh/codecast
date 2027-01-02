@@ -14,6 +14,7 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useOnRequest } from "../../hooks/useOnRequest";
 import { useTabContext } from "../../lib/tabParams";
 import { useVaultLocalPath } from "../../hooks/useVaultLocalPath";
+import { useVaultReconnect } from "../../hooks/useVaultReconnect";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useConvex } from "convex/react";
 import {
@@ -151,6 +152,8 @@ function VaultContent() {
   useWatchEffect(() => {
     if (connection === "idle") void connect(convex);
   }, [connection, connect, convex]);
+
+  useVaultReconnect();
 
   // The raw `l` rides through, so a column or a flash range survives the rewrite.
   useVaultLocalPath(localPath, targetLineRaw ?? undefined, router, searchParams.get("d"));

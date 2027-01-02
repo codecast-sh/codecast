@@ -156,6 +156,12 @@ export function readFailureLabel(e: unknown): string {
   return "Daemon unreachable";
 }
 
+/** A failure (readFailureLabel) that says nothing about the file, so asking
+ *  again can succeed. */
+export function isTransientReadFailure(reason: string): boolean {
+  return reason === "Timed out" || reason === "Daemon unreachable";
+}
+
 export async function listVaults(ep: VaultEndpoint): Promise<VaultInfo[]> {
   const res = await loopbackFetch(ep, "/vault/roots");
   if (!res.ok) throw new VaultRequestError(`vault roots: ${res.status}`, res.status);

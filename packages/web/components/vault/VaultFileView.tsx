@@ -10,12 +10,14 @@ import { FileQuestion, FileWarning } from "lucide-react";
 import { DaemonReconnecting, FileUnavailable } from "./FileUnavailable";
 import { VAULT_MAX_PREVIEW_BYTES, vaultFileKind } from "@codecast/shared/contracts";
 import { CODE_EDITOR_MAX_BYTES } from "../../lib/code/limits";
-import { readFailureLabel, vaultAssetUrl } from "../../lib/vault/client";
+import { vaultAssetUrl } from "../../lib/vault/client";
 import { useVaultStore } from "../../store/vaultStore";
 import { bufferKey, useCodeStore } from "../../store/codeStore";
 import { VaultFileHeader } from "./VaultFileHeader";
 import { CodeFileBar } from "../code/CodeFileBar";
+import { LoadingBar } from "../ui/LoadingBar";
 import { useVaultEntryState } from "./useVaultEntry";
+import { useVaultBodyRead } from "./useVaultBodyRead";
 import { isPptxName } from "../deckPreview/kind";
 import { isDocxName } from "../docPreview/kind";
 import { isWorkbookName } from "../sheetPreview/kind";
@@ -47,7 +49,7 @@ if (typeof window !== "undefined") {
 
 export const VaultFileView = memo(function VaultFileView({ path, line }: { path: string; line?: string | null }) {
   const entry = useVaultStore((s) => s.files[path]);
-  const entryState = useVaultEntryState(path);
+  const [entryState, askEntryAgain] = useVaultEntryState(path);
   const body = useVaultStore((s) => s.bodies[path]);
   const endpoint = useVaultStore((s) => s.endpoint);
   const vaultId = useVaultStore((s) => s.activeVaultId);
@@ -65,54 +67,21 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   const tooLarge = size > (kind === "text" ? CODE_EDITOR_MAX_BYTES : VAULT_MAX_PREVIEW_BYTES);
   const title = path.slice(path.lastIndexOf("/") + 1);
 
-  // Text arrives on demand, unlike notes, which are all held from the scan:
-  // from the local daemon, or from the mirror for a vault on another machine.
-  // `endpoint` is a dep on purpose: a cached boot paints this view before the
-  // daemon handshake lands, and the ask has to repeat once there is one.
-  // A read that came back with nothing is remembered for that version of the
-  // entry, so the editor stays mounted until a read has actually failed, "not
-  // asked yet" never flashes as "couldn't read", and a file that returns (an
-  // add or change event) is read again.
-  const readKey = `${path}@${entry?.mtime ?? ""}`;
-  // The last failed read: which version of the entry, and why (a status a
-  // person can act on). Retry clears it and asks again.
-  const [failedRead, setFailedRead] = useState<{ key: string; reason: string } | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  useWatchEffect(() => {
-    if (kind !== "text" || body) return;
-    const store = useVaultStore.getState();
-    const read = isRemote
-      ? store.loadRemoteBody(path)
-      : endpoint
-        ? store.loadTextBody(path, { maxBytes: CODE_EDITOR_MAX_BYTES })
-        : null;
-    void read?.then(
-      (reason) => {
-        const s = useVaultStore.getState();
-        if (!s.bodies[path] && !s.loadingPaths[path]) setFailedRead({ key: readKey, reason: reason ?? "Unreadable" });
-      },
-      (e) => setFailedRead({ key: readKey, reason: readFailureLabel(e) }),
-    );
-  }, [kind, readKey, !!body, endpoint, isRemote, attempt]);
-  // No daemon and none coming: no read will run, so say so rather than load
-  // forever. A cached boot is not that: the daemon is still being reached, and
-  // the read runs once the endpoint lands (CodeFileView marks a long wait).
+  // Text arrives on demand, unlike notes, which are all held from the scan.
+  const read = useVaultBodyRead(path, kind === "text", { maxBytes: CODE_EDITOR_MAX_BYTES });
+  const readFailedRaw = !body && !unsaved && read.failReason !== null;
   const unreachable = !isRemote && !endpoint && connection === "no-daemon";
-  const failReason = failedRead?.key === readKey ? failedRead.reason : unreachable ? "No daemon" : null;
-  const readFailedRaw = !body && !unsaved && failReason !== null;
-  const retryRead = () => {
-    setFailedRead(null);
-    if (unreachable) void useVaultStore.getState().reconnect();
-    else setAttempt((n) => n + 1);
-  };
-  // The URL of a workbook or document needs the vault capability, which is minted on first ask; look again until held.
+  // The URL of a workbook, a document or an image needs the vault capability, which is minted on first ask; look again until held.
   const [, askAgain] = useState(0);
   const [previewEpoch, setPreviewEpoch] = useState(0);
+  const [failedAsset, setFailedAsset] = useState<string | null>(null);
   // A workbook on this machine reads as a grid, a Word document as a page and a presentation as slides, built here from
   // the daemon's bytes. A vault on another machine mirrors text only, so its workbooks, documents and decks keep "No preview".
   const previewKind = kind === "binary" && !isRemote ? (isWorkbookName(path) ? "sheet" : isDocxName(path) ? "doc" : isPptxName(path) ? "deck" : null) : null;
   const isPreview = previewKind !== null;
-  const previewSrc = isPreview && endpoint && vaultId ? vaultAssetUrl(endpoint, vaultId, path) : null;
+  // Everything drawn from the daemon's bytes by address.
+  const byUrl = isPreview || (kind === "asset" && !isRemote);
+  const previewSrc = byUrl && endpoint && vaultId ? vaultAssetUrl(endpoint, vaultId, path) : null;
   // The address changes under an open grid: its capability is renewed or expires, the daemon restarts or goes
   // away. The grid keeps the one it was opened with until the file changes or a retry, so none of that reads
   // the file again or takes it off the screen.
@@ -120,7 +89,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   const [opened, setOpened] = useState<{ key: string; url: string } | null>(null);
   const heldUrl = opened?.key === previewKey ? opened.url : previewSrc;
   if (heldUrl && opened?.key !== previewKey) setOpened({ key: previewKey, url: heldUrl });
-  const waitingForUrl = isPreview && !!endpoint && !!vaultId && !heldUrl;
+  const waitingForUrl = byUrl && !!endpoint && !!vaultId && !heldUrl;
   useWatchEffect(() => {
     if (!waitingForUrl) return;
     const timer = setInterval(() => askAgain((n) => n + 1), 400);
@@ -128,7 +97,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   }, [waitingForUrl, path]);
   // No address yet, for want of a daemon or of its capability. A long wait says so and offers Retry, as a
   // text file does; the grid opens by itself if the address still comes.
-  const [previewStalled, retryPreview] = useStalled(isPreview && !heldUrl, previewKey);
+  const [previewStalled, retryPreview] = useStalled(byUrl && !heldUrl, previewKey);
   const missing = entryState === "missing";
   // A text path with nothing on disk, in a vault this machine writes: the
   // editor stays (CodeFileView opens an empty buffer under that name, created
@@ -137,19 +106,28 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   const readFailed = !newFile && readFailedRaw;
 
   if (missing && !newFile && !(kind === "text" && unsaved)) {
-    return <FileUnavailable path={path} icon={<FileQuestion className="w-8 h-8 text-sol-text-dim opacity-40" />} title="Not on disk" />;
+    return <FileUnavailable path={path} icon={<FileQuestion className="w-8 h-8 text-sol-text-dim opacity-40" />} title="Not on disk" onRetry={askEntryAgain} />;
   }
 
-  const assetSrc =
-    endpoint && vaultId && kind === "asset" ? vaultAssetUrl(endpoint, vaultId, path) : null;
+  // The version rides along so a file rewritten under the same name is fetched
+  // again rather than drawn from the browser's copy of the old one.
+  const assetSrc = kind === "asset" && heldUrl ? `${heldUrl}&v=${entry?.mtime ?? ""}.${previewEpoch}` : null;
+  const assetFailed = failedAsset !== null && failedAsset === assetSrc;
+  const onAssetError = () => setFailedAsset(assetSrc);
 
   const couldNotRead = (
     <FileUnavailable
       path={path}
       icon={<FileWarning className="w-8 h-8 text-sol-yellow opacity-70" />}
       title="Couldn't read"
-      detail={failReason ?? undefined}
-      onRetry={retryRead}
+      detail={read.failReason ?? (unreachable ? "No daemon" : undefined)}
+      onRetry={() => {
+        if (kind === "text") return read.retry();
+        if (unreachable) return void useVaultStore.getState().reconnect();
+        setFailedAsset(null);
+        setPreviewEpoch((n) => n + 1);
+        if (!entry) askEntryAgain();
+      }}
     />
   );
 
@@ -167,16 +145,21 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
     // Attachments the browser can play or draw by itself, given the URL the
     // loopback route serves them from.
     if (assetSrc) {
+      if (assetFailed) return entryState === "asking" ? <LoadingBar /> : couldNotRead;
       if (/\.(png|jpe?g|gif|webp|avif|svg)$/i.test(path)) {
-        return <img src={assetSrc} alt={title} className="max-w-full rounded border border-sol-border/30" />;
+        return <img key={assetSrc} src={assetSrc} onError={onAssetError} alt={title} className="max-w-full rounded border border-sol-border/30" />;
       }
       if (/\.(mp4|webm|mov)$/i.test(path)) {
-        return <video src={assetSrc} controls className="max-w-full rounded border border-sol-border/30" />;
+        return <video key={assetSrc} src={assetSrc} onError={onAssetError} controls className="max-w-full rounded border border-sol-border/30" />;
       }
-      if (/\.(mp3|wav|m4a)$/i.test(path)) return <audio src={assetSrc} controls className="w-full" />;
+      if (/\.(mp3|wav|m4a)$/i.test(path)) return <audio key={assetSrc} src={assetSrc} onError={onAssetError} controls className="w-full" />;
       if (/\.pdf$/i.test(path)) {
         return <iframe src={assetSrc} title={title} className="w-full h-[70vh] rounded border border-sol-border/30" />;
       }
+    }
+    if (kind === "asset" && byUrl && !assetSrc) {
+      if (unreachable) return couldNotRead;
+      return previewStalled ? <DaemonReconnecting path={path} onRetry={retryPreview} /> : <LoadingBar />;
     }
     if (isPreview) {
       if (unreachable && !heldUrl) return couldNotRead;
@@ -194,12 +177,14 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
       }
       // Only the scan's own size can tell "empty" from "we don't have it":
       // calling a failed read "empty" would be a quiet lie about the file.
-      return size === 0 ? (
+      return entry && size === 0 ? (
         <FileUnavailable path={path} icon={<FileQuestion className="w-8 h-8 text-sol-text-dim opacity-40" />} title="Empty file" />
       ) : (
         couldNotRead
       );
     }
+    if (entryState === "asking") return <LoadingBar />;
+    if (entryState === "unanswered") return <DaemonReconnecting path={path} onRetry={askEntryAgain} />;
     return (
       <FileUnavailable
         path={path}
