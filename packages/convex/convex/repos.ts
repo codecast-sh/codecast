@@ -516,35 +516,32 @@ export const pendingLocalReads = query({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return [];
-    const sources = await ctx.db
-      .query("repo_sources")
-      .withIndex("by_user_root", (q: any) => q.eq("user_id", userId))
-      .collect();
-    // Every daemon holds this open and almost always nothing waits, so the
-    // requests come first, once per repository and team, and whether a checkout
-    // still publishes is asked only where one waits. That answer reads the
-    // user's row, which every daemon heartbeat writes: asked for each of 800
-    // checkouts it re-read 2,500 documents a minute per daemon to say "none".
-    const keyOf = (source: any) => `${source.repository}|${source.team_id}`;
-    const waiting = new Map<string, Promise<any[]>>();
-    const enabled = sources.filter((source: any) => source.enabled);
-    for (const source of enabled) {
-      if (waiting.has(keyOf(source))) continue;
-      waiting.set(keyOf(source), ctx.db
-        .query("repo_read_requests")
-        .withIndex("by_repository_status_team", (q: any) => q.eq("repository", source.repository).eq("status", "pending").eq("team_id", source.team_id))
-        .collect());
+    // Every daemon holds this open and almost always nothing waits, so it starts from what waits for the caller's teams.
+    // Checkouts are read only for a waiting request: each sync rewrites one, and a person holds over a thousand, which
+    // re-ran this 4,000 times an hour to say "none" (2027-01-02). So is the person's row, which every heartbeat writes.
+    const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+    const teams = new Set<Id<"teams">>(memberships.map((m: any) => m.team_id));
+    // A team's agent account may have no membership row (runsForWorkspace).
+    if (!teams.size) {
+      const account = await ctx.db.get(userId);
+      if (account?.is_bot && account.team_id) teams.add(account.team_id);
     }
     const out: { _id: Id<"repo_read_requests">; repository: string; root: string; kind: string; ref: string; path: string; params: any; created_at: number }[] = [];
-    const publishes = new Map<string, Promise<boolean>>();
-    for (const source of enabled) {
-      const requests = (await waiting.get(keyOf(source))!).filter((request: any) => !request.declined_by?.includes(userId));
-      if (!requests.length) continue;
-      const team = String(source.team_id);
-      if (!publishes.has(team)) publishes.set(team, stillPublishes(ctx, source));
-      if (!(await publishes.get(team)!)) continue;
-      for (const request of requests) {
-        out.push({ _id: request._id, repository: request.repository, root: source.root, kind: request.kind, ref: request.ref, path: request.path, params: request.params ?? {}, created_at: request.created_at });
+    for (const team_id of teams) {
+      const waiting = (await ctx.db
+        .query("repo_read_requests")
+        .withIndex("by_status_team", (q: any) => q.eq("status", "pending").eq("team_id", team_id))
+        .collect()).filter((request: any) => !request.declined_by?.includes(userId));
+      if (!waiting.length || !(await stillPublishes(ctx, { user_id: userId, team_id }))) continue;
+      for (const repository of new Set(waiting.map((request: any) => request.repository))) {
+        const sources = (await ctx.db
+          .query("repo_sources")
+          .withIndex("by_team_repository", (q: any) => q.eq("team_id", team_id).eq("repository", repository))
+          .collect()).filter((source: any) => source.enabled && source.user_id === userId);
+        for (const source of sources) for (const request of waiting) {
+          if (request.repository !== repository) continue;
+          out.push({ _id: request._id, repository, root: source.root, kind: request.kind, ref: request.ref, path: request.path, params: request.params ?? {}, created_at: request.created_at });
+        }
       }
     }
     return out;

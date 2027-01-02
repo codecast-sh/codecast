@@ -163,18 +163,26 @@ describe("pendingLocalReads and answerLocalRead", () => {
     expect(scanned.map((r: any) => r.status)).toEqual(["pending"]);
   });
 
-  // Every daemon holds this query open, and each heartbeat writes the user's row.
-  test("with nothing waiting it asks once per repository and reads no person or team", async () => {
-    const root = (i: number) => ({ _id: `s${i}`, user_id: "publisher", team_id: "team", repository: "acme/demo", root: `/home/p/src/demo${i}`, enabled: true, last_synced_at: 1, created_at: 1, updated_at: 1 });
-    const ctx = context("publisher", { repo_sources: Array.from({ length: 40 }, (_, i) => root(i)) });
+  // Every daemon holds this query open; each sync writes a checkout row, and each heartbeat the user's row.
+  test("with nothing waiting it reads no checkout, person or team, and what waits goes to every checkout of it", async () => {
+    const root = (i: number, over = {}) => ({ _id: `s${i}`, user_id: "publisher", team_id: "team", repository: "acme/demo", root: `/home/p/src/demo${i}`, enabled: true, last_synced_at: 1, created_at: 1, updated_at: 1, ...over });
+    const others = [root(90, { enabled: false }), root(91, { user_id: "reader" }), root(92, { repository: "acme/other" })];
+    const ctx = context("publisher", { repo_sources: [...Array.from({ length: 40 }, (_, i) => root(i)), ...others] });
     const read: string[] = [];
     const [query, get] = [ctx.db.query.bind(ctx.db), ctx.db.get.bind(ctx.db)];
     ctx.db.query = (table: string) => { read.push(table); return query(table); };
     ctx.db.get = (id: any) => { read.push(`get ${id}`); return get(id); };
     expect(await pending(ctx)).toEqual([]);
-    expect(read).toEqual(["repo_sources", "repo_read_requests"]);
+    expect(read).toEqual(["team_memberships", "repo_read_requests"]);
     await request(ctx, {});
-    expect((await pending(ctx)).map((r: any) => r.root)).toHaveLength(40);
+    expect((await pending(ctx)).map((r: any) => r.root)).toEqual(Array.from({ length: 40 }, (_, i) => root(i).root));
+  });
+
+  test("a team's agent account with no membership row still gets its team's reads", async () => {
+    const source = { _id: "s", user_id: "bot", team_id: "team", repository: "acme/demo", root: "/bot/demo", enabled: true, last_synced_at: 1, created_at: 1, updated_at: 1 };
+    const ctx = context("bot", { users: [{ _id: "bot", is_bot: true, team_id: "team" }], repo_sources: [source] });
+    await request(ctx, {});
+    expect((await pending(ctx)).map((r: any) => r.root)).toEqual(["/bot/demo"]);
   });
 
   test("an answer lands under the request's key and closes it", async () => {
