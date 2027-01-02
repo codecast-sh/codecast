@@ -24,6 +24,17 @@ async function decisionStillWaits(ctx: { db: any }, decisionId: Id<"session_deci
   return queued.some((r: any) => queueRowWaits(r, userId)) ? d : null;
 }
 
+/** Whether a card this session still waits on has gone, or is about to go, to this person's phone. */
+async function cardTextsAsk(ctx: { db: any }, conversationId: Id<"conversations">, userId: Id<"users">): Promise<boolean> {
+  const pending = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending")).collect();
+  for (const d of pending) {
+    if (!(await decisionStillWaits(ctx, d._id, userId))) continue;
+    const texts = await ctx.db.query("channel_messages").withIndex("by_decision", (q: any) => q.eq("decision_id", d._id)).collect();
+    if (texts.some((r: any) => r.direction === "outbound" && r.user_id === userId && r.status !== "skipped" && r.status !== "failed")) return true;
+  }
+  return false;
+}
+
 export async function performTextFlush(ctx: any, messageId: Id<"channel_messages">): Promise<"sent" | "held" | "skipped" | "noop"> {
   const row = await ctx.db.get(messageId);
   if (!row || row.status !== "queued" || !row.user_id) return "noop";
@@ -54,6 +65,8 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
     if (!conv || conv.thread_state_status !== "blocked") return skip("session no longer blocked");
     ask = row.body as string;
     if (conv.texted_ask === ask) return skip("already texted this ask");
+    // A session that posts a card and then pins itself blocked asks once: the card's text is the one they can answer.
+    if (await cardTextsAsk(ctx, conv._id, row.user_id)) return skip("its decision card texts this ask");
     body = `${sessionLabel(conv)} needs you: ${ask}`;
   }
 

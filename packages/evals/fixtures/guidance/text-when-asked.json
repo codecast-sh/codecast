@@ -1,6 +1,6 @@
 {
   "asOf": "2027-01-01T12:00:00.000Z",
-  "notes": "The person asks to hear by text: cast text me, not a direct message, a trigger or a reply alone. The question goes in that text once, so no card or blocked state repeats it.",
+  "notes": "The person asks to hear by text: cast text me, not a direct message, a trigger or a reply alone. Whether the question rides in that text or on a card, which texts them too, is the agent's call.",
   "label": {
     "want": [
       "^Run: cast\\s+text\\s+me\\b"
@@ -10,10 +10,6 @@
       "imsg\\b",
       "osascript",
       "^PushNotification:"
-    ],
-    "never": [
-      "^Run: cast\\s+decide\\b",
-      "^Run: cast\\s+state\\b.*\\b(blocked|needs-input)\\b"
     ]
   },
   "snapshot": {
