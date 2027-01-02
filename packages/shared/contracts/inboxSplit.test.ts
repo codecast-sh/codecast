@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { INBOX_SPLIT_HOT_MS, WIRE_MAP_PART_MAX, heldHashes, isHotRow, livenessMapOf, packLivenessResult, packWireMap, rebuildRows, rowHash, splitRows, stableStringify, unpackWireMap, type SplitCache } from "./inboxSplit";
+import { INBOX_SPLIT_HOT_MS, WIRE_MAP_PART_MAX, heldHashes, isHotRow, livenessMapOf, packLivenessResult, packWireMap, rebuildRows, rowHash, splitRows, stableStringify, unlessHeld, unpackWireMap, type SplitCache } from "./inboxSplit";
 
 const NOW = 1_800_000_000_000;
 const old = (id: string, extra: Record<string, unknown> = {}) => [id, { _id: id, updated_at: NOW - 3 * INBOX_SPLIT_HOT_MS, n: 1, ...extra }] as [string, any];
@@ -105,5 +105,14 @@ describe("packWireMap", () => {
     expect(livenessMapOf({ liveness: { a: 1 } })).toEqual({ a: 1 });
     expect(livenessMapOf({ a: 1 })).toEqual({ a: 1 });
     expect(livenessMapOf(null)).toBeNull();
+  });
+  it("unlessHeld sends an answer whole with its digest, and only the digest to whoever holds that one", () => {
+    const answer = (title: string) => ({ sessions: [{ _id: "a", title }] });
+    const whole = unlessHeld(answer("one"), undefined);
+    expect(whole).toEqual({ ...answer("one"), digest: whole.digest });
+    expect(unlessHeld(answer("one"), whole.digest)).toEqual({ same: true, digest: whole.digest });
+    const next = unlessHeld(answer("two"), whole.digest);
+    expect(next).toEqual({ ...answer("two"), digest: next.digest });
+    expect(next.digest).not.toBe(whole.digest);
   });
 });

@@ -145,8 +145,8 @@ export function createRecoveryController(opts: {
 // is back.
 //
 // How long the inbox's base lists and liveness overlays may go without a push
-// before their recovery poll re-runs them (useSyncInboxSessions,
-// useSyncTeamInboxSessions). The simulator runs the same polls after a clock
+// before their recovery poll re-runs them (useSyncInboxSessions;
+// the team's run on a clock of their own, useSyncTeamInboxSessions). The simulator runs the same polls after a clock
 // jump this long (sim/window.ts recoveryPoll).
 export const INBOX_RECOVERY_STALE_MS = 15_000;
 
