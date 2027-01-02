@@ -114,6 +114,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["assistant/freeGate.ts:offerEmailCode", self(1)],
   ["assistant/turns.ts:freeNotice", self(1)],
   ["auth.ts:codecastAuthConfig", self(3)],
+  ["auth.ts:signInAlike", server(1, "the address a stranger typed to ask for a reset, handed to the job that mails its link")],
+  ["auth.ts:startReset", server(1, "the same typed address, for the mail to that address")],
   ["billing.ts:checkoutContext", server(1, "an internal query that hands the caller's own address to the checkout")],
   ["billing.ts:startCheckout", server(1, "the caller's own address, sent to the payment page")],
   ["callChat.ts:shapeRows", named(1)],

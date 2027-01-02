@@ -14,7 +14,7 @@ import { KeyServiceError } from "./lib/keyService";
 import { admitRefreshToken, forgetEndedSessions, withSecret } from "./lib/refreshSecrets";
 import { finishTokens, signInKeySet, type StoredTokens } from "./lib/signInTokens";
 import { ACCOUNT_CREATED, EMAIL_VERIFIED, PASSWORD_CHANGED, SIGN_IN_UNAVAILABLE } from "@codecast/shared/contracts/signIn";
-import { actionGeneric, httpActionGeneric, internalMutationGeneric } from "convex/server";
+import { actionGeneric, httpActionGeneric, internalActionGeneric, internalMutationGeneric } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { githubUserPlace } from "./lib/sealedPlaces";
@@ -212,25 +212,36 @@ export const store = internalMutationGeneric({
   },
 });
 
-/** A reset answers no sooner than this, mail sent or not. */
-const RESET_ANSWER_MS = 2_000;
 const SIGN_IN_REFUSALS = ["InvalidAccountId", "InvalidSecret", "TooManyFailedAttempts"];
 
 /** The library's sign-in, answering alike for an address with an account and one without, so nobody can ask who has one. */
 async function signInAlike(ctx: any, args: any): Promise<any> {
   const flow = args.provider === "password" ? args.params?.flow : undefined;
-  const asked = Date.now();
+  if (flow === "reset") {
+    // Answered before the address is looked up or mail is sent: neither the answer nor its timing depends on them.
+    await ctx.scheduler.runAfter(0, internal.auth.startReset, { email: String(args.params.email ?? "") });
+    return { tokens: null };
+  }
   try {
     return await librarySignIn(ctx, args);
   } catch (error) {
-    const why = (error as Error | null)?.message ?? "";
-    if (flow === "signIn" && SIGN_IN_REFUSALS.includes(why)) throw new ConvexError("Invalid credentials");
-    if (flow === "reset" && why === "InvalidAccountId") return { tokens: null };
+    if (flow === "signIn" && SIGN_IN_REFUSALS.includes((error as Error | null)?.message ?? "")) throw new ConvexError("Invalid credentials");
     throw error;
-  } finally {
-    if (flow === "reset") await new Promise((done) => setTimeout(done, Math.max(0, asked + RESET_ANSWER_MS - Date.now())));
   }
 }
+
+/** Mails the reset link, when the address has an account. Mail that fails is an error of this job, where it is seen. */
+export const startReset = internalActionGeneric({
+  args: { email: v.string() },
+  handler: async (ctx, { email }): Promise<null> => {
+    try {
+      await librarySignIn(ctx, { provider: "password", params: { email, flow: "reset" } });
+    } catch (error) {
+      if ((error as Error | null)?.message !== "InvalidAccountId") throw error;
+    }
+    return null;
+  },
+});
 
 /** Signing in and refreshing: the library's action, with the token signed at the end. */
 export const signIn = actionGeneric({
