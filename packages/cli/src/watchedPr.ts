@@ -65,7 +65,7 @@ export type Look =
 export type GhResult = { code: number; stdout: string; stderr: string };
 export type RunGh = (args: string[], stdin: string) => Promise<GhResult>;
 
-export const PAGE = { comments: 50, reviews: 20, lineComments: 30, checks: 40, extraPages: 3 } as const;
+export const PAGE = { comments: 50, reviews: 20, lineComments: 30, checks: 40, checksRead: 100, extraPages: 3 } as const;
 
 const RUN_TIMEOUT_MS = 60_000;
 
@@ -105,7 +105,7 @@ const REVIEW_FIELDS = `databaseId state submittedAt lastEditedAt url body author
 const FIRST_LOOK = `
   title state isDraft merged mergeable mergeStateStatus reviewDecision headRefName baseRefName headRefOid createdAt updatedAt
   ${AUTHOR}
-  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${PAGE.checks}) { nodes {
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${PAGE.checksRead}) { nodes {
     __typename
     ... on CheckRun { name status conclusion detailsUrl startedAt completedAt databaseId }
     ... on StatusContext { context state targetUrl createdAt }
@@ -153,8 +153,9 @@ export function classifyFailure(result: GhResult, errors?: Array<{ type?: string
   const text = `${result.stderr}\n${(errors ?? []).map((e) => `${e.type ?? ""} ${e.message ?? ""}`).join("\n")}`.toLowerCase();
   if (/rate limit|rate_limited|abuse detection|retry-after/.test(text)) return "rate_limited";
   if (result.code === 127 || /gh auth login|not logged in|authentication required|bad credentials|http 401|requires authentication|gh: command not found/.test(text)) return "signed_out";
-  if (/saml|http 403|forbidden|resource not accessible|must have push access|insufficient_scopes|not accessible by/.test(text)) return "no_access";
-  if (/could not resolve to a repository|could not resolve to a pullrequest|not_found|http 404|not found/.test(text)) return "not_found";
+  // GitHub answers a private repository the login cannot open exactly as it answers a repository that does not exist: no_access covers both, and its words say so.
+  if (/saml|http 403|forbidden|resource not accessible|must have push access|insufficient_scopes|not accessible by|could not resolve to a repository/.test(text)) return "no_access";
+  if (/could not resolve to a pullrequest|not_found|http 404|not found/.test(text)) return "not_found";
   return null;
 }
 
@@ -208,16 +209,33 @@ function review(n: any): ReportNote[] {
   return [own, ...lines];
 }
 
+const FAILED = new Set(["success", "neutral", "skipped", "cancelled"]);
+
+/**
+ * The checks of the newest commit. The query reads a hundred, and what is kept is the forty that matter most: the
+ * failing first, then the running, then the rest. When GitHub's own rollup says failing or pending and nothing in the
+ * list says so (more than a hundred checks, the bad one on a page not read), a check stands in for the rest, so the
+ * stored state is never green while the whole is not.
+ */
 function checksOf(pr: any, now: number): ReportRead["checks"] {
-  const nodes = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes;
+  const rollup = pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+  const nodes = rollup?.contexts?.nodes;
   if (!Array.isArray(nodes)) return undefined;
-  return nodes.map((c: any) => {
+  const all = nodes.map((c: any) => {
     if (c?.__typename === "StatusContext") {
       const pending = c.state === "PENDING" || c.state === "EXPECTED";
       return { name: String(c.context), status: pending ? "in_progress" : "completed", ...(pending ? {} : { conclusion: c.state === "SUCCESS" ? "success" : "failure" }), url: c.targetUrl ?? undefined, updated_at: ms(c.createdAt) ?? now };
     }
     return { name: String(c.name), status: lower(c.status) ?? "queued", conclusion: lower(c.conclusion), url: c.detailsUrl ?? undefined, updated_at: ms(c.completedAt) ?? ms(c.startedAt) ?? now, ...(c.databaseId != null ? { external_id: String(c.databaseId) } : {}) };
   });
+  const failing = (c: { status: string; conclusion?: string }) => c.status === "completed" && !!c.conclusion && !FAILED.has(c.conclusion);
+  const running = (c: { status: string }) => c.status !== "completed";
+  const rank = (c: { status: string; conclusion?: string }) => (failing(c) ? 0 : running(c) ? 1 : 2);
+  const sorted = all.map((c: any, i: number) => ({ c, i })).sort((a: any, b: any) => rank(a.c) - rank(b.c) || a.i - b.i).map((x: any) => x.c);
+  const state = typeof rollup?.state === "string" ? rollup.state : "";
+  if ((state === "FAILURE" || state === "ERROR") && !sorted.some(failing)) sorted.unshift({ name: "other checks", status: "completed", conclusion: "failure", updated_at: now });
+  else if ((state === "PENDING" || state === "EXPECTED") && !sorted.some((c: any) => failing(c) || running(c))) sorted.unshift({ name: "other checks", status: "in_progress", updated_at: now });
+  return sorted.slice(0, PAGE.checks);
 }
 
 export function readOf(pr: any, now: number): ReportRead | null {
@@ -286,7 +304,8 @@ export async function lookAt(targets: WatchTarget[], deps: LookDeps): Promise<{ 
     const pr = data[`p${i}`]?.pullRequest;
     if (pr) { pending.push({ index: i, pr }); return; }
     const mine = errors.filter((e) => Array.isArray(e.path) && e.path[0] === `p${i}`);
-    const problem = classifyFailure({ code: 1, stdout: "", stderr: "" }, mine) ?? "not_found";
+    // With no error to read: a repository that came back empty is one gh cannot open, one that came back with no such pull request is gone.
+    const problem = classifyFailure({ code: 1, stdout: "", stderr: "" }, mine) ?? (data[`p${i}`] == null ? "no_access" : "not_found");
     looks.set(i, { ok: false, problem: problem === "rate_limited" ? "not_found" : problem });
   });
 
@@ -343,7 +362,7 @@ export async function lookOnce(repository: string, number: number, deps: LookDep
 /** What a person reads when gh cannot read their pull request. */
 export const PROBLEM_TEXT: Record<WatchProblem | "unknown", string> = {
   signed_out: "gh is signed out or not installed on this machine. Install it if needed and run `gh auth login`",
-  no_access: "gh has no access to this repository",
+  no_access: "gh cannot open this repository: it has no access, or the name is wrong. Check the name, or sign gh in with an account that can read it",
   not_found: "gh cannot find this pull request. Check the number and the repository",
   rate_limited: "GitHub is rate limiting this machine. Try again in a few minutes",
   unknown: "gh could not read this pull request",

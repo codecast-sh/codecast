@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { classifyFailure, lookAt, lookOnce, lookQuery, retryAfter, PAGE } from "./watchedPr.js";
-import { T0, answer, comment, fakeGh, iso, lineComment, pullRequest, review } from "./watchedPr.testkit.js";
+import { classifyFailure, lookAt, lookOnce, lookQuery, retryAfter, PAGE, PROBLEM_TEXT } from "./watchedPr.js";
+import { T0, answer, comment, fakeGh, iso, lineComment, pullRequest, rate, review } from "./watchedPr.testkit.js";
 
 const deps = (run: any) => ({ run, now: () => T0 });
 const target = (n: number, since = 0) => ({ repository: "acme/widgets", number: n, since });
@@ -78,6 +78,36 @@ describe("what it reads", () => {
   });
 });
 
+describe("the checks of a pull request", () => {
+  const run = (i: number, status: string, conclusion: string | null) => ({ __typename: "CheckRun", name: `job ${i}`, status, conclusion, detailsUrl: null, startedAt: iso(-5), completedAt: iso(-3), databaseId: i });
+  const withRollup = (nodes: unknown[], state: string) => pullRequest({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes } } } }] } });
+  const checksOf = async (pr: ReturnType<typeof pullRequest>) => {
+    const look = (await lookAt([target(1)], deps(fakeGh(answer([pr])).run))).looks.get(0)!;
+    if (!look.ok) throw new Error("expected a look");
+    return look.read.checks!;
+  };
+
+  test("reads a hundred, and the failing one at place 90 is kept, first, when only forty are stored", async () => {
+    const nodes = Array.from({ length: 100 }, (_, i) => run(i, "COMPLETED", i === 90 ? "FAILURE" : "SUCCESS"));
+    nodes[70] = run(70, "IN_PROGRESS", null);
+    expect(lookQuery([target(1)]).query).toMatch(/contexts\(first: 100\)/);
+    const checks = await checksOf(withRollup(nodes, "FAILURE"));
+    expect(checks).toHaveLength(PAGE.checks);
+    expect(checks[0]).toMatchObject({ name: "job 90", conclusion: "failure" });
+    expect(checks[1]).toMatchObject({ name: "job 70", status: "in_progress" });
+  });
+
+  test("a whole that GitHub says is failing or pending, with nothing in the list that says so, is never green", async () => {
+    const green = Array.from({ length: 100 }, (_, i) => run(i, "COMPLETED", "SUCCESS"));
+    expect(await checksOf(withRollup(green, "FAILURE"))).toEqual(expect.arrayContaining([expect.objectContaining({ name: "other checks", status: "completed", conclusion: "failure" })]));
+    expect(await checksOf(withRollup(green, "PENDING"))).toEqual(expect.arrayContaining([expect.objectContaining({ name: "other checks", status: "in_progress" })]));
+    expect((await checksOf(withRollup(green, "SUCCESS"))).some((c) => c.name === "other checks")).toBe(false);
+    // When the list itself says so, nothing is added.
+    const failing = [run(1, "COMPLETED", "FAILURE")];
+    expect((await checksOf(withRollup(failing, "FAILURE"))).map((c) => c.name)).toEqual(["job 1"]);
+  });
+});
+
 describe("paging", () => {
   const page = (ids: number[], minutes: number[], more: boolean) => ({
     pageInfo: { hasPreviousPage: more, startCursor: more ? "cursor" : null },
@@ -135,6 +165,25 @@ describe("when gh cannot", () => {
     expect(classifyFailure(failed("HTTP 403: API rate limit exceeded"))).toBe("rate_limited");
     expect(classifyFailure(failed("HTTP 404: Not Found"))).toBe("not_found");
     expect(classifyFailure(failed("dial tcp: i/o timeout"))).toBeNull();
+  });
+
+  test("a repository GitHub cannot resolve is no access (a private one answers as a missing one), a pull request it cannot resolve is not found", async () => {
+    const repo = { type: "NOT_FOUND", message: "Could not resolve to a Repository with the name 'acme/private'.", path: ["p1"] };
+    const pull = { type: "NOT_FOUND", message: "Could not resolve to a PullRequest with the number of 9.", path: ["p1", "pullRequest"] };
+    expect(classifyFailure(failed(""), [repo])).toBe("no_access");
+    expect(classifyFailure(failed(""), [pull])).toBe("not_found");
+    const gh = fakeGh({ code: 1, stdout: JSON.stringify({ data: { rateLimit: rate, p0: { pullRequest: pullRequest() }, p1: null }, errors: [repo] }), stderr: "" });
+    expect((await lookAt([target(1), target(2)], deps(gh.run))).looks.get(1)).toEqual({ ok: false, problem: "no_access" });
+    // With no error to read, an empty repository is one it cannot open, and a repository with no such pull request is gone.
+    const bare = { code: 0, stdout: JSON.stringify({ data: { rateLimit: rate, p0: null, p1: { pullRequest: null } } }), stderr: "" };
+    const { looks } = await lookAt([target(1), target(2)], deps(fakeGh(bare).run));
+    expect(looks.get(0)).toEqual({ ok: false, problem: "no_access" });
+    expect(looks.get(1)).toEqual({ ok: false, problem: "not_found" });
+  });
+
+  test("what the person reads for no access covers a mistyped name too", () => {
+    expect(PROBLEM_TEXT.no_access).toMatch(/name/);
+    expect(PROBLEM_TEXT.no_access).toMatch(/account/);
   });
 
   test("one pull request that is gone does not stop the others", async () => {

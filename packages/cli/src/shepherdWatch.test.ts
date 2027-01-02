@@ -90,7 +90,7 @@ describe("turning a pull request on without the App", () => {
     delete process.env.GH_TOKEN;
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toBe("/cli/pr/watch");
-    expect(sent[0].body).toMatchObject({ action: "on", repository: "acme/widgets", number: 7, session: "jx7c6zk", wakes: "everything", read_at: T0 });
+    expect(sent[0].body).toMatchObject({ action: "on", repository: "acme/widgets", number: 7, session: "jx7c6zk", wakes: "everything", read_ago_ms: 0 });
     expect(sent[0].body.notes.map((n: any) => n.github_id)).toEqual([3]);
     expect(JSON.stringify(sent)).not.toContain("fake-token-for-the-test");
     expect(result.pull_request).toMatchObject({ source: "gh", shepherd: { session_short_id: "jx7c6zk", enabled: true } });

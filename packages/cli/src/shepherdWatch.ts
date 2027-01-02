@@ -64,11 +64,12 @@ export async function shepherdWithoutApp(
   if (!pollingOn()) {
     throw new Error(`${repository} has no GitHub App, so codecast cannot see ${repository}#${number} itself. To shepherd it from this machine, run \`cast pr shepherd polling on\` and then this again. Polling reads the pull request through your gh, once a minute.`);
   }
+  const startedAt = look.now();
   const got = await lookOnce(repository, number, look);
   if ("problem" in got) throw new Error(`${PROBLEM_TEXT[got.problem]} (${repository}#${number}). Nothing was turned on.`);
   const answer = await apiPost(deps, "/cli/pr/watch", {
     action: "on", repository, number, session: args.session, wakes: args.wakes,
-    read: got.look.read, notes: got.look.notes, read_at: look.now(),
+    read: got.look.read, notes: got.look.notes, read_ago_ms: Math.max(0, look.now() - startedAt),
   }, { exitOnError: false });
   return shaped(answer.pull_request);
 }

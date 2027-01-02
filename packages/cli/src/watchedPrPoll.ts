@@ -23,11 +23,12 @@ export const LIST_MS = 5 * 60_000;
 export const EMPTY_MS = 5 * 60_000;
 const BACKOFF = { first: 60_000, max: 15 * 60_000 } as const;
 
-type State = { list: Listed[] | null; listedAt: number; sent: Map<string, Sent>; blockedUntil: number; failures: number };
-const fresh = (): State => ({ list: null, listedAt: 0, sent: new Map(), blockedUntil: 0, failures: 0 });
+type State = { list: Listed[] | null; listedAt: number; sent: Map<string, Sent>; blockedUntil: number; failures: number; limited: boolean };
+const fresh = (): State => ({ list: null, listedAt: 0, sent: new Map(), blockedUntil: 0, failures: 0, limited: false });
 let state = fresh();
+let running = false;
 /** For tests: forget everything, as a daemon restart does. */
-export const resetPoll = () => { state = fresh(); };
+export const resetPoll = () => { state = fresh(); running = false; };
 
 const defaultDeps: PollDeps = {
   run: runGh,
@@ -43,10 +44,13 @@ const fingerprint = (look: Look): string =>
     ? JSON.stringify([look.read, look.notes.map((n) => [n.kind, n.github_id, n.edited_at ?? 0, n.body.length])])
     : `problem:${look.problem}`;
 
-const reportOf = (target: Listed, look: Look, now: number) =>
-  look.ok
-    ? { id: target.id, read_at: now, read: look.read, notes: look.notes }
-    : { id: target.id, read_at: now, problem: look.problem };
+/** The time of the look goes as how long ago it was, by this machine's own clock: the server never compares it with another machine's. */
+const reportOf = (target: Listed, look: Look, lookedAt: number, sendAt: number) => {
+  const read_ago_ms = Math.max(0, sendAt - lookedAt);
+  return look.ok
+    ? { id: target.id, read_ago_ms, read: look.read, notes: look.notes }
+    : { id: target.id, read_ago_ms, problem: look.problem };
+};
 
 function fail(now: number, why: string, opts: PollOptions) {
   state.failures += 1;
@@ -76,8 +80,20 @@ async function exchange(opts: PollOptions, deps: PollDeps, reports: Array<Record
 
 export async function watchedPrTick(opts: PollOptions, deps: PollDeps = defaultDeps): Promise<void> {
   if (!opts.siteUrl || !opts.token) return;
+  // A cycle slower than a minute is still going when the next is due: the two would share the state, so the second leaves.
+  if (running) return;
+  running = true;
+  try { await cycle(opts, deps); } finally { running = false; }
+}
+
+async function cycle(opts: PollOptions, deps: PollDeps): Promise<void> {
   const now = deps.now();
-  if (now < state.blockedUntil) return;
+  if (now < state.blockedUntil) {
+    // A rate limit can outlast the time after which the card reads a problem as a machine that went off: say it again now and then.
+    if (state.limited && state.list?.length) await sayLimited(opts, deps, state.list, now);
+    return;
+  }
+  state.limited = false;
 
   // The list: kept while it holds something and is young, asked for alone when it is old. An empty list waits longer.
   const age = now - state.listedAt;
@@ -99,20 +115,25 @@ export async function watchedPrTick(opts: PollOptions, deps: PollDeps = defaultD
   if (reported) opts.log(`watched pull requests: looked at ${list.length}, reported ${reported}`);
 }
 
+/** Say "rate limited" on each pull request of the list that has not said it lately: once, then again every HEARTBEAT_MS while the wait lasts. */
+async function sayLimited(opts: PollOptions, deps: PollDeps, list: Listed[], now: number): Promise<void> {
+  const limited = list.filter((t) => { const was = state.sent.get(t.id); return was?.fingerprint !== "problem:rate_limited" || now - was.at >= HEARTBEAT_MS; });
+  for (let i = 0; i < limited.length; i += REPORTS_PER_CALL) {
+    const batch = limited.slice(i, i + REPORTS_PER_CALL);
+    if (!(await exchange(opts, deps, batch.map((t) => reportOf(t, { ok: false, problem: "rate_limited" }, now, deps.now())), now))) break;
+    for (const t of batch) state.sent.set(t.id, { fingerprint: "problem:rate_limited", at: now });
+  }
+}
+
 /** Look at one batch and report what is due. How many were reported, or null when this cycle is over. */
 async function lookAndReport(opts: PollOptions, deps: PollDeps, list: Listed[], now: number): Promise<number | null> {
   const targets: WatchTarget[] = list.map((t) => ({ id: t.id, repository: t.repository, number: t.number, since: t.since }));
   const { looks, rateLimited } = await lookAt(targets, deps as LookDeps);
 
   if (rateLimited) {
-    // Say so once on each pull request of the list, then stay quiet until GitHub lets the machine back in.
-    const limited = (state.list ?? list).filter((t) => state.sent.get(t.id)?.fingerprint !== "problem:rate_limited");
-    for (let i = 0; i < limited.length; i += REPORTS_PER_CALL) {
-      const batch = limited.slice(i, i + REPORTS_PER_CALL);
-      if (!(await exchange(opts, deps, batch.map((t) => reportOf(t, { ok: false, problem: "rate_limited" }, now)), now))) break;
-      for (const t of batch) state.sent.set(t.id, { fingerprint: "problem:rate_limited", at: now });
-    }
+    await sayLimited(opts, deps, state.list ?? list, now);
     state.blockedUntil = rateLimited;
+    state.limited = true;
     opts.log(`watched pull requests: GitHub is rate limiting, waiting until ${new Date(rateLimited).toISOString()}`);
     return null;
   }
@@ -126,12 +147,13 @@ async function lookAndReport(opts: PollOptions, deps: PollDeps, list: Listed[], 
   });
   if (due.length === 0) return 0;
 
-  const sent = await exchange(opts, deps, due.map(({ target, look }) => reportOf(target, look, now)), now);
+  const sent = await exchange(opts, deps, due.map(({ target, look }) => reportOf(target, look, now, deps.now())), now);
   if (!sent) return null;
   for (const { target, look } of due) {
     if (look.ok && look.truncated) opts.log(`watched pull requests: ${target.repository}#${target.number} had more new comments than one look reads, the oldest of them were left out`);
     const result = sent.results.find((r) => r.id === target.id)?.result;
-    if (result === "gone") state.sent.delete(target.id);
+    // A look the server took for older than one it holds (or for a row that is gone) was not heard: it is looked at and said again next time.
+    if (result === "gone" || result === "stale") state.sent.delete(target.id);
     else state.sent.set(target.id, { fingerprint: fingerprint(look), at: now });
   }
   return due.length;

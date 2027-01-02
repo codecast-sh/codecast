@@ -127,12 +127,60 @@ describe("the tick", () => {
   });
 });
 
+describe("how a report tells its time, and one the server did not take", () => {
+  test("it says how long ago the look was by this machine's own clock, never the clock itself", async () => {
+    const gh = fakeGh(answer([pullRequest()]));
+    const cc = codecast([row()]);
+    const slow: PollDeps = { run: async (a, i) => { now += 2_000; return gh.run(a, i); }, now: () => now, post: cc.post };
+    await watchedPrTick(opts(), slow);
+    expect(reports(cc)[0].read_ago_ms).toBe(2_000);
+    expect(JSON.stringify(cc.posts)).not.toContain("read_at");
+  });
+
+  test("a look the server took for a stale one was not heard, so it is sent again next time", async () => {
+    const gh = fakeGh(answer([pullRequest()]));
+    const cc = codecast([row()]);
+    cc.setResults((body) => (body.reports ?? []).map((r: any) => ({ id: r.id, result: "stale" })));
+    await watchedPrTick(opts(), deps(gh, cc));
+    now += 60_000;
+    await watchedPrTick(opts(), deps(gh, cc));
+    expect(reports(cc)).toHaveLength(2);
+    cc.setResults((body) => (body.reports ?? []).map((r: any) => ({ id: r.id, result: "applied" })));
+    now += 60_000;
+    await watchedPrTick(opts(), deps(gh, cc));
+    now += 60_000;
+    await watchedPrTick(opts(), deps(gh, cc));
+    expect(reports(cc)).toHaveLength(3);
+  });
+
+  test("a cycle slower than a minute is still going when the next is due: the second leaves at once", async () => {
+    const gh = fakeGh(answer([pullRequest()]));
+    const cc = codecast([row()]);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const held: PollDeps = { run: gh.run, now: () => now, post: async (url, body) => { await gate; return cc.post(url, body); } };
+    const first = watchedPrTick(opts(), held);
+    await new Promise((r) => setTimeout(r, 0));
+    now += 60_000;
+    await watchedPrTick(opts(), held);
+    expect(cc.posts).toHaveLength(0);
+    expect(gh.calls).toHaveLength(0);
+    release();
+    await first;
+    expect(reports(cc)).toHaveLength(1);
+    // The guard lifts when the cycle ends, even on a failure.
+    now += 60_000;
+    await watchedPrTick(opts(), deps(gh, cc));
+    expect(cc.posts.length).toBeGreaterThan(1);
+  });
+});
+
 describe("when something is wrong", () => {
   test("a signed out gh is reported once as the reason, and again only when it changes", async () => {
     const gh = fakeGh({ code: 1, stdout: "", stderr: "To get started with GitHub CLI, please run: gh auth login" });
     const cc = codecast([row()]);
     await watchedPrTick(opts(), deps(gh, cc));
-    expect(reports(cc)).toEqual([{ id: "w1", read_at: T0, problem: "signed_out" }]);
+    expect(reports(cc)).toEqual([{ id: "w1", read_ago_ms: 0, problem: "signed_out" }]);
     now += 60_000;
     await watchedPrTick(opts(), deps(gh, cc));
     expect(reports(cc)).toHaveLength(1);
@@ -160,7 +208,7 @@ describe("when something is wrong", () => {
     const cc = codecast([row()]);
     const lines: string[] = [];
     await watchedPrTick(opts(lines), deps(gh, cc));
-    expect(reports(cc)).toEqual([{ id: "w1", read_at: T0, problem: "rate_limited" }]);
+    expect(reports(cc)).toEqual([{ id: "w1", read_ago_ms: 0, problem: "rate_limited" }]);
     expect(lines.join("\n")).toContain("rate limiting");
     for (let i = 0; i < 10; i++) { now += 60_000; await watchedPrTick(opts(), deps(gh, cc)); }
     expect(gh.calls).toHaveLength(1);
@@ -170,14 +218,24 @@ describe("when something is wrong", () => {
     expect(gh.calls).toHaveLength(2);
   });
 
-  test("a rate limit that is still there when the wait is over is not told a second time", async () => {
+  test("a rate limit that is still there when the wait is over is told again, the card having read the first as a machine gone off by then", async () => {
     const gh = fakeGh({ code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded" });
     const cc = codecast([row()]);
     await watchedPrTick(opts(), deps(gh, cc));
     now += 16 * 60_000;
     await watchedPrTick(opts(), deps(gh, cc));
     expect(gh.calls).toHaveLength(2);
-    expect(reports(cc)).toHaveLength(1);
+    expect(reports(cc)).toHaveLength(2);
+  });
+
+  test("a long wait repeats the problem every heartbeat, and asks GitHub for nothing meanwhile", async () => {
+    const gh = fakeGh({ code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded\nretry-after: 3600" });
+    const cc = codecast([row()]);
+    await watchedPrTick(opts(), deps(gh, cc));
+    for (let i = 0; i < 30; i++) { now += 60_000; await watchedPrTick(opts(), deps(gh, cc)); }
+    expect(gh.calls).toHaveLength(1);
+    expect(reports(cc)).toHaveLength(4);
+    expect(reports(cc).every((r: any) => r.problem === "rate_limited")).toBe(true);
   });
 
   test("a codecast that does not answer backs off, doubling to a ceiling, and a good answer ends it", async () => {
