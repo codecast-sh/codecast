@@ -4,6 +4,7 @@
 
 import type { AcmePart } from "./parts";
 import { HOUR, MIN, PEOPLE, cid, session } from "./world";
+import { watchedPrStatus } from "./machines";
 
 export const TEAM_SESSIONS = {
   dlq: { _id: cid("sdlq"), short_id: "jx7p2dl", title: "Dead-letter queue for poisoned events", agent_type: "cursor" },
@@ -49,7 +50,7 @@ const sessions = (now: number) => [
     project: "~/src/billing",
     messages: 29,
     state: "Backoff policy written up: 2s, 4s, 8s, 16s with jitter, 5 attempts\nStatus: doc shared in #eng",
-    extra: { inbox_pinned_at: now - 2 * HOUR },
+    extra: { inbox_pinned_at: now - 2 * HOUR, ...(watchedPrStatus(now) ? { pr_status: watchedPrStatus(now) } : {}) },
   }),
 ];
 

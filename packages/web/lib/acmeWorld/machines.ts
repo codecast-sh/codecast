@@ -30,12 +30,42 @@ const loginReport = (now: number) =>
     : undefined;
 const STUDIO_ID = "acme-studio";
 
+/**
+ * `?acme-gh=<state>` in the address: Alex's API session shepherds a pull request of a private repository that acme's
+ * GitHub App does not serve, from the laptop's own gh (S7 of docs/architecture/pull-requests.md). `well` (looking),
+ * `signed_out`, `no_access`, `rate_limited`, `not_found` or `off` (the laptop has not looked for 45 minutes). With none,
+ * the session shepherds nothing of the kind.
+ */
+export const GH_STATE = (): string | null => (typeof location !== "undefined" ? new URLSearchParams(location.search).get("acme-gh") : null);
+
+/** The card line of that pull request, as the server writes it on the session (lib/prCardStatus). */
+export const watchedPrStatus = (now: number) => {
+  const state = GH_STATE();
+  if (!state) return undefined;
+  const problem = ["signed_out", "no_access", "rate_limited", "not_found"].includes(state) ? state : undefined;
+  return {
+    pr_id: cid("watchedinfra12"),
+    repository: "acme/infra-private",
+    number: 12,
+    title: "Rotate the billing signing keys",
+    state: "review_pending",
+    at: now,
+    watch: { looked_at: state === "off" ? now - 45 * MIN : now - 2 * MIN, ...(problem ? { problem } : {}), ...(problem === "signed_out" || problem === "no_access" ? { device_id: LAPTOP_ID } : {}) },
+  };
+};
+
+/** What the laptop's gh says of itself while the flag holds a problem it can mend. */
+const ghWatch = (now: number) => {
+  const state = GH_STATE();
+  return state === "signed_out" ? { problem: "signed_out", at: now - MIN } : state === "no_access" ? { problem: "no_access", repos: ["acme/infra-private"], at: now - MIN } : undefined;
+};
+
 export const MACHINE_ROSTER = (now: number) => {
   const [laptop, linux] = MACHINES(now) as any[];
   const report = loginReport(now);
   return [
     ...(report ? [{ device_id: STUDIO_ID, label: "acme-studio", display_name: "Alex's Mac Studio", platform: "darwin", last_seen: now, is_remote: false, online: true, local_project_roots: [], cli_version: "1.1.240" }] : []),
-    { ...laptop, ...(report ? { login_report: report } : {}), cli_version: "1.1.240", provider_key_pubkey: "acme-fixture-pubkey-not-a-real-key", managed_provider_ids: [], settings: { snippets: LAPTOP_SNIPPETS, stable_mode: "team", stable_global: false, hooks_enabled: true, auto_update: true } },
+    { ...laptop, ...(report ? { login_report: report } : {}), ...(ghWatch(now) ? { gh_watch: ghWatch(now) } : {}), cli_version: "1.1.240", provider_key_pubkey: "acme-fixture-pubkey-not-a-real-key", managed_provider_ids: [], settings: { snippets: LAPTOP_SNIPPETS, stable_mode: "team", stable_global: false, hooks_enabled: true, auto_update: true } },
     {
       ...linux,
       cli_version: "1.1.240",
