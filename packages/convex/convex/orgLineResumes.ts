@@ -5,7 +5,7 @@ import { recordsMachines } from "./lib/recordsHold";
 import { runMachine } from "./lib/runMachine";
 import { runnerLeft } from "./lib/access";
 import { isTaskUnblocked } from "./taskWaits";
-import { resumeQueuedRun } from "./failedRunResume";
+import { resumeCannotLand, resumeQueuedRun } from "./failedRunResume";
 import { standsForTask } from "./flowStops";
 import { lineSlotOf, linesRunIn, MAX_STARTS_PER_SWEEP, slotStillFree } from "./orgLine";
 import { lineLoadFor, type LineLoads, type RunPlace } from "./lib/lineLoad";
@@ -21,12 +21,13 @@ export const OLD_RESUME_MS = 24 * 60 * 60_000;
 const isOld = (run: any, now: number) => !run.runner_device && now - run.resume_queued.since > OLD_RESUME_MS;
 
 /** The machine a queued run resumes on. None while that machine is kept for its records, where nothing starts by itself
- *  (lib/recordsHold.ts): the run stays queued until the reservation ends. None either once the run's person has left its
- *  team (runnerLeft), so such a run is not planned at all and never stands in front of the others. */
+ *  (lib/recordsHold.ts): the run stays queued until the reservation ends. None while the repository refuses that
+ *  machine's pushes and the run has yet to land (resumeCannotLand). None either once the run's person has left its team (runnerLeft), so such a run is not planned at all and never stands in front of the others. */
 async function resumeMachine(ctx: Ctx, run: any): Promise<string | undefined> {
   if (await runnerLeft(ctx, run)) return undefined;
   const device = await runMachine(ctx, run);
-  return device && !(await recordsMachines(ctx, run.user_id)).has(device) ? device : undefined;
+  if (!device || (await recordsMachines(ctx, run.user_id)).has(device)) return undefined;
+  return (await resumeCannotLand(ctx, run, run.resume_queued.at, device)) ? undefined : device;
 }
 
 /**

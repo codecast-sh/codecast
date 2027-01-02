@@ -153,6 +153,14 @@ describe("a machine that cannot push to the repository", () => {
     expect((await start(t, { run_on_device: "laptop", place_device: "box", place_origin: ORIGIN })).run_id).toBeTruthy();
   });
 
+  test("refuses one asked for from a clone it does not report, when a session there recorded the repository", async () => {
+    const { t, me } = await world(at(false));
+    const from = (project_path: string) => start(t, { project_path, spawner_session: undefined });
+    await t.run((ctx) => ctx.db.insert("conversations", { user_id: me, session_id: "s-clone", agent_type: "claude_code", status: "active", message_count: 1, started_at: 1, updated_at: 1, project_path: "/work/codecast", git_root: "/work/codecast", git_remote_url: ORIGIN } as any));
+    await expect(from("/work/codecast")).rejects.toThrow(`change did not start: ${NO}`);
+    expect(await t.run((ctx) => ctx.db.query("workflow_runs").collect())).toEqual([]);
+  });
+
   test("refuses a run that would stay on it, whoever executes it", async () => {
     const { t, check } = await world(at(false));
     expect(await check({ lands: true, here: true })).toEqual({ refusal: expect.stringContaining(NO) });

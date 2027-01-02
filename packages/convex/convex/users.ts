@@ -76,6 +76,7 @@ import { beatDeviceAccountNames } from "./lib/deviceAccountNames";
 import { keepIdOffTemporaryList, releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
+import { withLastPushAnswers } from "./lib/pushAccess";
 import { normalizeUsername } from "./lib/username";
 import { publicPersonLabel, refusesName, settleName } from "./lib/personNaming";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
@@ -589,7 +590,7 @@ export const daemonHeartbeat = mutation({
         ...(args.local_project_roots !== undefined
           ? { local_project_roots: args.local_project_roots }
           : {}),
-        ...(args.git_plane !== undefined ? { git_plane: args.git_plane } : {}),
+        ...(args.git_plane !== undefined ? { git_plane: withLastPushAnswers(args.git_plane, existingDevice?.git_plane) } : {}),
         ...(args.line_slots !== undefined ? { line_slots: args.line_slots } : {}),
         ...(args.git_pubkey !== undefined ? { git_pubkey: args.git_pubkey } : {}),
         ...(args.cc_accounts !== undefined ? { cc_accounts: args.cc_accounts } : {}),

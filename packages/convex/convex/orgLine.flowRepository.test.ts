@@ -4,7 +4,8 @@ import { hashToken } from "./apiTokens";
 import { liveFlowView } from "./liveFlows";
 import { lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
 import { startLineCauseCore } from "./lineCause";
-import { HOST, NOW, ROLE, TEAM, fixtures, task } from "./orgLine.testkit";
+import { HOST, NOW, ROLE, STANDING, TEAM, fixtures, task } from "./orgLine.testkit";
+import { resumeFailedRunCore } from "./failedRunResume";
 import { createFromCli } from "./workflow_runs";
 import { upsertWorkflowFor } from "./workflows";
 
@@ -95,6 +96,32 @@ describe("a run starts in its flow's repository", () => {
       expect(placed(can.tables)).toEqual([[undefined, "/srv/growth"]]);
     });
 
+    // ct-123981: the role sat in a second clone, which its machine does not report (it names one checkout of a
+    // repository), so nothing said which repository the folder holds and the machine's no was never asked.
+    test("nor when its role's folder is a clone that machine does not report", async () => {
+      const folder = { ...laptop, git_plane: [{ root: "/other/tool", origin: TOOL, origin_ok: true, push_ok: false }], local_project_roots: ["/srv/growth"] };
+      const elsewhere = { _id: "devices_twin", user_id: HOST, device_id: "twin", last_seen: NOW, git_plane: [{ root: "/srv", origin: TOOL, origin_ok: true, push_ok: true }] };
+      const refusedSlot = says(host("no", TOOL), TOOL, false);
+      for (const devices of [[folder, elsewhere], [folder, elsewhere, refusedSlot]]) {
+        const { ctx, tables } = await seated([], unnamed, { devices });
+        tables.conversations.find((c) => c._id === STANDING)!.owner_device_id = "laptop";
+        expect((await sweepCore(ctx, NOW)).started).toEqual([]);
+        expect((await liveFlowView(ctx, tables.live_flows[0], NOW)).waiting).toContain("laptop cannot push to the repository");
+        expect(await byHand(ctx)).toMatchObject({ run_id: null, queued: expect.stringContaining("laptop cannot push to the repository") });
+        expect(await startPlanned(ctx, { role_id: ROLE, task_id: "tasks_1" }, NOW)).toBeNull();
+        expect(placed(tables)).toEqual([]);
+      }
+      // With no machine to say it, the role's own sessions do.
+      const alone = await seated([], unnamed, { devices: [folder] });
+      Object.assign(alone.tables.conversations.find((c) => c._id === STANDING)!, { owner_device_id: "laptop", git_root: "/srv", git_remote_url: TOOL });
+      expect((await sweepCore(alone.ctx, NOW)).started).toEqual([]);
+      expect(placed(alone.tables)).toEqual([]);
+      // One that never said takes the run, as before.
+      const silent = await seated([], unnamed, { devices: [{ ...folder, git_plane: [{ root: "/other/tool", origin: TOOL, origin_ok: true }] }, elsewhere] });
+      silent.tables.conversations.find((c) => c._id === STANDING)!.owner_device_id = "laptop";
+      expect((await sweepCore(silent.ctx, NOW)).started).toHaveLength(1);
+    });
+
     test("does not start where the repository began to refuse after the plan", async () => {
       for (const [devices, flow, url] of [[[host("product", PRODUCT)], landing, PRODUCT], [[], mine, TOOL]] as const) {
         const { ctx, tables } = await seated([...devices], flow);
@@ -129,6 +156,19 @@ describe("a run starts in its flow's repository", () => {
     });
     expect((await sweepCore(ctx, NOW)).resumed).toEqual([{ run_id: "workflow_runs_q", device: "product" }]);
     expect(tables.workflow_runs[0]).toMatchObject({ status: "running", current_node_id: "build", runner_device: "product" });
+  });
+
+  test("a queued run that has yet to land waits while the repository refuses its machine, and one that has landed goes on", async () => {
+    const stands = (at: string, landed: boolean) => ({ _id: "workflow_runs_q", user_id: HOST, workspace: `team:${TEAM}`, team_id: TEAM, workflow_id: onefix._id, org_role_id: ROLE, task_id: "tasks_1", status: "failed", current_node_id: "stopped", node_statuses: [{ node_id: "build", status: "completed", completed_at: NOW }, ...(landed ? [{ node_id: "ship", status: "completed", outcome: "success", completed_at: NOW }] : []), { node_id: "stopped", status: "failed", completed_at: NOW }], runner_device: "product", project_path: "/code/product", resume_queued: { at, by: HOST, since: NOW - 1000 }, created_at: 1, updated_at: 1 });
+    const flow = { ...onefix, nodes: [{ id: "build", type: "agent" }, { id: "ship", type: "command", script: "true" }, { id: "watch", type: "command", script: "true" }] };
+    const product = (push_ok: boolean) => ({ ...host("product", PRODUCT), git_plane: [{ root: "/code/product", origin: PRODUCT, origin_ok: true, push_ok }] });
+    for (const [at, landed, push_ok, goes] of [["build", false, false, false], ["ship", false, false, false], ["watch", true, false, true], ["build", false, true, true]] as const) {
+      const { ctx, tables } = await seated([product(push_ok)], flow, { tasks: [task({ status: "in_progress", workflow_run_id: "workflow_runs_q" })], workflow_runs: [stands(at, landed)] });
+      expect((await sweepCore(ctx, NOW)).resumed).toHaveLength(goes ? 1 : 0);
+      expect(tables.workflow_runs[0].resume_queued === undefined).toBe(goes);
+    }
+    const { ctx } = await seated([product(false)], flow, { tasks: [task({ status: "in_progress", workflow_run_id: "workflow_runs_q" })], workflow_runs: [{ ...stands("build", false), resume_queued: undefined }] });
+    await expect(resumeFailedRunCore(ctx, HOST as any, "workflow_runs_q" as any, "build", {}, NOW)).rejects.toThrow("cannot push to github.com/acme/product");
   });
 
   test("a flow that names no repository, or runs from no library, goes where its role sits, as before", async () => {

@@ -845,7 +845,7 @@ export const createFromCli = mutation({
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
     // A run in the calling process has no sign-in or slot of a daemon's to check, but it lands from this machine too.
     const here: any = asker ?? (!args.detach && args.lands && args.run_on_device ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first() : null);
-    await assertStartsHere(ctx, userId, !pooled ? here : null, { needs: args.detach ? needs : needs.filter((n) => n === PUSH_NEED), origin: checkoutOriginOf(here, args.project_path) ?? args.repository, now, what: taskRow?.short_id ?? workflowName });
+    await assertStartsHere(ctx, userId, !pooled ? here : null, { needs: args.detach ? needs : needs.filter((n) => n === PUSH_NEED), origin: checkoutOriginOf(here, args.project_path) ?? args.repository ?? (here ? await askedCheckout(ctx, here, userId, args.project_path) : undefined), now, what: taskRow?.short_id ?? workflowName });
     // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
     // Refused for what keeps it off the line's machines, and only then for why it needs one.
     if (unfit && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, repository, unfit, now }));

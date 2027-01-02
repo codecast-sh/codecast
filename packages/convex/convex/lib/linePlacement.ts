@@ -10,6 +10,8 @@
 // account's machine runs and bills as that account, the way any session placed
 // on a teammate's machine does, and the seat's person stays its owner, so its
 // cards reach who they reach on the seat's own machine (orgLine.startRoleRun).
+import type { Id } from "../_generated/dataModel";
+import { recordedRepoForFolder } from "./checkoutRepository";
 import { devicesOf, readOnce } from "./ownDevice";
 import { fromConvexAgentType, isRecordsReservation, machineHoldRow, normalizeGitOrigin, pathUnderRoot, signedOutAgents, worktreeOfPath } from "@codecast/shared/contracts";
 import { claudeSignedOut, isDeviceOnline } from "../ccAccountsShared";
@@ -146,16 +148,34 @@ export async function lineRoundNeeds(ctx: Ctx, runner: string, slug: string): Pr
   });
 }
 
+/** What a seat's sessions recorded of its folder: its standing session's own checkout, else one of its runner's there. */
+export const recordedOfSeat = async (ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }): Promise<RecordedRepo | null> =>
+  seat.standing?.git_remote_url ? seat.standing : recordedRepoForFolder(ctx, seat.runner as Id<"users">, seat.project_path ?? null);
+
+/** The checkout a folder is in: the closest one a machine of `devices` reports around it, else the one `recorded` says. A
+ *  machine reports one checkout of each repository and the ones at work, so a second clone can be in no machine's report. */
+async function folderCheckout(devices: any[], folder: string, recorded?: () => Promise<RecordedRepo | null>): Promise<{ root: string; origin: string } | null> {
+  const [held] = devices.flatMap((d) => (d.git_plane ?? []).filter((g: any) => g.origin && pathUnderRoot(folder, g.root))).sort((a: any, b: any) => b.root.length - a.root.length);
+  if (held) return { root: held.root, origin: held.origin };
+  const seen = await recorded?.();
+  // A session moved between machines can keep its old root: its folder is then the checkout itself.
+  return seen ? { root: seen.git_root && pathUnderRoot(folder, seen.git_root) ? seen.git_root : folder, origin: seen.git_remote_url } : null;
+}
+
 /** What keeps a run with these needs off the machine a seat's runs go to when no pool takes them, the one its runner's folder is on (workflow_runs.queueRunOnDaemon):
- *  it takes no check rounds, or the repository of that folder (`recorded` where the machine does not report it) refuses its pushes. */
-export async function seatRefuses(ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }, needs: readonly string[], now: number, recorded?: string): Promise<{ no_rounds: true } | { no_push: any } | null> {
+ *  it takes no check rounds, or the repository of that folder refuses its pushes: the one the machine reports there, else the
+ *  flow's own (`repository`), else the one findLinePool reads the folder as. A folder nothing could name was once taken for
+ *  one that may be pushed from, and two fixes were built where they could not land (ct-124000). */
+export async function seatRefuses(ctx: Ctx, seat: { runner: string; project_path: string | undefined; standing: any }, needs: readonly string[], now: number, repository?: string): Promise<{ no_rounds: true } | { no_push: any } | null> {
   if (!(needs.includes(ROUND_NEED) || needs.includes(PUSH_NEED)) || !seat.project_path) return null;
   const devices: any[] = await devicesOf(ctx, seat.runner);
   const gitRoot = seat.standing?.project_path === seat.project_path ? seat.standing.git_root : undefined;
   const target = pickOwnerDevice(devices, { projectPath: seat.project_path, gitRoot, ownerDeviceId: seat.standing?.owner_device_id ?? null }, now);
   const device = devices.find((d) => d.device_id === target);
   if (takesNoRounds(device, needs)) return { no_rounds: true };
-  return cannotPush(device, needs, checkoutOriginOf(device ?? null, seat.project_path) ?? recorded) ? { no_push: device } : null;
+  if (!needs.includes(PUSH_NEED)) return null;
+  const origin = checkoutOriginOf(device ?? null, seat.project_path) ?? repository ?? (await folderCheckout(devices, seat.project_path, () => recordedOfSeat(ctx, seat)))?.origin;
+  return cannotPush(device, needs, origin) ? { no_push: device } : null;
 }
 
 /**
@@ -249,18 +269,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const { project_path: folder = "", now, needs } = o;
   if (!folder && !o.repository) return { gap: "no_repository" };
   const devices: any[] = await devicesOf(ctx, o.runner);
-  let checkout: { root: string; origin: string } | null = null;
-  for (const d of devices) {
-    for (const g of d.git_plane ?? []) {
-      if (!folder || !g.origin || !pathUnderRoot(folder, g.root) || (checkout && checkout.root.length >= g.root.length)) continue;
-      checkout = { root: g.root, origin: g.origin };
-    }
-  }
-  if (!checkout && folder) {
-    const seen = await o.recorded?.();
-    // A session moved between machines can keep its old root: its folder is then the checkout itself.
-    if (seen) checkout = { root: seen.git_root && pathUnderRoot(folder, seen.git_root) ? seen.git_root : folder, origin: seen.git_remote_url };
-  }
+  const checkout = folder ? await folderCheckout(devices, folder, o.recorded) : null;
   const seated = checkout && normalizeGitOrigin(checkout.origin);
   const origin = o.repository ?? seated;
   if (!origin) return { gap: "no_repository", folder };
