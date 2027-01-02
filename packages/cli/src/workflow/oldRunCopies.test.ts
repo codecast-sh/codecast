@@ -12,7 +12,7 @@ import { claimRun } from "./runResume.js";
 
 setDefaultTimeout(120_000);
 const name = "change-ct-1";
-const machine = () => RUN_COPY_MACHINES[0]!;
+const machine = () => "39fb0c61ff273cac";
 let root: string, repo: string, tree: string, marker: string, state: string, log: string;
 let saved: Record<string, string | undefined>;
 let created: number;
@@ -106,6 +106,39 @@ for (const [why, change] of [
   expect(fs.existsSync(tree)).toBe(true);
 });
 
+test("a run-copy host outside the backlog list does nothing", async () => {
+  const other = RUN_COPY_MACHINES.find(id => id !== machine());
+  expect(other).toBeDefined();
+  expect(await scan({ machine: () => other! })).toEqual({});
+  expect(fs.existsSync(marker)).toBe(false);
+  expect(fs.existsSync(noteFile("one"))).toBe(false);
+});
+
+const copyMarker = () => JSON.stringify({ run: "one", repo: path.join(repo, ".git"), tree, id: folderId(tree), at: new Date().toISOString() });
+
+function holdTree() {
+  write(path.join(root, "cast/host-trees.json"), JSON.stringify({ hold: { host: true, paths: [{ path: tree }] } }));
+}
+
+test("a held path is skipped before inspection with or without a marker", async () => {
+  holdTree();
+  const busy = () => { throw new Error("inspected a held path"); };
+  expect(await scan({ busy })).toEqual({});
+  expect(fs.existsSync(marker)).toBe(false);
+  expect(fs.existsSync(noteFile("one"))).toBe(false);
+  const original = copyMarker();
+  write(marker, original);
+  expect(await scan({ busy })).toEqual({});
+  expect(fs.readFileSync(marker, "utf8")).toBe(original);
+  expect(fs.existsSync(noteFile("one"))).toBe(false);
+});
+
+test("a hold added while checking a run prevents both writes", async () => {
+  await scan({ busy: () => { holdTree(); return false; } });
+  expect(fs.existsSync(marker)).toBe(false);
+  expect(fs.existsSync(noteFile("one"))).toBe(false);
+});
+
 test("outside the list, after rollout, or while in use, no marker", async () => {
   await scan({ machine: () => "other" });
   await scan({ rollout: 0 });
@@ -119,7 +152,7 @@ test("outside the list, after rollout, or while in use, no marker", async () => 
 
 test("a marker alone suffices and a settled copy is left alone thereafter", async () => {
   git("init", "-q", "-b", "main");
-  const original = JSON.stringify({ run: "one", repo: path.join(repo, ".git"), tree, id: folderId(tree), at: new Date().toISOString() });
+  const original = copyMarker();
   write(marker, original);
   write(log, "no log needed");
   expect(await scan()).toEqual({ "existing marker": 1 });

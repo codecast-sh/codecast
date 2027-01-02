@@ -9,6 +9,7 @@ import { readState } from "../workspace/contract.js";
 import { folderId } from "../workspace/madeTree.js";
 import { type CopyMarker, RUN_COPIES, SETUP_LOG } from "../workspace/ownCopy.js";
 import { whileWorkspaceIdle, workspaceOperationFile } from "../workspace/portReservations.js";
+import { heldBesidesHost } from "../workspace/treePolicy.js";
 import { liveRunIdsOf, readLiveRunsOnDevice } from "./liveRuns.js";
 import type { RunCall } from "./runChange.js";
 import { BACKLOG_SPACING, type CopyAbout, heldRunCopyHost, noteFile, queueOldCopy } from "./runCopyLater.js";
@@ -120,7 +121,7 @@ export async function findOldCopies(call: RunCall, opts: Options = {}) {
     for (const { run, under, name, about } of index.candidates) {
       const tree = path.join(under, ".codecast/worktrees", name);
       const record = path.join(repo, RUN_COPIES, run + ".json");
-      if (!fs.existsSync(tree) || fs.existsSync(noteFile(run))) continue;
+      if (!fs.existsSync(tree) || fs.existsSync(noteFile(run)) || heldBesidesHost(tree)) continue;
       try {
         if (fs.realpathSync(tree) !== tree) throw new Error("workspace path mismatch");
         const id = folderId(tree);
@@ -144,7 +145,7 @@ export async function findOldCopies(call: RunCall, opts: Options = {}) {
         if ("heldBy" in claim) continue;
         try {
           await whileWorkspaceIdle(under, name, () => {
-            if (fs.existsSync(noteFile(run)) || fs.existsSync(receipt)) return;
+            if (fs.existsSync(noteFile(run)) || fs.existsSync(receipt) || heldBesidesHost(tree)) return;
             const marker = inspect();
             if (!marked) {
               fs.mkdirSync(path.dirname(record), { recursive: true });
