@@ -251,7 +251,7 @@ inherit this.
   a passphrase of ordinary words in a longer file that never says what it is, is
   not matched by itself: store it as a key or a login. Every line of a
   multi-line key goes in. A key that is only
-  an IP address is no secret, nor is an email in a sign-in's storage. A key or a piece longer than 8192 goes in as
+  an IP address is no secret, nor is an email or a host's name in a sign-in's storage. A key or a piece longer than 8192 goes in as
   consecutive 64-character chunks, so printed whole it is redacted chunk by
   chunk. A key needs at least `SECRET_REDACTION_MIN` (6) characters,
   the matcher's floor for a Vault value; `validatePayload` refuses a shorter

@@ -353,10 +353,10 @@ describe("env and redaction", () => {
       expect(redactionValuesOf("signin", cookies(own))).toEqual([own]);
     }
     // Who is signed in, beside the token a site stores.
-    const local_storage = { "https://x.com": { user: JSON.stringify({ email: "ana.lovelace7@example.com", token: "at_9f8e7d6c5b4a3210" }) } };
+    const local_storage = { "https://x.com": { user: JSON.stringify({ email: "ana.lovelace7@example.com", domain: "lovelace-winter.example.com", token: "at_9f8e7d6c5b4a3210" }) } };
     const got = redactionValuesOf("signin", { cookies: [], captured_from: "chrome", local_storage } as any);
     expect(got).toContain("at_9f8e7d6c5b4a3210");
-    expect(got).not.toContain("ana.lovelace7@example.com");
+    for (const who of ["ana.lovelace7@example.com", "lovelace-winter.example.com"]) expect(got).not.toContain(who);
   });
 
   test("a dotenv-shaped card file redacts its number, never its holder's name, address or a note", () => {
