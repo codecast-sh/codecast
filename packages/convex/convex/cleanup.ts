@@ -198,10 +198,11 @@ export async function enqueueKillSessionCommand(
   conv: { _id: any; user_id: any; session_id?: string },
   now: number = Date.now(),
   cause?: string,
-  // A close keeps the worktree: the session wakes into its own folder.
-  opts?: { keepWorkspace?: boolean },
+  // keepWorkspace: a close keeps the worktree, the session wakes into its own folder.
+  // newStop: the session stood until this stop, so a kill still pending is from before its last wake.
+  opts?: { keepWorkspace?: boolean; newStop?: boolean },
 ): Promise<boolean> {
-  const pending = await ctx.db
+  const pending = opts?.newStop ? [] : await ctx.db
     .query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined))
     .collect();
@@ -369,7 +370,7 @@ export async function applyHideTransition(
     // holds either way, so callers report which it was instead of piling on a
     // duplicate command. A kill the daemon already executed leaves no pending
     // row, so the re-kill that matters — the resurrection case — always inserts.
-    teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), opts?.cause ?? "hide", { keepWorkspace: opts?.close });
+    teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), opts?.cause ?? "hide", { keepWorkspace: opts?.close, newStop: classified === "kill" });
     // A killed or closed session waiting in the work queue, or for the machine it left, never starts.
     await leaveStartQueue(ctx, doc);
     if (doc) await dropMoveWait(ctx, doc._id);

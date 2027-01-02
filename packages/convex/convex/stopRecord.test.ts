@@ -172,15 +172,14 @@ test("a restored session's old proof is spent", async () => {
   expect((await w.read()).stopped.gone_at).toBeNull();
 });
 
-test("a stop that joins an older queued kill is proven after the retry", async () => {
+test("a stop is proven by its own kill, never by an older one still queued", async () => {
   const w = await station();
   const user = (await w.row(w.hand)).user_id;
-  await w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: user, command: "kill_session", args: JSON.stringify({ conversation_id: w.hand }), created_at: Date.now() - 5000 }));
+  const older = await w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: user, command: "kill_session", args: JSON.stringify({ conversation_id: w.hand }), created_at: Date.now() - 5000 }));
   await w.kill({ run_id: "run-1" });
-  expect((await w.kills()).length).toBe(1);
-  await w.report();
+  expect((await w.kills()).length).toBe(2);
+  await w.report({ command_id: older });
   expect((await w.read()).stopped.gone_at).toBeNull();
-  await w.kill({ run_id: "run-1" });
   await w.report();
   expect((await w.read()).stopped.gone_at).toBeNumber();
 });
