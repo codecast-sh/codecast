@@ -8,6 +8,7 @@ import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate,
 import { insertTask } from "./lib/triggerInsert";
 import { liveTasksOf } from "./dormancy";
 import { handRoleTriggersToRunner, patchTasks } from "./lib/agentTaskRows";
+import { carryWorkers } from "./lib/seatWorkers";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
 import { defaultAvatarFor, isAvatarKey } from "@codecast/shared/contracts/orgAvatars";
 import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
@@ -1321,7 +1322,10 @@ async function performProvisionRoleCore(
   patch.anchor_id = provisioned.anchor_id;
   await ctx.db.patch(role._id, patch);
   const standing = await standingConversationOf(ctx, { ...role, ...patch });
-  if (standing && args.carry_from) await carrySeat(ctx, role, args.carry_from, standing);
+  if (standing && args.carry_from) {
+    await carrySeat(ctx, role, args.carry_from, standing);
+    await carryWorkers(ctx, userId, args.carry_from, standing);
+  }
   // The role's one scheduled wake (org-staffing.md S25): a recurring trigger
   // on its standing session, the same row a person arms with `cast trigger`.
   if (standing) await ensureRoleRoutine(ctx, { ...role, ...patch }, standing);
@@ -1981,7 +1985,8 @@ export function refuseReseat(role: any, then: string): void {
 // cleared, thread kept as the previous standing session, session killed once its
 // work moved. The new seat is a fresh session run where the old one ran, or an
 // existing session seated as provision --adopt seats one. It keeps the old seat's
-// Slack channels and projects, and carrySeat moves its triggers and queued turns.
+// Slack channels and projects, carrySeat moves its triggers and queued turns, and
+// carryWorkers the workers still running under it.
 // Not undoable from the org history: the old session is already killed.
 type NewSeat = { fresh: true } | { adopt: any; via: "adopt" | "handoff" };
 

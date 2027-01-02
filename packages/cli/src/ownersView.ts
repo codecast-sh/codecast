@@ -46,7 +46,13 @@ export function ownersView(read: OwnersRead): string[] {
     lines.push(`session: ${read.parent_session.short_id}${title}${read.role ? "" : ", answers it"}`);
   }
   if (!lines.length) lines.push("nobody owns it");
-  lines.push(read.can_edit ? "you can change its owners" : "you can add yourself: cast own <session>");
+  lines.push(read.can_edit ? "you can change its owners" : "you can add yourself: cast own <session> me");
   return lines;
 }
 
+/** `cast own <session>` from an agent's session, naming nobody. "You" there is
+ *  the person whose account the agent runs on, so a lookup typed as `own`
+ *  put the session in that person's inbox. It answers the lookup instead. */
+export const unnamedOwnerRefusal = (session: string, read: OwnersRead): string =>
+  `Nothing changed. Owners of ${session}: ${ownersLine(read)}\n` +
+  `From an agent's session, name who to add: cast own ${session} <email | @role>, or me for the person you run as (it lands in their inbox). cast owners ${session} only reads.`;

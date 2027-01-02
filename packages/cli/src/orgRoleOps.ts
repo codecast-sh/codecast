@@ -75,7 +75,7 @@ export function registerOrgRoleOpsCommands(program: Command, deps: RoleOpsDeps):
   // on its own; this is the same move by hand.
   role
     .command("adopt")
-    .description("Make an existing session a role's standing session: the role's triggers, queued turns and channels move to it and the old standing session retires (as restart --fresh retires it)")
+    .description("Make an existing session a role's standing session: the role's triggers, queued turns, running workers and channels move to it and the old standing session retires (as restart --fresh retires it)")
     .argument("<handle>", "The role: @handle or or-N")
     .argument("<session>", "The session to seat: short id, conversation id or session id")
     .option("--team <name|id>", "Team workspace")

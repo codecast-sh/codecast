@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ownersLine, ownersView } from "./ownersView.js";
+import { ownersLine, ownersView, unnamedOwnerRefusal } from "./ownersView.js";
 
 const ME = { name: "Jason Benn", email: "jason@x.ai" };
 const MATE = { name: null, email: "dev@x.ai" };
@@ -41,7 +41,7 @@ describe("ownersView", () => {
   test("the parent session answers when there is no role", () => {
     expect(ownersView({ session_owners: true, people: [], parent_session: { short_id: "jxpar01" }, can_edit: false })).toEqual([
       "session: jxpar01, answers it",
-      "you can add yourself: cast own <session>",
+      "you can add yourself: cast own <session> me",
     ]);
   });
 
@@ -53,4 +53,11 @@ describe("ownersView", () => {
     const lines = ownersView({ session_owners: true, people: [ME, MATE], role: ROLE, parent_session: PARENT, can_edit: true }).join("\n");
     expect(lines).not.toMatch(/driv|paus/i);
   });
+});
+
+test("an agent's `cast own` that names nobody reads the owners back and says how to add one", () => {
+  const said = unnamedOwnerRefusal("jx7c6zk", { session_owners: true, people: [], role: ROLE, parent_session: PARENT });
+  expect(said).toContain("Nothing changed. Owners of jx7c6zk: @eval, session jxpar01");
+  expect(said).toContain("cast own jx7c6zk <email | @role>");
+  expect(said).toContain("cast owners jx7c6zk");
 });
