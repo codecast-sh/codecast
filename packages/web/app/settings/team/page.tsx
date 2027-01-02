@@ -74,7 +74,7 @@ export default function TeamPage() {
   // remove actions above write, so the list shows their result at once.
   const roster = useInboxStore(teamMembersOf);
   const teamMembers = roster.length ? roster : undefined;
-  const { error: membersError } = useSyncTeamMembers(activeTeamId);
+  const { error: membersError } = useSyncTeamMembers(activeTeamId, { live: true });
   // Nothing cached and the roster query failed: no count is known, so none
   // is claimed.
   const membersUnknown = teamMembers === undefined && !!membersError;

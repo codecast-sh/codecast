@@ -85,6 +85,8 @@ export type SyncCollectionOpts<T = any> = {
   /** Read on a clock, not held live: after each answer the subscription goes, and that many milliseconds later it asks
    *  again. For rows that may run a little behind, over a query that re-runs far more often than its answer changes. */
   every?: number;
+  /** With `every`: a cheap live mark of what the answer is made of, which ends the rest at once when it changes. */
+  stamp?: string;
   /** Circuit-break a subscription that never resolves (see useQueryNoThrow). */
   breakAfterMs?: number;
 };

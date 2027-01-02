@@ -1,30 +1,15 @@
 // The input signatures faceRow.ts memoizes on: each folds one input into a
 // string that moves only when a field a face draws moved.
-import type { FaceLiveRoom, FaceMember, FaceSeat } from "./faceRow";
+import type { FaceMember, FaceSeat } from "./faceRow";
+import { idOf, seatSig } from "./roomSigs";
 import { walkieHoldsRoom, walkieJoinedRoom, type WalkieStatus } from "../calls/walkie";
 import { teamBarSig } from "../../components/presence/memberPresence";
 
-export function idOf(v: unknown): string {
-  return v == null ? "" : String(v);
-}
-
-export function seatSig(seats: FaceSeat[] | undefined): string {
-  let s = "";
-  for (const m of seats ?? []) s += `${idOf(m.user_id)}:${m.muted ? 1 : 0}:${m.camera ? 1 : 0}:${m.walkie_joined_at ?? ""},`;
-  return s;
-}
+export { idOf, liveRoomsSig, seatSig } from "./roomSigs";
 
 export function occupancySig(occ: Record<string, FaceSeat[]> | undefined): string {
   let s = "";
   for (const k in occ ?? {}) s += `${k}=${seatSig(occ![k])};`;
-  return s;
-}
-
-export function liveRoomsSig(rooms: FaceLiveRoom[] | undefined): string {
-  let s = "";
-  for (const r of rooms ?? []) {
-    s += `${r.room_key}|${r.seat ?? ""}|${r.private ? 1 : 0}|${seatSig(r.members)}|${(r.guests ?? []).map((g) => `${g.identity}:${g.name}`).join(",")}\n`;
-  }
   return s;
 }
 
