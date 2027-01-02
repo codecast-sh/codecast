@@ -10,8 +10,17 @@ import { codecastPath } from "./codecastDir.js";
 
 /** Where that login writes, so a cancelled sign-in cannot sign this machine
  *  out. Emptied before and after each one. */
-export function newCodexLoginHome(): string {
-  return codecastPath("codex-new-login");
+const newLoginHome = (): string => codecastPath("codex-new-login");
+
+/** The folder, empty, for a sign-in about to start. */
+export function openCodexLoginHome(): string {
+  clearCodexLoginHome();
+  fs.mkdirSync(newLoginHome(), { recursive: true, mode: 0o700 });
+  return newLoginHome();
+}
+
+export function clearCodexLoginHome(): void {
+  fs.rmSync(newLoginHome(), { recursive: true, force: true });
 }
 
 export type CodexLoginOutcome = { added: ReturnType<typeof addCodexLogin> } | { reason: string };

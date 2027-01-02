@@ -19,7 +19,7 @@ import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from 
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, rewindEnabled, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
-import { CLOUD_START_RUN_MS, stableLaunchMode, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
+import { CLOUD_START_RUN_MS, stableLaunchMode, canonicalSlashCommand, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { type CloudAgentSetupBlock, isClosedSession, materializeFileTags, VAULT_LIST_BLOCK } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
@@ -239,7 +239,7 @@ import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js"
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
 import { clearNewClaudeLogins, enrollSignedInAccount, newClaudeLoginDir, type EnrolledAccount } from "./addAccount.js";
-import { newCodexLoginHome, waitForCodexLogin } from "./codexAddFlow.js";
+import { clearCodexLoginHome, openCodexLoginHome, waitForCodexLogin } from "./codexAddFlow.js";
 import { switchCodexAccount, activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, recordCodexLimits, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
 import {
@@ -570,6 +570,7 @@ import {
 import { providerKeySourcePrefix } from "./providerKeyLaunch.js";
 import { providerKeyStorePath, readProviderKeyStore } from "./providerKeyStore.js";
 import { MintFlowControl, submitApprovalCode } from "./mintFlowControl.js";
+import { handleSignInUrl, writeBrowserHook } from "./signInPage.js";
 import { getProviderKeyPublicKey, applyProviderKeyCommand, decryptProviderKeyPayload, type ProviderKeyVerifier } from "./providerKeyCrypto.js";
 import type { LoopFreezeSummary, LoopFreezeState } from "./loopFreezeState.js";
 import { LoopFreezeLedger, summarizeSamplingTraces } from "./loopFreezeLedger.js";
@@ -4910,15 +4911,7 @@ function loginUrlPath(): string {
 /** A running Claude sign-in. `add`: the store its new account lands in (newClaudeLoginDir). */
 type LoginAttempt = { started_at?: number; email?: string; profile?: string; add?: string };
 
-function superviseLoginFlow(gen: number, watching: Promise<void>, ended?: () => void): void {
-  void watching
-    .catch((err) => log(`[LOGIN-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-    .finally(() => {
-      if (!loginFlow.current(gen)) return;
-      ended?.();
-      loginFlow.active = false;
-    });
-}
+const loginWatcherFailed = (reason: string): void => log(`[LOGIN-FLOW] watcher failed: ${reason}`);
 
 // The running sign-in, on disk, so a daemon that restarts while
 // `claude auth login` waits (a restart, an auto-update) can adopt the pane.
@@ -4938,7 +4931,7 @@ async function submitLoginCode(code: string): Promise<string> {
     const gen = meta && loginFlow.begin(meta.started_at, true);
     if (!meta || gen === null) throw new Error("This sign-in has ended. Start again.");
     log(`[LOGIN-FLOW] adopted the running sign-in${meta.profile ? ` for profile "${meta.profile}"` : ""}`);
-    superviseLoginFlow(gen, watchLoginFlow(meta, gen, false, true));
+    loginFlow.supervise(gen, watchLoginFlow(meta, gen, false, true), loginWatcherFailed);
   });
   await submitApprovalCode(args => tmuxExec(args, { timeout: 3000 }), LOGIN_FLOW_TMUX, code);
   return "login_code_submitted";
@@ -5024,7 +5017,7 @@ async function startLoginFlow(
       const hook = writeBrowserHook("login-browser-hook.sh", loginUrlPath());
       await startUtilityPane(LOGIN_FLOW_TMUX, buildLoginFlowCommand(email, attempt.add ?? (profile ? profileStoreDir(profile) : undefined), hook));
       log(`[LOGIN-FLOW] started browser sign-in${email ? ` for ${email}` : ""}${add ? " to a further account" : profile ? ` into profile "${profile}"` : ""} (tmux ${LOGIN_FLOW_TMUX})${force ? " [forced relaunch]" : ""}`);
-      superviseLoginFlow(gen, watchLoginFlow(attempt, gen, openBrowser));
+      loginFlow.supervise(gen, watchLoginFlow(attempt, gen, openBrowser), loginWatcherFailed);
       return "login_flow_started";
     } catch (err) {
       loginFlow.active = false;
@@ -5173,16 +5166,14 @@ async function startCodexAddFlow(startedAt: number | undefined, openBrowser: boo
     if (!whichBin("codex", agentSpawnPath())) throw new Error("Codex is not installed on this machine");
     const gen = loginFlow.begin(startedAt, true);
     if (gen === null) return "login_flow_superseded";
-    const home = newCodexLoginHome();
     try {
       fs.rmSync(loginFlowMetaPath(), { force: true });
       await endLoginPane();
-      fs.rmSync(home, { recursive: true, force: true });
-      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      const home = openCodexLoginHome();
       const { agentLoginPaneCommand } = await import("./agentLoginPane.js");
       await startUtilityPane(LOGIN_FLOW_TMUX, agentLoginPaneCommand(`codex login${openBrowser ? "" : " --device-auth"}`, { CODEX_HOME: home }));
       log(`[LOGIN-FLOW] started a Codex sign-in to a further account (tmux ${LOGIN_FLOW_TMUX})`);
-      superviseLoginFlow(gen, watchCodexAddFlow(gen, home, openBrowser, startedAt), () => fs.rmSync(home, { recursive: true, force: true }));
+      loginFlow.supervise(gen, watchCodexAddFlow(gen, home, openBrowser, startedAt), loginWatcherFailed, clearCodexLoginHome);
       return "login_flow_started";
     } catch (err) {
       loginFlow.active = false;
@@ -5236,31 +5227,6 @@ function mintUrlPath(): string {
   return path.join(CONFIG_DIR, "mint-flow.url");
 }
 
-/** A $BROWSER hook: CC hands it the OAuth URL as its one argument, and the hook records it at `urlPath` instead of opening it. */
-function writeBrowserHook(name: string, urlPath: string): string {
-  const hook = path.join(CONFIG_DIR, name);
-  fs.writeFileSync(hook, `#!/bin/sh\nprintf '%s\\n' "$1" > ${shellEscapeForSh(urlPath)}\n`, { mode: 0o700 });
-  return hook;
-}
-
-/**
- * Once the hook has recorded the sign-in URL: open it here when the person is
- * at this machine, and hand `report` the code-paste URL, which finishes on any
- * device (oauthCodePaste.ts). True once handled.
- */
-function handleSignInUrl(urlPath: string, pane: string, openHere: boolean, report: (url: string) => void): boolean {
-  let url = "";
-  try { url = fs.readFileSync(urlPath, "utf-8").trim(); } catch {}
-  if (!url.startsWith("http")) return false;
-  if (openHere) openInDefaultBrowser(url);
-  report(codePasteSignInUrl(url, pane) ?? url);
-  return true;
-}
-
-function openInDefaultBrowser(url: string): void {
-  spawn(process.platform === "darwin" ? "open" : "xdg-open", [url], { stdio: "ignore", detached: true }).unref();
-}
-
 async function startMintFlow(profile: string, force = false, startedAt?: number): Promise<string> {
   return mintFlow.run(async () => {
     if (isRemoteDevice()) {
@@ -5276,9 +5242,7 @@ async function startMintFlow(profile: string, force = false, startedAt?: number)
       const hook = writeBrowserHook("mint-browser-hook.sh", mintUrlPath());
       await startUtilityPane(MINT_FLOW_TMUX, buildMintFlowCommand(hook));
       log(`[MINT-FLOW] started setup-token mint for "${profile}"${meta.email ? ` (${meta.email})` : ""}${force ? " [forced relaunch]" : ""}`);
-      void watchMintFlow(profile, meta.email, gen, startedAt)
-        .catch((err) => log(`[MINT-FLOW] watcher failed: ${err instanceof Error ? err.message : String(err)}`))
-        .finally(() => { if (mintFlow.current(gen)) mintFlow.active = false; });
+      mintFlow.supervise(gen, watchMintFlow(profile, meta.email, gen, startedAt), (reason) => log(`[MINT-FLOW] watcher failed: ${reason}`));
       return "mint_flow_started";
     } catch (err) {
       if (mintFlow.current(gen)) mintFlow.active = false;

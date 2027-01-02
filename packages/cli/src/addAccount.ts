@@ -1,10 +1,8 @@
 // Saving an account a person just signed into from the web, beside the ones
 // this machine holds (daemon.ts startLoginFlow and startCodexAddFlow `add`).
 // Apart from ccAccounts.ts and codexAccounts.ts because only the daemon needs it.
-import { execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
-import { promisify } from "util";
 import {
   CcAccountError, credentialHealth, deriveProfileName, fetchAccountIdentity, ignoreMissingItem, invalidateAccountsCache, normalizeField,
   oauthOf, profileMeta, profileStoreKeychainService, readActiveCredentialAsync, readProfileIndex, readStoreCredentialsAsync, useProfile,
@@ -16,8 +14,7 @@ import {
   activeAuthPath, activeCodexSummary, decodeCodexAuth, enrollCodexLogin, profileCovering,
   readProfileIndex as readCodexProfileIndex, sameLogin, switchCodexAccount,
 } from "./codexAccounts.js";
-
-const execFileAsync = promisify(execFile);
+import { execFileAsync } from "./proc.js";
 
 /** Where sign-ins to a further account land while nobody knows yet whose they
  *  are: a directory for each attempt, outside the saved profiles' stores, so no

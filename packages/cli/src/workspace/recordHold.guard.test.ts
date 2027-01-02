@@ -39,6 +39,7 @@ const LISTED: Record<string, Array<[string, number, string]>> = {
     ["hookPortFile", 1, "the port of a daemon that is gone"],
     ["heldClaimsFile", 1, "a list of what this process holds, now empty"],
     ["loginUrlPath()", 2, "a sign-in address that is used up"],
+    ["loginFlowMetaPath()", 1, "which sign-in waits in the pane, as another takes the pane over"],
     ["mintUrlPath()", 3, "a sign-in address that is used up"],
     ["tmpFile", 2, "text on its way into a terminal"],
     ["fs.rmSync(file, { force: true });", 1, "a picture kept in another format"],
