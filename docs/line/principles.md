@@ -50,6 +50,16 @@ Why: a copy of the same work per session put the machine into swap and stalled e
 
 Evidence: 4 corrections across 4 sessions: codecast/6d66a45e, codecast/1adfe699, codecast/1b910ce2, codecast/2488bb2c. Recorded in CLAUDE.md (Typechecking) and packages/web/store/AGENTS.md (One window syncs; Reading state in components).
 
+### CC-code-3 Machines and accounts are one pool the product keeps in order
+
+Treat the machines and accounts that work runs on as one pool, and make keeping it in order the product's job. The pool grows as work needs it and rests what stands idle. Every machine and account carries a clear name and purpose from the start, without anyone having to write them. Any machine in the pool can use any account in it, and work starts only where there is room and an account that can serve it. When an account runs out or is refused, or a machine freezes, the work carries on elsewhere in the pool and the product recovers or replaces what failed.
+
+A person is asked only for what the pool cannot get itself, such as a new sign-in, or a yes to spend money or share an account. A request for another account shows how much of each existing one is used, so they can see why it is needed. Growth within a limit they already set needs no second approval, and a machine or account they reserved stays reserved.
+
+Why: choosing machines, moving work off a spent account and working out which machine is which are chores that grow with every machine and account added, and work stands still until someone notices and does them.
+
+Evidence: 7 corrections across 7 sessions: codecast/2007da56, codecast/8a7bf327, codecast/8ae340d9, codecast/96ebfc29, codecast/398d6927, codecast/9ef14707, codecast/d40e2f43.
+
 ## Shipping
 
 ### CC-ship-1 The backend ships before the client that calls it
