@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isMissingValue } from "@codecast/shared/contracts/secretRules";
 import { ENCODED_FORM_MIN, jsonForms, percentForms } from "@codecast/shared/contracts/valueForms";
-import type { DigestMatcher } from "./digestMatcher.js";
+import type { DigestList } from "./digestMatcher.js";
 
 /** `vault`: a Vault value, held to SECRET_REDACTION_MIN only (qualifiesAsKnownValue). */
 export type KnownValue = { value: string; name?: string; vault?: true };
@@ -249,7 +249,7 @@ export async function runInPieces<T>(steps: Generator<void, T>, dropped: () => b
 const MARKER_RE = /\[redacted:known(?::([A-Za-z0-9_.-]{1,64}))?\]/y;
 
 /** The known values in force: this machine's, the ones a build in pieces does not hold yet, and the Vault's digests. */
-export type KnownLists = { matcher: KnownValueMatcher; also?: KnownValueMatcher | null; digests?: DigestMatcher | null };
+export type KnownLists = { matcher: KnownValueMatcher; also?: KnownValueMatcher | null; digests?: DigestList | null };
 
 /** Each match in `text` of any list, left to right, longest first and never overlapping; the Vault's name wins a tie. One that `onMatch` answers false to is passed over, and what starts inside it is still looked at. */
 export function scan(text: string, { matcher, also, digests }: KnownLists, onMatch: (at: number, length: number, marker: string, name?: string) => unknown): void {
@@ -325,7 +325,7 @@ function tableLayoutIn(text: string): (at: number, value: string) => boolean {
   };
 }
 
-export function redactWithMatcher(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null = null, digests: DigestMatcher | null = null): string {
+export function redactWithMatcher(text: string, matcher: KnownValueMatcher, also: KnownValueMatcher | null = null, digests: DigestList | null = null): string {
   let out = "";
   let last = 0;
   const isTableLayout = tableLayoutIn(text);

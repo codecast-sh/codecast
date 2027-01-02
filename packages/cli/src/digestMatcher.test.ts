@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { digestKey, newDigestSalt, redactionDigests, redactionTargets, sha256 } from "@codecast/shared/contracts/valueDigest";
 import { redactionValuesOf } from "@codecast/shared/contracts/secrets";
-import { DigestMatcher } from "./digestMatcher.js";
+import { DigestMatcher, digestPages } from "./digestMatcher.js";
 import { type KnownValue, buildMatcher, redactWithMatcher } from "./knownValueMatcher.js";
 
 const SALT = "5a".repeat(32);
@@ -128,6 +128,30 @@ test("a second pass changes nothing, also where one list's value is the other's 
   expect(pass(once)).toBe(once);
   // Only a marker this process could have written is passed over.
   expect(pass("[redacted:known:zq7Kp2Lm9Xw4-pay]")).toBe("[redacted:known:[redacted:known:stripe-live-key]]");
+});
+
+test("a list that came in pages, a salt each, hides what the same list whole does, under the same names", async () => {
+  const parts = ["made", "made up", " x", "known", "]", "a", "aa", "é", "\n", '"', "/", "%2F", "22", "Zq7"];
+  let hidden = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    const next = random(seed);
+    const words = (most: number) => Array.from({ length: 1 + Math.floor(next() * most) }, () => parts[Math.floor(next() * parts.length)]!).join("");
+    // One seed in five has names that values stand in, also names of another page.
+    const values = Array.from({ length: 30 }, (_, i) => ({ value: words(8).trim(), name: seed % 5 ? `N${i}` : words(3) })).filter((v) => v.value.length >= 6);
+    // The same value on two pages: the earlier page's name stands for it.
+    values.push({ value: values[0]!.value, name: "again" });
+    const whole = DigestMatcher.of(feedOf(values));
+    const cut = 1 + Math.floor(next() * (values.length - 1));
+    const pages = await digestPages([feedOf(values.slice(0, cut), newDigestSalt()), feedOf(values.slice(cut), newDigestSalt())]);
+    expect([...pages.markers].sort()).toEqual([...whole.markers].sort());
+    for (let k = 0; k < 20; k++) {
+      const text = Array.from({ length: 10 }, () => (next() < 0.3 ? words(3) : values[Math.floor(next() * values.length)]!.value)).join("");
+      const want = redactWithMatcher(text, none, null, whole);
+      if (want !== text) hidden++;
+      expect({ seed, k, got: redactWithMatcher(text, none, null, pages) }).toEqual({ seed, k, got: want });
+    }
+  }
+  expect(hidden).toBeGreaterThan(600);
 });
 
 test("what the server sends holds no value, and no two replies can be compared", () => {

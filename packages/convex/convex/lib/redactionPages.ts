@@ -7,6 +7,11 @@
 // parts into the one list every daemon expects, and compresses a list too long
 // to send plain.
 //
+// A list past those 20 MiB goes out in pages, to a daemon that asks for them
+// (`pages: true`): each page is a reply of its own, with its own salt and its
+// own look at what the person may hold, and names where the next begins. A page
+// counts only on top of the same plan (planPrint), so none can skip a value.
+//
 // Every agent shell of a person holds the token this feed answers to, so the
 // feed must not carry a value: /cli/vault/redaction-digests sends salted
 // digests in each value's place (@codecast/shared/contracts/valueDigest).
@@ -32,11 +37,20 @@ const PLAIN_BYTES = 18 * 1024 * 1024;
 // Convex drops the pieces of a stream past its 20 MiB and answers 200 all the
 // same: the list would arrive short and still parse. So a longer one is refused here.
 const SENT_BYTES = 20 * 1024 * 1024 - 1024;
+// A page ends with the part that takes it past this, which leaves room for that
+// part: under 4 MiB compressed, under 8 MiB plain.
+const PAGE_BYTES = { gzip: 16 * 1024 * 1024, plain: 12 * 1024 * 1024 };
+/** A page is compressed past this, so that its size is that of what is sent. */
+const PAGE_PLAIN_BYTES = 4 * 1024 * 1024;
 
 /** What a person's feed holds, as refs: opening one takes redactionPart, which asks again whether it is still theirs. */
 export type RedactionPlan = { user_id: Id<"users">; version: string; rows: { id: Id<"secrets">; name: string; kind: SecretKind; workspace: string; seal_row?: string; values: ValueRef[] }[] };
 /** The values of the first `read` refs: a JSON object a line (JSON holds no raw line break), one string since an array stops at 8,192. */
-export type RedactionPart = { text: string; read: number };
+export type RedactionPart = { text: string; read: number; ms?: PartTimes };
+/** Where a part's time went, in ms: judging access, loading ciphertexts, opening and digesting them. */
+export type PartTimes = { access: number; load: number; open: number };
+/** Where the next page begins: a place in the plan, and the print of the plan it is a place in. */
+export type PageFrom = { at: number; plan: string };
 
 const itemOf = (name: string, value: string) => JSON.stringify({ name, value });
 
@@ -90,6 +104,7 @@ export function replyBody(gzip: boolean, plainMax = PLAIN_BYTES) {
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
+  let sent = 0;
   let zipped = false;
   const pack = (piece: Uint8Array) => gzipSync(piece, { level: 1 });
   return {
@@ -99,10 +114,14 @@ export function replyBody(gzip: boolean, plainMax = PLAIN_BYTES) {
       if (!zipped && gzip && bytes > plainMax) {
         zipped = true;
         chunks.forEach((c, i) => { chunks[i] = pack(c); });
+        sent = chunks.reduce((n, c) => n + c.length, 0);
       }
-      chunks.push(zipped ? pack(piece) : piece);
+      const chunk = zipped ? pack(piece) : piece;
+      sent += chunk.length;
+      chunks.push(chunk);
     },
-    end: () => ({ sent: chunks.reduce((n, c) => n + c.length, 0), body: streamOf(chunks), bytes, gzipped: zipped }),
+    sent: () => sent,
+    end: () => ({ sent, body: streamOf(chunks), bytes, gzipped: zipped }),
   };
 }
 
@@ -110,26 +129,57 @@ export function replyBody(gzip: boolean, plainMax = PLAIN_BYTES) {
 export const valuesFeedClosed = () => process.env.VAULT_VALUES_FEED === "off";
 export const VALUES_FEED_CLOSED = "This codecast is too old to redact Vault values on this server. Update it with `cast update`.";
 
+/** A plan in one line: the same only for the same version and the same refs in the same order, so a place in one is that place in the other. */
+async function planPrint(version: string, refs: FeedRef[]): Promise<string> {
+  const text = JSON.stringify([version, refs.map((r) => [r.id, r.value_id ?? r.value_enc])]);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * The feed as the daemon reads it: `{version, salt, digests}`, or `{version, values}` for a daemon from before
  * the digests; a refusal passes through.
  * The version is the plan's, so a change made while the parts are read moves it
  * and the daemon asks again. A part that fails fails the reply: a short list
  * never goes out. Parts run one after another, since every machine asks at once.
+ *
+ * Asked with `pages`, the digests stop at a page's size and `next` says where
+ * the next page begins (null on the last). Asked `from` a place in a plan that
+ * is no longer this one, the answer is `{changed: true}`: begin again.
  */
-export async function redactionReply(ctx: any, body: any, request: Request, as: "digests" | "values", sentMax = SENT_BYTES): Promise<Response | { error: string }> {
+export async function redactionReply(
+  ctx: any,
+  body: any,
+  request: Request,
+  as: "digests" | "values",
+  { sentMax = SENT_BYTES, pageMax }: { sentMax?: number; pageMax?: number } = {},
+): Promise<Response | { error: string } | { changed: true }> {
   if (as === "values" && valuesFeedClosed()) return { error: VALUES_FEED_CLOSED };
+  const paged = as === "digests" && body.pages === true;
   const salt = as === "digests" ? newDigestSalt() : undefined;
+  const began = Date.now();
   const plan: RedactionPlan | { error: string } = await ctx.runAction((internal as any).secrets.redactionPlan, { api_token: body.api_token });
   if ("error" in plan) return plan;
+  const planned = Date.now();
   const refs: FeedRef[] = plan.rows.flatMap(({ values, ...row }) => values.map((ref) => ({ ...row, ...ref })));
-  const reply = replyBody(/\bgzip\b/.test(request.headers.get("accept-encoding") ?? ""));
+  const print = paged ? await planPrint(plan.version, refs) : "";
+  const from: PageFrom | undefined = paged ? body.from : undefined;
+  if (from && !(from.plan === print && Number.isInteger(from.at) && from.at > 0 && from.at < refs.length)) return { changed: true };
+  const gzip = /\bgzip\b/.test(request.headers.get("accept-encoding") ?? "");
+  const pageEnd = paged ? pageMax ?? (gzip ? PAGE_BYTES.gzip : PAGE_BYTES.plain) : Infinity;
+  const reply = replyBody(gzip, paged ? PAGE_PLAIN_BYTES : PLAIN_BYTES);
   reply.add(`{"version":${JSON.stringify(plan.version)},${salt ? `"salt":"${salt}","digests"` : `"values"`}:[`);
   let count = 0;
+  let parts = 0;
+  const ms: PartTimes = { access: 0, load: 0, open: 0 };
   // Values already sent of the entry the last part stopped inside: its kept versions repeat them in the next part.
   let carried = new Set<string>();
-  for (let at = 0; at < refs.length; ) {
+  let at = from?.at ?? 0;
+  // One part at least, so that a next page always begins further on.
+  while (at < refs.length && (!parts || reply.sent() < pageEnd)) {
     const part: RedactionPart = await ctx.runAction((internal as any).secrets.redactionPart, { user_id: plan.user_id, refs: refs.slice(at, at + PART_REFS), salt });
+    parts++;
+    for (const step of ["access", "load", "open"] as const) ms[step] += part.ms?.[step] ?? 0;
     const items = (part.text ? part.text.split("\n") : []).filter((item) => !carried.has(item));
     if (items.length) reply.add((count ? "," : "") + items.join(","));
     count += items.length;
@@ -142,11 +192,14 @@ export async function redactionReply(ctx: any, body: any, request: Request, as: 
       for (const item of items) if (item.startsWith(own)) carried.add(item);
     }
   }
-  reply.add("]}");
+  const next: PageFrom | null = at < refs.length ? { at, plan: print } : null;
+  reply.add(paged ? `],"next":${JSON.stringify(next)}}` : "]}");
   const { body: stream, sent, bytes, gzipped } = reply.end();
-  const size = `[vault-feed] ${count} values, ${bytes} bytes, ${sent} sent`;
-  if (bytes > WARN_BYTES) console.warn(`${size}: the list is long`);
+  // Counts and times only. The header says them to whoever holds the token, so a slow build can be told apart from a slow network without the server's log.
+  const times = [`plan;dur=${planned - began}`, `parts;dur=${Date.now() - planned};desc="${parts} of ${refs.length} refs"`, ...Object.entries(ms).map(([step, n]) => `${step};dur=${n}`)].join(", ");
+  const size = `[vault-feed] ${count} values, ${bytes} bytes, ${sent} sent, ${times}`;
+  if (!paged && bytes > WARN_BYTES) console.warn(`${size}: the list is long`);
   else console.log(size);
   if (sent > sentMax) throw new Error(`the vault feed is too long to send: ${sent} bytes`);
-  return new Response(stream, { status: 200, headers: { "Content-Type": "application/json", ...(gzipped ? { "Content-Encoding": "gzip" } : {}), ...CLI_CORS_HEADERS } });
+  return new Response(stream, { status: 200, headers: { "Content-Type": "application/json", "Server-Timing": times, ...(gzipped ? { "Content-Encoding": "gzip" } : {}), ...CLI_CORS_HEADERS } });
 }
