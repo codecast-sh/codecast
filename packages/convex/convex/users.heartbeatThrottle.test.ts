@@ -5,6 +5,7 @@
 // comparison: a false "unchanged" here silently drops a real device update.
 import { describe, expect, test } from "bun:test";
 import { deviceBeatChanged, sameHeartbeatValue } from "./lib/deviceBeat";
+import { withLastPushAnswers } from "./lib/pushAccess";
 
 describe("sameHeartbeatValue", () => {
   test("equal primitives match, different ones do not", () => {
@@ -33,6 +34,19 @@ describe("sameHeartbeatValue", () => {
   test("records match on content (settings, git_plane)", () => {
     expect(sameHeartbeatValue({ stable: "team" }, { stable: "team" })).toBe(true);
     expect(sameHeartbeatValue({ stable: "team" }, { stable: "solo" })).toBe(false);
+  });
+
+  // The backend returns a row's keys sorted, and the beat's are in the order it was built in. An answer the server adds to
+  // a report (pushAccess.withLastPushAnswers) goes last, and compared as text it made every such beat a write.
+  test("the order of an object's keys is not a change, and a key that is only undefined is no key", () => {
+    const stored = [{ origin: "git@github.com:acme/tool.git", origin_ok: true, push_ok: false, root: "/src/tool" }];
+    const reported = [{ origin: "git@github.com:acme/tool.git", origin_ok: true, root: "/src/tool" }];
+    expect(deviceBeatChanged({ git_plane: stored }, { git_plane: withLastPushAnswers(reported, stored) })).toBe(false);
+    expect(deviceBeatChanged({ git_plane: stored }, { git_plane: withLastPushAnswers([{ ...reported[0], push_ok: true }], stored) })).toBe(true);
+    expect(sameHeartbeatValue({ a: 1 }, { a: 1, b: undefined })).toBe(true);
+    expect(sameHeartbeatValue({ a: 1, b: undefined }, { a: 1, c: 2 })).toBe(false);
+    expect(sameHeartbeatValue({ a: 1, b: 2 }, { a: 1 })).toBe(false);
+    expect(sameHeartbeatValue([], {})).toBe(false);
   });
 
   test("a nested change is still a change (cc_accounts usage)", () => {
