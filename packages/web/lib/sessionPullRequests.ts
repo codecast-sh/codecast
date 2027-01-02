@@ -24,6 +24,8 @@ export type LinkedPr = {
   ci: LinkedPrCi;
   tier: LinkedPrTier;
   title?: string;
+  /** The shepherd's word for it (failing checks, changes requested, a conflict...) when the server wrote one on the session's card line; `state` is then only its coarse life. */
+  face?: string;
 };
 
 type PrRow = { _id: string; repository?: string; number?: number; state?: string; draft?: boolean; checks_state?: string; title?: string };

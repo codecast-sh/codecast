@@ -348,7 +348,11 @@ session's card (`conversations.pr_status`) keeps its newest open pull request as
 it always did and lists the rest of its open ones in `others` (the last opened
 first, which never moves, so a check run rewrites nothing; at most 20: id,
 repository, number, title, state), written in the same patch and
-only when something changed. The cards read them as chips behind a "+N".
+only when something changed. A line's `state` is the shepherd's own word for it
+(`ci_red`, `changes_requested`, `conflicts`...), so the card can tell which one
+needs something: it draws one chip, the one that most needs something, and a
+"+N" that opens them all in the same order (`lib/prCardChoice` on the web, over
+the primary, the others and the session's linked pull requests, each once).
 Every line on the card carries its pull request's own team, and a reader is
 shown the lines they may open (`prStatusFor`, `prStatusCargo`, `lib/access.ts`):
 the first of them leads the card, and a reader who may open none has no card. A

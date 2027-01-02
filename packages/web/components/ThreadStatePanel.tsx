@@ -24,7 +24,7 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./ui/pop
 import type { PriorityPinLine } from "@codecast/shared/contracts/priorities";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
-import { withShepherdOthers } from "../lib/prStatusOthers";
+import { chooseCardPrs } from "../lib/prCardChoice";
 // The pinned thread state: the agent's own standing answer to "where does this
 // thread stand?".
 //
@@ -245,10 +245,10 @@ export function ThreadStatePanelView({
   };
 
   const state = readState(fields);
-  const otherPrs = prStatus ? withShepherdOthers(prStatus, linkedPrs.filter((p) => p.id !== String(prStatus.pr_id))) : linkedPrs;
+  const prs = chooseCardPrs(prStatus, linkedPrs);
   // Alone (no pinned state, no shepherd), the pull requests earn their place
   // only when one still moves or carries this session's own commits.
-  if (!state && !prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
+  if (!state && !prStatus && !prs.all.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
 
   const line = (
     <div ref={lineRef} data-cc-state-line data-cc-state-folded={(state && folded && !strip) || undefined} className="flex min-w-0 items-center gap-2 text-meta">
@@ -298,7 +298,7 @@ export function ThreadStatePanelView({
           {folded ? <ChevronRight className="h-3 w-3" strokeWidth={2} /> : <ChevronLeft className="h-3 w-3" strokeWidth={2} />}
         </button>
       )}
-      <PrStack shepherd={prStatus} prs={otherPrs} />
+      <PrStack prs={prs} />
     </div>
   );
   return strip ? <div className="relative z-20 mx-auto conv-col w-full bg-sol-bg px-2 py-1 sm:px-4">{line}</div> : line;
