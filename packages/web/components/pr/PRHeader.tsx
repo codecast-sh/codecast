@@ -23,8 +23,7 @@ import { EntityIdPill } from "../EntityIdPill";
 import { PRLinked, PRReviewers } from "./PRLinked";
 import { PRDeployBand, PRReachChip } from "./PRDeploy";
 import { PRShipStrip } from "./PRShipStrip";
-import { ShepherdWakeLimit, type ShepherdWakeLimits } from "./ShepherdWakeLimit";
-import { ShepherdWakesMenu } from "./ShepherdWakesMenu";
+import { ShepherdWakesMenu, type ShepherdWakeLimits } from "./ShepherdWakesMenu";
 import { usePrDeploy } from "../../hooks/usePrDeploy";
 import { usePullChange } from "../../hooks/useChangeOfCode";
 import { usePullRequestRun } from "../../hooks/useSyncWorkflows";
@@ -320,6 +319,7 @@ function ShepherdControl({
           awake={awake}
           paused={wakeLimits?.paused === true}
           wakes={pr.shepherd_wakes}
+          limits={wakeLimits}
           onChange={(enabled, wakes) => onSetShepherd(bound, enabled, wakes)}
         />
       )}
@@ -329,7 +329,6 @@ function ShepherdControl({
           Resume
         </button>
       )}
-      {open && awake && <ShepherdWakeLimit limits={wakeLimits} />}
     </div>
   );
 }
