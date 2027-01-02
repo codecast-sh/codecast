@@ -1,0 +1,46 @@
+/* The changes page's deploy targets (docs/architecture/changes.md CH13): a strip over the list, a column in the Track.
+   Hairlines part the tiles, so it reads as one thing rather than a row of cards. */
+.tgs { --tgs-line: color-mix(in srgb, var(--sol-border) 62%, transparent); list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 1px; overflow: hidden; border: 1px solid var(--tgs-line); border-radius: 9px; }
+.tgs-tile { --tgs: var(--sol-text-dim); position: relative; flex: 1 1 146px; min-width: 0; background: var(--sol-bg); box-shadow: 0 0 0 1px var(--tgs-line); transition: background-color 120ms ease; }
+.tgs-tile[data-tone="live"] { --tgs: var(--sol-green); }
+.tgs-tile[data-tone="going"] { --tgs: var(--sol-yellow); }
+.tgs-tile[data-tone="waiting"] { --tgs: var(--sol-green); }
+.tgs-tile[data-tone="paused"] { --tgs: var(--sol-orange); }
+.tgs-tile[data-tone="failed"] { --tgs: var(--sol-red); }
+.tgs-tile:hover { background: color-mix(in srgb, var(--sol-text-dim) 6%, var(--sol-bg)); }
+.tgs-tile[data-picked] { background: color-mix(in srgb, var(--sol-text-dim) 14%, var(--sol-bg)); }
+.tgs-pick { display: flex; flex-direction: column; gap: 1px; width: 100%; height: 100%; padding: 8px 12px 9px; text-align: left; outline: none; }
+.tgs-pick:focus-visible { box-shadow: inset 0 0 0 2px var(--sol-blue); }
+.tgs-name { display: flex; align-items: center; gap: 7px; min-width: 0; padding-right: 34px; font-size: var(--fs-ui); color: var(--sol-text); }
+.tgs-name b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tgs-name small { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--sol-text-dim); }
+.tgs-dot { flex: none; width: 7px; height: 7px; margin: 0 2px; border-radius: 999px; background: var(--tgs); }
+.tgs-mark { flex: none; width: 11px; height: 11px; color: var(--tgs); }
+.tgs-says { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--sol-text-muted); font-variant-numeric: tabular-nums; }
+.tgs-tile:is([data-tone="failed"], [data-tone="paused"]) .tgs-says { color: color-mix(in srgb, var(--tgs) 76%, var(--sol-text)); }
+/* The age gives its place to the way in while the tile is pointed at, focused or picked. */
+.tgs-when, .tgs-open { position: absolute; top: 9px; right: 12px; }
+.tgs-when { pointer-events: none; font-size: var(--fs-meta); color: var(--sol-text-dim); font-variant-numeric: tabular-nums; }
+.tgs-open { top: 5px; right: 6px; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; color: var(--sol-text-muted); opacity: 0; }
+.tgs-open svg { width: 14px; height: 14px; }
+.tgs-open:hover { color: var(--sol-text); background: color-mix(in srgb, var(--sol-text-dim) 16%, transparent); }
+.tgs-open:focus-visible { outline: 2px solid var(--sol-blue); }
+.tgs-tile:is(:hover, [data-picked], :has(:focus-visible)) .tgs-open { opacity: 1; }
+.tgs-tile:is(:hover, [data-picked], :has(:focus-visible)) .tgs-when { opacity: 0; }
+
+.tgs[data-stacked] { flex-direction: column; }
+.tgs[data-stacked] > .tgs-tile { flex: none; }
+
+@container (max-width: 560px) {
+  .tgs > .tgs-tile { flex: 1 1 40%; }
+}
+@container (max-width: 860px) {
+  .tgs[data-stacked] { flex-direction: row; }
+  .tgs[data-stacked] > .tgs-tile { flex: 1 1 40%; }
+}
+@media (hover: none) {
+  .tgs-tile:not([data-picked]) .tgs-when { opacity: 1; }
+  .tgs-tile:not([data-picked]) .tgs-open { opacity: 0; pointer-events: none; }
+  .tgs-tile[data-picked] .tgs-open { width: 36px; height: 36px; top: 2px; right: 2px; }
+}
+@media (prefers-reduced-motion: reduce) { .tgs-tile { transition: none; } }

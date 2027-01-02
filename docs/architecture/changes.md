@@ -819,8 +819,12 @@ reads as landed.
 - **`chg-N` anywhere** is a pill with the track, and alone on its line a card.
   Every change pill, chip, header and list join reads through `useQueryNoThrow`
   or the store and draws the plain id when it has no answer.
-- **The list is `/changes`**, grouped as the board is: needs you, moving,
-  waiting, shipped, closed. Mine, repository and task filter it. Shipped and
+- **The list is `/changes`**, grouped by how near each change is to live: needs
+  attention (a failure, a person's turn, a run nothing will wake), going live,
+  landing (in the order they land, each with its turn), in check, in work,
+  parked, shipped, closed. Parked holds a run put on hold on purpose and work
+  nobody touched for three days; it and Closed open folded.
+  Mine, repository and task filter it. Shipped and
   closed page back through the records by `landed_at` and `closed_at`. Where a
   change stands decides its group, so the page itself reads each repository's
   pull requests and `codeChanges.standing`: each open change's newest run, how
@@ -833,6 +837,28 @@ reads as landed.
   every deploy after it carried it. The filters are remembered for each
   workspace. The Deploys page's Shipping column, the task's changes and the session's changes
   are the same rows filtered.
+- **The page also says where the code runs.** A strip over the list has one tile
+  for each deploy target, or for each project in a personal workspace
+  (`lib/changes/targetStrip.ts`), by repository then name, so no tile moves.
+  Internal targets (deploys.md DP10) share one tile at the end, where a failed
+  one speaks for the rest. It
+  says how old what runs there is, how many commits go out and how long that
+  has left, and how many wait. Pressing a tile dims every change that does not
+  go there (`target=` in the address). A change not yet on main has no known
+  target, so it dims too. Nothing in the page acts on a change or a target: a
+  tile's arrow opens the target's own page, where Roll back, Pause and Deploy
+  are (deploys.md DP12). `/deploys` with nothing named goes to `/changes`.
+- **Track is the second view of the same rows** (`view=track`, remembered for
+  the viewer): a column each for work, check, land and going live, and the
+  targets at the end (`lib/changes/trackColumns.ts`). What needs someone leads
+  its column. It is made from the list's own groups, so the two never disagree.
+- **A run's signs of life are part of where its change stands**
+  (`lib/changes/stand.ts`, `packages/shared/changeLifecycle/signs.ts`). The list,
+  Track and the hover card say "stalled", "account limit", "on hold", "needs an
+  answer", "landing" or "in line" from the same reading the Deploys page's
+  Shipping column makes (`lib/deploys/status.ts`), and the card says why and what
+  comes next. With no reading at all, a change keeps what its facts say. The time
+  to live comes from what like changes took (deploys.md DP22).
 - **The daily edition moves to `/edition`** and reads "Daily edition" in the
   sidebar, palette, tab title and shortcuts. Its `changes` team feature gates
   only the edition. `/changes` with `d`, `w`, `risk` or `story` in the address

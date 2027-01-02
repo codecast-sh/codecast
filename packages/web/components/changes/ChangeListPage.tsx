@@ -1,12 +1,14 @@
 "use client";
-// /changes: every code change of the workspace, from its first edit to live (docs/architecture/changes.md CH13), grouped
-// by who acts next, then what shipped and what closed. A change with a record and one worked out from a branch, a pull
-// request or a commit are one list.
+// /changes: every code change of the workspace, from its first edit to live (docs/architecture/changes.md CH13), and
+// where the code runs. As a list: what waits on someone, then every change by how near it is to live, then what shipped
+// and what closed. As a track: the same changes across the way to live (ChangeTrackView). A change with a record and one
+// worked out from a branch, a pull request or a commit are one list.
 import { useRef, useState } from "react";
 import { AlertTriangle, RotateCw, SearchX, SquarePen } from "lucide-react";
 import { useChangeList, type ChangeList } from "../../hooks/useChangeList";
 import { useChangeListFilters } from "../../hooks/useChangeListFilters";
 import { useChangeListReads } from "../../hooks/useChangeListReads";
+import { useChangesView, type ChangesView } from "../../hooks/useChangesView";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useT } from "../../hooks/useI18n";
 import { useOlderChanges } from "../../hooks/useOlderChanges";
@@ -14,14 +16,18 @@ import { retryFailedQueries } from "../../hooks/useQueryNoThrow";
 import { useStays } from "../../hooks/useStays";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { NO_FILTERS, filtering, type ChangeListFilters } from "../../lib/changes/listGroups";
+import type { TargetTile } from "../../lib/changes/targetStrip";
 import { TYPE_ICON } from "../../lib/entityCardAccent";
 import { useInboxStore } from "../../store/inboxStore";
+import { SegmentedToggle } from "../SegmentedToggle";
 import { EmptyState } from "../ui/empty-state";
 import { PageFrame, PageHeader } from "../ui/page-header";
 import { Skeleton } from "../ui/skeleton";
 import { ChangeListFeeds } from "./ChangeListFeeds";
 import { ChangeListFilterBar } from "./ChangeListFilters";
 import { More, OpenGroup, PastGroup, type Older } from "./ChangeListGroup";
+import { ChangeTrackView } from "./ChangeTrackView";
+import { TargetStrip } from "./TargetStrip";
 import { useChangeListKeys } from "./useChangeListKeys";
 import "./changeList.css";
 
@@ -50,7 +56,7 @@ function NoneYet() {
 }
 
 /** The groups under one choice of filters, or, where they keep nothing, whether anything older matches. */
-function Groups({ list, filters, now, onClear }: { list: ChangeList; filters: ChangeListFilters; now: number; onClear: () => void }) {
+function Groups({ list, filters, now, picked, onClear }: { list: ChangeList; filters: ChangeListFilters; now: number; picked: TargetTile | null; onClear: () => void }) {
   const t = useT();
   const held = (id: string) => list.groups.find((g) => g.id === id)?.changes.length ?? 0;
   const past: Record<"shipped" | "closed", Older> = { shipped: useOlderChanges("shipped", filters.repository, held("shipped")), closed: useOlderChanges("closed", filters.repository, held("closed")) };
@@ -83,7 +89,7 @@ function Groups({ list, filters, now, onClear }: { list: ChangeList; filters: Ch
   return (
     <>
       {list.groups.map((group) => {
-        const drawn = { group, list, repository: several, now };
+        const drawn = { group, list, repository: several, now, picked };
         return group.id === "shipped" || group.id === "closed"
           ? <PastGroup key={group.id} older={past[group.id]} ended={ended(group.id)} {...drawn} />
           : <OpenGroup key={group.id} {...drawn} />;
@@ -100,6 +106,8 @@ export function ChangeListPage() {
   const now = useCoarseNow(60_000);
   const root = useRef<HTMLDivElement>(null);
   useChangeListKeys(root);
+  const { view, target, setView, setTarget } = useChangesView();
+  const picked = list.tiles.find((x) => x.key === target) ?? null;
   const narrowed = filtering(filters);
   const lost = list.failed || list.partial;
 
@@ -117,16 +125,25 @@ export function ChangeListPage() {
             <button type="button" onClick={() => retryFailedQueries()} aria-label={t("Try again")} title={t("Try again")} data-change-retry><RotateCw aria-hidden /></button>
           </p>
         ) : null}
-        <Groups key={`${filters.mine}|${filters.repository}|${filters.task}`} list={list} filters={filters} now={now} onClear={() => setFilters(NO_FILTERS)} />
+        {view === "track" && list.shown
+          ? <ChangeTrackView list={list} now={now} picked={picked} onPick={setTarget} onList={() => setView("list")} />
+          : (
+            <>
+              <TargetStrip tiles={list.tiles} picked={picked?.key ?? null} onPick={setTarget} now={now} />
+              <Groups key={`${filters.mine}|${filters.repository}|${filters.task}`} list={list} filters={filters} now={now} picked={picked} onClear={() => setFilters(NO_FILTERS)} />
+            </>
+          )}
       </>
     );
   }
   const bar = list.total || narrowed ? <ChangeListFilterBar filters={filters} onChange={setFilters} list={list} /> : null;
+  const column = view === "track" ? "chl-col chl-col--wide" : "chl-col";
+  const tabs = list.total ? <SegmentedToggle value={view} onChange={(v) => setView(v as ChangesView)} items={[{ key: "list", label: t("List") }, { key: "track", label: t("Track") }]} /> : null;
   return (
     <PageFrame
-      header={<PageHeader title="Changes" icon={Icon} actions={bar} legacy={<header className="chl-head"><h1><Icon aria-hidden />{t("Changes")}</h1>{bar}</header>} />}
+      header={<PageHeader title="Changes" icon={Icon} tabs={tabs} actions={bar} legacy={<header className="chl-head"><h1><Icon aria-hidden />{t("Changes")}</h1>{tabs}{bar}</header>} />}
       legacyScroll="h-full min-h-0 overflow-y-auto bg-sol-bg" legacyScrollProps={{ "data-main-scroll": "" }}
-      legacyColumn="chl-col" column="chl-col"
+      legacyColumn={column} column={column}
     >
       <div ref={root} className="chl" data-change-list data-faceless={list.personal ? "" : undefined}>{body}</div>
       <ChangeListFeeds feeds={list.feeds} report={reads.report} />

@@ -26,6 +26,7 @@ import { ChangeFilterBar } from '@/components/changes/ChangeFilterBar';
 import { ListedChangeRow } from '@/components/changes/ChangeObjectRow';
 import { EntityKindIcon } from '@/components/marks';
 import { Reading } from '@/components/changes/Reading';
+import { TargetStrip } from '@/components/changes/TargetStrip';
 import { ScreenHeader } from '@/components/nav/ScreenHeader';
 import { objectStyles } from '@/components/objects/ObjectParts';
 import { addressFilters, decodeListFilters, encodeListFilters } from '@/lib/changeScreen';
@@ -34,7 +35,7 @@ import { addressFilters, decodeListFilters, encodeListFilters } from '@/lib/chan
 const SLICE = 25;
 
 /** The groups still on their way: what the title counts, so the number stands while older ones are paged in. */
-const OPEN: ReadonlySet<ChangeListGroupId> = new Set(['you', 'moving', 'waiting']);
+const OPEN: ReadonlySet<ChangeListGroupId> = new Set(['you', 'deploy', 'land', 'check', 'work']);
 
 type PageFilters = { page_filters?: Record<string, string> };
 
@@ -170,6 +171,7 @@ function Groups({ list, filters, onClear }: { list: ChangeList; filters: ChangeL
       renderSectionFooter={({ section }) => (section.open && (section.hidden || section.older) ? <More shown={section} onPress={() => more(section)} /> : null)}
       ListHeaderComponent={
         <>
+          <TargetStrip tiles={list.tiles} opens={!list.personal} />
           {list.failed || list.partial ? (
             <RNView style={styles.note} testID="changes-partial">
               <RNText style={styles.noteText} accessibilityRole="alert">{t("Some changes can't be read right now")}</RNText>

@@ -27,21 +27,23 @@ export function useAskEachMinute(key: string | null, ask: () => Promise<boolean>
   const [last, setLast] = useState<{ key: string; is: "asking" | "answered" | "failed" } | null>(null);
   useWatchEffect(() => {
     if (!key) return;
+    // The phone has no document, and its timers stop with the app.
+    const page = typeof document === "undefined" ? null : document;
     let gone = false;
     let busy = false;
     const say = (is: "asking" | "answered" | "failed") => {
       if (!gone) setLast((was) => (was?.key === key && (was.is === is || (is === "asking" && was.is === "failed")) ? was : { key, is }));
     };
     const go = () => {
-      if (busy || document.visibilityState === "hidden") return;
+      if (busy || page?.visibilityState === "hidden") return;
       busy = true;
       say("asking");
       ask().then((ok) => say(ok ? "answered" : "failed"), () => say("failed")).finally(() => { busy = false; });
     };
     go();
     const stop = subscribeCoarseTick(EVERY_MS, go);
-    document.addEventListener("visibilitychange", go);
-    return () => { gone = true; stop(); document.removeEventListener("visibilitychange", go); };
+    page?.addEventListener("visibilitychange", go);
+    return () => { gone = true; stop(); page?.removeEventListener("visibilitychange", go); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- `key` names everything `ask` reads; a new closure each render must not ask again
   const is = last && last.key === key ? last.is : "asking";
   return { asking: is === "asking", failed: is === "failed" };

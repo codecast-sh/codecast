@@ -348,7 +348,7 @@ person sends it and the run waits. They are declared once, in the checkout:
   addresses and lookups keep `name`. A label another target already goes
   by is refused, and a confirm says both ("backend (production)"). `about` is one short line on what goes
   live there, and `internal = true` marks plumbing the team runs for itself,
-  which the pages fold into one (DP12, DP23). A publish without a key keeps
+  which the pages fold into one (DP12, changes.md CH13). A publish without a key keeps
   what the server holds, since an older cast reads past it; an empty value, or
   `false`, clears it.
 - A line profile's `[line.deploy]` (Union) is one more target, read the same
@@ -1249,48 +1249,23 @@ reads shows its version **from its record**. An answer proves only the process
 that gave it: an API's health page says nothing of the workers that deploy
 beside it, and the page says they are not checked.
 
-## DP22. The page opens on one list, read down toward live
+## DP22. Every change is on the changes page, and how its times are made
 
-A team's Deploys page opens on every change once, in the order it goes live
-(`components/deploys/CommitLine.tsx`): **On the way** (Ship runs not on main,
-the next to land last), **Next deploy** (on main, not live everywhere it goes)
-and **Live**. A commit several targets carry is one row that names each
-(`lib/deploys/commits.ts commitsOnMain`). A row says whose it is, the session it is
-with, its steps and where it stands; a press opens what is in it. Nothing in
-the list acts on a change, since changes move by themselves. A target's chip
-opens its own board (DP12), where Roll back, Pause and Deploy are, and a link
-to a target, a deploy or a change opens there. A personal workspace keeps its
-projects.
-
-A target whose queue is unknown or still being read is named under Next deploy,
-and the count there shows it is not whole. A commit live elsewhere that such a
-target may still owe has no green mark and names what is not known. Everything
-on main is called live only when every target that keeps a queue was read.
+Every change and every target at once are on `/changes`, as a list or a track
+(changes.md CH13). `/deploys` is one target's own page (DP12), and an address
+that names no target, deploy, change, team, repository or project goes to
+`/changes` (`lib/deploys/focus.ts everyChangeHref`).
 
 Times come from what like changes took (`lib/deploys/forecast.ts`). A change at
 a landing station is timed against the last 40 landings, any other against the
 last 40 whole trips from Ship to main, counting only trips that lasted longer
 than this one already has. `shippingRuns` sends each merged run's `merged_at`
-and `landing_at` for it. The target's own last 12 deploys give the deploy.
-Landings vary little, so they show a clock time; the way there varies by hours
-with each round of fixes, so it shows the middle half as a span. Fewer than
+and `landing_at` for it. The repository's own last 12 deploys give the deploy.
+The way there varies by hours with each round of fixes, so a time is the middle
+half as a span, and one figure when both ends say the same. Fewer than
 five trips to compare, or a change that waits on a person, an account, a press,
 a pause or red CI, has no time.
 
-## DP23. Track is the second view of the same changes
+## DP23. Track moved with it
 
-List and Track switch at the top of the page (`view=track` in the address, kept
-per viewer with the page's other filters). Both read one hook
-(`components/deploys/useOnTheWay.ts`) and open the same detail (`RunBody.tsx`),
-so a change is never in two states at once.
-
-Track (`TrackView.tsx`) draws one rail from Not sent through Check, Review, Fix
-and Merge line to `main`, then a line to every target. Across says where a
-change is (`lib/deploys/track.ts stationOfChange`); height says how it does:
-stuck above the rail, moving on it under its session, on hold below. Not sent
-holds open changes and pull requests that no Ship run carries. A count on top
-dims everything else. A press opens a change beside the rail, and a target
-opens its board (DP12). A merge line folds past the next eight to land (ten in the
-list). Internal targets (DP10) end on one line, named for the one that most
-needs a look (a failed one first), and a press shows each. Below 1080px of room the stations stack in the same
-order.
+Track is the changes page's second view (changes.md CH13).

@@ -22,10 +22,12 @@ import { blockedWaitOf, runAskOf, type AskRow } from "../lib/ship/sessionAsk";
 import type { StrictWorkspaceKey } from "../lib/workspaceScope";
 import { useCoarseNow } from "./useCoarseNow";
 import { useChangeReader, useCodeChanges, useLiveCodeChanges, useSyncCodeChanges, useWritersAtWork } from "./useCodeChanges";
+import type { Stand } from "../lib/changes/stand";
 import { useCollectionRows } from "./useCollectionRows";
 import type { DeployReachRow } from "./useDeployReach";
 
-export type RepoChange = AssembledChange & { lifecycle: Lifecycle };
+/** `stand`: what its run's signs of life add, where a list reads them (lib/changes/stand). */
+export type RepoChange = AssembledChange & { lifecycle: Lifecycle; stand?: Stand };
 export type ChangeShipping = { runs: ReadonlyArray<ShippingRun>; shippers: ReadonlyArray<ShippingShipper> };
 
 /** A pull request row names the tasks its words name, which no change reads but the run that carries it. */

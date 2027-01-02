@@ -66,12 +66,15 @@ export function projectsOf(
   return out.sort((a, b) => b.at - a.at || a.name.localeCompare(b.name));
 }
 
+/** `?projects=` for every project on: an address that names none is the changes page's (./focus everyChangeHref). */
+export const ALL_PROJECTS = "all";
+
 /** The projects `?projects=` turns on: every one when it is absent (null), none when it is empty. */
 export function projectsOn(param: string | null): ReadonlySet<string> | null {
   return param === null ? null : new Set(param.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
 
-/** `?projects=` after the viewer toggles `key`: null (all on, so the address names none) once every project is on. */
+/** `?projects=` after the viewer toggles `key`: null (all on) once every project is on. */
 export function toggleProject(projects: ReadonlyArray<Pick<Project, "key">>, on: ReadonlySet<string> | null, key: string): string | null {
   const keys = projects.map((p) => p.key);
   const next = new Set(on ?? keys);

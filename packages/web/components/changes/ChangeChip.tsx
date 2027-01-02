@@ -13,6 +13,7 @@ import { STAGE_GLYPH } from "../../lib/changes/stageGlyph";
 import { onlyLanded, type ChangeReference } from "../../lib/changes/reference";
 import { MONO_VEHICLE as MONO, VEHICLE_GLYPH } from "../../lib/changes/vehicleGlyph";
 import type { ChangeLinks } from "../../lib/changes/rows";
+import type { Stand } from "../../lib/changes/stand";
 import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { useT } from "../../hooks/useI18n";
 import { HoverCard } from "../ui/HoverCard";
@@ -93,12 +94,14 @@ export function ChangeAction({ action, onClick }: { action: NonNullable<ChangeLi
 const endedShort = (l: Lifecycle) => l.now.state === "stopped" && !l.now.action;
 
 /** The hover card: the change's journey, its writers and where to go next. */
-export function ChangeJourney({ lifecycle, links, writers, at: since = null, head, note, stages: draws = true }: {
+export function ChangeJourney({ lifecycle, links, writers, at: since = null, head, note, stand, stages: draws = true }: {
   lifecycle: Lifecycle;
   /** What leads the card in place of the vehicle's name: a change with a record leads with its title and id (CH3). */
   head?: ReactNode;
   /** Why it was dropped, in the words of whoever dropped it. */
   note?: string | null;
+  /** Why its run waits and what happens next, where a list read them. */
+  stand?: Stand;
   /** False: only how it ended is known, and no stage is drawn. */
   stages?: boolean;
   /** The clock the lifecycle was read at, to say how long the now has lasted. */
@@ -131,6 +134,7 @@ export function ChangeJourney({ lifecycle, links, writers, at: since = null, hea
         <NowTime lifecycle={lifecycle} at={since} className="chj-now-since" prefix={`${t("for")} `} />
       </div>
       {note ? <p className="chj-note">{note}</p> : null}
+      {stand ? <p className="chj-note" data-change-next>{stand.why ? <span>{stand.why}</span> : null}<span>{stand.next}</span></p> : null}
       {drawn.length ? (
         <ol className="chj-stages" aria-label={t("Stages")}>
           {rows.map((s) => <Stage key={s.id} s={s} isNow={s.id === now.stage} />)}
