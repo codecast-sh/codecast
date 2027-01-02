@@ -63,9 +63,10 @@ describe('TaskTitleLines', () => {
     const presses = (root: import('react-test-renderer').ReactTestInstance, testID: string) => root.findAll((n) => n.type === ('Pressable' as never) && n.props.testID === testID);
     const [lock] = presses(draw({ short_id: 'ct-3', external: { provider: 'jira', identifier: 'PAY-1', url: 'https://x.test/browse/PAY-1', restricted: true } }), 'task-restricted');
     expect(lock.props.accessibilityLabel).toContain('Edits stay in Codecast');
-    // A touch target of about 44 pt around the 12 pt icon, kept off the issue link above it.
-    expect(lock.props.hitSlop).toBe(16);
-    expect(lock.props.style.marginTop).toBeGreaterThanOrEqual(16);
+    // A touch target of 44 pt around the 12 pt icon, whose reach to the left ends before the issue link 12 pt away.
+    const slop = lock.props.hitSlop;
+    expect([slop.left + 12 + slop.right, slop.top + 12 + slop.bottom]).toEqual([44, 44]);
+    expect(slop.left).toBeLessThan(12);
     usePopups.setState({ queue: [] });
     TestRenderer.act(() => lock.props.onPress());
     expect(usePopups.getState().queue).toMatchObject([{ kind: 'alert', title: 'Edits stay in Codecast', message: 'Restricted in Jira' }]);
