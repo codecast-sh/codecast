@@ -2,7 +2,7 @@ import { useCallback, useRef } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useConvex } from "convex/react";
 import { useInboxStore, InboxSession, claimsViewer, isConvexId } from "../store/inboxStore";
-import { batchGet } from "./useSyncChangeFeed";
+import { batchGet } from "./changeFeedFetch";
 import { useConvexSync } from "./useConvexSync";
 import { useIsSyncHost } from "./useSyncRole";
 import { useSplitQueryNoThrow } from "./useSplitQuery";

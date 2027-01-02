@@ -11,7 +11,7 @@ import {
 } from "../store/inboxDigestCompare";
 import { syncMetaKey } from "./reconcileCrawl";
 import { applyMineLivenessPayload, inboxCrawlWsKey } from "./useSyncInboxSessions";
-import { batchGet } from "./useSyncChangeFeed";
+import { batchGet } from "./changeFeedFetch";
 import { subscribeCoarseTick } from "./useCoarseNow";
 import { getPlatform, track } from "../lib/analytics";
 

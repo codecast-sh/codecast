@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { BYIDS_CHUNK, TASK_THREADS_PER_CALL, batchGet, chunkIds, planFeedApply, type FeedChange } from "./useSyncChangeFeed";
+import { BYIDS_CHUNK, TASK_THREADS_PER_CALL, batchGet, chunkIds } from "./changeFeedFetch";
+import { planFeedApply, type FeedChange } from "./useSyncChangeFeed";
 
 const c = (entity_type: string, entity_id: string): FeedChange => ({ entity_type, entity_id });
 
