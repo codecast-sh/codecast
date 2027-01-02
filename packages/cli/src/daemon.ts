@@ -33457,15 +33457,13 @@ async function main(): Promise<void> {
 
     let unsyncedFiles: string[] = [];
     try {
-      for (const root of claudeProjectsRoots) {
-        unsyncedFiles.push(...await findUnsyncedFilesAsync(
-          root,
-          opts.maxAgeMs,
-          (filePath, observation) => isTranscriptFileInSyncScope(filePath, config, observation?.cwd),
-          watchDirFilter,
-          { dirs: "claudeWatch", files: "jsonl" },
-        ));
-      }
+      unsyncedFiles = await findUnsyncedFilesAsync(
+        claudeProjectsRoots,
+        opts.maxAgeMs,
+        (filePath, observation) => isTranscriptFileInSyncScope(filePath, config, observation?.cwd),
+        watchDirFilter,
+        { dirs: "claudeWatch", files: "jsonl" },
+      );
     } catch (err) {
       logError(`${reason} failed to find unsynced files`, err instanceof Error ? err : new Error(String(err)));
       return;
