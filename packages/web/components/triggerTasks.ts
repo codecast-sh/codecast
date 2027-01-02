@@ -68,6 +68,8 @@ export type TaskRow = {
   claude_profile?: string;
   codex_profile?: string;
   opencode_profile?: string;
+  /** The machine a trigger made on the command line is bound to: it runs only there. The web's own carry none. */
+  created_device_id?: string;
   /** Set instead of the names above on a trigger someone else owns and has pinned. */
   pinned?: boolean;
   schedule_type: "once" | "recurring" | "event";

@@ -4,7 +4,8 @@ import { triggerPinLabel } from "@codecast/shared/contracts/triggerAgent";
 import { TriggerPinPicker } from "../../components/triggers/TriggerPinPicker";
 import { SelectBox } from "../../components/ui/select-box";
 import { useT } from "../../hooks/useI18n";
-import { triggerAgentOptions } from "../../lib/triggerPicks";
+import { useTriggerPinChoices } from "../../hooks/useTriggerPinChoices";
+import { pinOfferCount, pinProfileKind, triggerAgentOptions, type RunWhere } from "../../lib/triggerPicks";
 import type { TriggerPin } from "./triggerFormCheck";
 
 // A labeled row on a hairline: label in a fixed column, the control bare
@@ -48,30 +49,37 @@ export function AgentRow({ agent, locked, lockedTitle, onChange, children }: { a
   );
 }
 
-/** Who pays for the runs. The viewer's own trigger offers the machine's login, an account or a profile in one control.
- *  Another person's shows only that it is pinned (`hidden`). `dropped` is a pin the save takes off, because the picked
- *  agent takes none, or takes another kind. `none` is a copy that arrives with no pin, because the original's is its owner's. A trigger that runs
- *  in a session (`session`) uses that session's account. An agent that takes no pin has no row. */
-export function RunsOnRow({ agent, session, takesPin, pin, held, hidden, none, dropped, locked, onPick }: {
+/** Who pays for the runs, and only when there is something to say. The viewer's own trigger offers the machine's login, an
+ *  account or a profile in one control, once the agent offers two ways to pay (`pinOfferCount`), or the trigger already
+ *  holds a pin (also one no machine reports now), or the save takes a pin off (`dropped`: the change of agent takes off the
+ *  pin the new one cannot hold). Another person's shows only that it is pinned (`hidden`). A trigger that runs in a session
+ *  (`session`) uses that session's account, which is the usual and says nothing. An agent that takes no pin has no row.
+ *  `where` says where the run may start, so a machine is named only when the run can land there. */
+export function RunsOnRow({ agent, session, takesPin, pin, held, hidden, dropped, locked, where, onPick }: {
   agent: string;
   session: boolean;
   takesPin: boolean;
   pin: TriggerPin;
   held: TriggerPin;
   hidden: boolean;
-  none: boolean;
   dropped?: string;
   locked: boolean;
+  where: RunWhere;
   onPick: (pin: TriggerPin) => void;
 }) {
   const t = useT();
-  const text = hidden ? t("Pinned by its owner") : dropped && !takesPin ? dropped : session ? t("Its session's own account") : undefined;
-  if (!text && (locked || !takesPin)) return null;
+  const choices = useTriggerPinChoices(held, where);
+  const kind = pinProfileKind(agent);
+  const text = hidden ? t("Pinned by its owner") : dropped && !takesPin ? dropped : undefined;
+  if (!text) {
+    if (locked || !takesPin || session) return null;
+    const choosable = !!kind && pinOfferCount(choices, kind) >= 2;
+    if (!choosable && !dropped && !triggerPinLabel(held) && !triggerPinLabel(pin)) return null;
+  }
   return (
     <FormRow label={t("Runs on")}>
-      {text ? <span className="min-w-0 break-words py-2 text-meta text-sol-text-dim">{text}</span> : <TriggerPinPicker agent={agent} value={pin} held={held} onChange={onPick} />}
+      {text ? <span className="min-w-0 break-words py-2 text-meta text-sol-text-dim">{text}</span> : <TriggerPinPicker agent={agent} value={pin} choices={choices} onChange={onPick} />}
       {!text && dropped && <span className="min-w-0 text-meta text-sol-text-dim">{dropped}</span>}
-      {!text && none && !triggerPinLabel(pin) && <span className="text-meta text-sol-text-dim">{t("no pin")}</span>}
     </FormRow>
   );
 }
