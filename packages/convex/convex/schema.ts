@@ -1263,11 +1263,8 @@ export default defineSchema({
     // hand's role (org-roles-standing.md T3), or a spawned worker's parent
     // (workerSettle.ts), so one settle tells once, not once per check.
     hand_wake_notified_key: v.optional(v.string()),
-    // The ask last texted to this session's person (channels/textRail), so a
-    // pin rewritten around it is not texted again; cleared once they answer.
+    // A reply or reassignment clears the last texted question and the bell recipient.
     texted_ask: v.optional(v.string()),
-    // The person whose bell holds what this session is blocked on (lib/blockedTold);
-    // cleared once they answer, or the session is somebody else's.
     blocked_told: v.optional(v.id("users")),
     // Under the session_owners team feature: when the session's current wait
     // reached its people (server time), because its agent owner (its role, or
@@ -5217,7 +5214,6 @@ export default defineSchema({
       v.literal("decision_assigned"),
       // A card waiting on the recipient: every card one session asked in one turn (lib/decisionPush.ts).
       v.literal("decision_waiting"),
-      // A session of the recipient's pinned itself blocked on them (lib/blockedPush.ts).
       v.literal("session_blocked"),
       // A comment in the thread of a decision the recipient owns or takes part in (decisionThread.ts).
       v.literal("decision_comment"),
