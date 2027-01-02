@@ -7413,8 +7413,9 @@ export const feedForCLI = query({
 
     const ownedConversations: typeof ownConversations = [];
     for (const r of myOwnerRows) {
-      let conv: any = null;
-      try { conv = await ctx.db.get((r as any).conversation_id); } catch { conv = null; }
+      // A team session arrives with its row (teamOwnerRowsForUser).
+      let conv: any = (r as any).doc ?? null;
+      try { conv ??= await ctx.db.get((r as any).conversation_id); } catch { conv = null; }
       if (!conv || isOwnConversation(conv)) continue;
       ownedConversations.push(conv);
     }
@@ -7461,26 +7462,20 @@ export const feedForCLI = query({
 
     const now = Date.now();
     const classifier = cliSessionClassifier(ctx, now);
-    const liveStatusMap = new Map<string, string | undefined>();
-    const managedMap = new Map<string, any>();
-    for (const conv of filteredConversations) {
-      const managed = await classifier.managedFor(conv);
-      if (managed) managedMap.set(conv._id.toString(), managed);
-      if (classifier.isLiveManaged(managed)) {
-        liveStatusMap.set(conv._id.toString(), managed.agent_status);
-      }
-    }
-    if (args.live_only) {
-      filteredConversations = filteredConversations.filter(c => liveStatusMap.has(c._id.toString()));
-    }
-
     const stateFilter = normalizeWorkStateFilter(args.state);
+    const isLive = async (c: any) => classifier.isLiveManaged(await classifier.managedFor(c));
+    // One live-session read per candidate, so only for a filter that asks: the rows of the page read their own below.
+    const keepWhere = async (test: (c: any) => Promise<boolean>) => {
+      const kept = await Promise.all(filteredConversations.map(test));
+      filteredConversations = filteredConversations.filter((_, i) => kept[i]);
+    };
+    if (args.live_only) await keepWhere(isLive);
     if (stateFilter === "pinned") {
       filteredConversations = filteredConversations.filter(c => !!c.inbox_pinned_at);
     } else if (stateFilter === "hibernated") {
-      filteredConversations = filteredConversations.filter(c => managedMap.get(c._id.toString())?.agent_status === "hibernated");
+      await keepWhere(async (c) => (await classifier.managedFor(c))?.agent_status === "hibernated");
     } else if (stateFilter === "live") {
-      filteredConversations = filteredConversations.filter(c => liveStatusMap.has(c._id.toString()));
+      await keepWhere(isLive);
     } else if (stateFilter) {
       // A work_state filter needs every candidate classified before paginating.
       const matching: typeof filteredConversations = [];

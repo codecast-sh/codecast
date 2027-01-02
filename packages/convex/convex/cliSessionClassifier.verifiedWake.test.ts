@@ -284,3 +284,14 @@ describe("a done pin over a background task's notification, either clock order",
     expect(await cliState(conv, idle(conv))).toBe(want);
   });
 });
+
+// A person had 1,874 armed triggers on 2027-01-02, and every `cast feed` read them all to classify ten rows.
+test("the row's own field says its trigger is armed: no trigger row is read", async () => {
+  const conv = lead();
+  const db = makeFakeDb({ conversations: [conv], managed_sessions: [], agent_tasks: [], messages: [] });
+  const read: string[] = [];
+  const query = db.query.bind(db);
+  db.query = ((table: string) => { read.push(table); return query(table); }) as typeof db.query;
+  expect((await cliSessionClassifier({ db }, NOW).classify(conv)).work_state).toBe("dormant");
+  expect(read).not.toContain("agent_tasks");
+});

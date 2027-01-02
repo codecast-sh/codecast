@@ -1,8 +1,5 @@
-// The server-side view of "which of this user's sessions is the home of an
-// armed inject trigger" — the structural dormancy source that classifyWorkState
-// cannot see from the conversation row alone. One indexed read per armed
-// status per user, cached by the caller for the life of a query, so a 200-row
-// inbox pays three small reads rather than one per row.
+// Which sessions are the home of an armed inject trigger: the structural
+// dormancy source that classifyWorkState cannot see from the turns alone.
 //
 // The rule mirrors the web's partitionTriggerInbox absorption (triggerTasks.ts):
 // a trigger that injects into a session (has an originating_conversation_id),
@@ -12,9 +9,15 @@
 // finished session in Dormant for weeks behind a paused reminder. Failed / flagged runs are exactly the "parked but
 // something warrants input" case, so they surface the home instead of parking
 // it. Standing loops (recurring / event) and `once` follow-ups park with
-// different strength — see ArmedTriggerHomes — so the loader keeps them apart.
+// different strength (armedTriggerKindFor):
+//   standing: a recurring / event loop drives the session; the machine owns
+//             it outright, so the home parks over EVERY rest verdict.
+//   once:     a single armed follow-up. It names the next actor only when the
+//             session has nothing left for the human, so it demotes a `done`
+//             rest to dormant and never touches needs_input (a reminder must
+//             not hide an open ask). classifyWorkState applies that split.
 import { HEARTBEAT_ALIVE_MS, isHostedAgentType, isLoopFresh, isMachineDeliveredMessage } from "@codecast/shared/contracts";
-import { ARMED_TRIGGER_STATUSES, isArmedInjectTrigger, type InjectTriggerTask as SharedInjectTriggerTask } from "@codecast/shared/contracts/armedTrigger";
+import { isArmedInjectTrigger, type InjectTriggerTask as SharedInjectTriggerTask } from "@codecast/shared/contracts/armedTrigger";
 import { LIVE_RUN_STATUSES } from "@codecast/shared/contracts/shipRun";
 import { nestParentIdOf } from "./ccAccountsShared";
 import type { QueryCtx } from "./_generated/server";
@@ -30,37 +33,6 @@ export function isStandingInjectTrigger(task: InjectTriggerTask): boolean {
   return isArmedInjectTrigger(task);
 }
 
-// Two strengths of park, keyed by what the wake promises:
-//   standing — a recurring / event loop drives the session; the machine owns
-//              it outright, so the home parks over EVERY rest verdict.
-//   once     — a single armed follow-up. It names the next actor only when the
-//              session has nothing left for the human, so it demotes a `done`
-//              rest to dormant and never touches needs_input (a reminder must
-//              not hide an open ask). classifyWorkState applies that split.
-export interface ArmedTriggerHomes {
-  standing: Set<string>;
-  once: Set<string>;
-}
-
-export async function loadArmedTriggerHomes(
-  ctx: Pick<QueryCtx, "db">,
-  userId: Id<"users">,
-): Promise<ArmedTriggerHomes> {
-  const homes: ArmedTriggerHomes = { standing: new Set(), once: new Set() };
-  for (const status of ARMED_TRIGGER_STATUSES) {
-    const tasks = await ctx.db
-      .query("agent_tasks")
-      .withIndex("by_user_status", (q) => q.eq("user_id", userId).eq("status", status))
-      .collect();
-    for (const task of tasks) {
-      if (!isArmedInjectTrigger(task)) continue;
-      const bucket = isStandingInjectTrigger(task) ? homes.standing : homes.once;
-      bucket.add(task.originating_conversation_id!.toString());
-    }
-  }
-  return homes;
-}
-
 // The last user turn was delivered by machinery — another session's cast send,
 // a trigger injection, a task notification, an agent-team teammate — rather
 // than typed by the human. The SHARED isMachineDeliveredMessage, applied to
@@ -72,19 +44,6 @@ export function isMachineDeliveredPreview(preview: string | null | undefined): b
   return isMachineDeliveredMessage(preview);
 }
 
-// The classifier's armed-trigger input for one row: its home is armed AND the
-// machine delivered its last user turn (or it has none). last_message_preview
-// is written only for user-role messages (messages.ts), so it IS the last user
-// message whatever the agent said afterwards — the same field the web reads
-// as last_user_message.
-export function isArmedTriggerHome(
-  conv: { _id: { toString(): string }; last_message_preview?: string | null; agent_type?: string | null },
-  armedHomes: Set<string>,
-): boolean {
-  if (!armedHomes.has(conv._id.toString())) return false;
-  return triggerMayPark(conv) && lastTurnAllowsPark(conv);
-}
-
 // A hosted conversation's routine delivers each run's answer into it, so it
 // never parks there: the answer files like any turn. The same rule as the
 // shared projection's (inboxPlacement placeProjectableRow, v20).
@@ -92,7 +51,7 @@ function triggerMayPark(conv: { agent_type?: string | null }): boolean {
   return !isHostedAgentType(conv.agent_type);
 }
 
-// The machine-delivered-last-turn half of isArmedTriggerHome, shared with the
+// The machine-delivered-last-turn half of isArmedTriggerHomeOfKind, shared with the
 // denormalized path below.
 export function lastTurnAllowsPark(conv: { last_message_preview?: string | null }): boolean {
   return !conv.last_message_preview || isMachineDeliveredPreview(conv.last_message_preview);
@@ -128,21 +87,6 @@ export function isArmedTriggerHomeOfKind(
 ): boolean {
   if ((conv.armed_trigger_kind ?? "none") !== kind) return false;
   return triggerMayPark(conv) && lastTurnAllowsPark(conv);
-}
-
-// Per-query memo over loadArmedTriggerHomes for callers that classify rows
-// belonging to several users (the team feed).
-export function armedTriggerHomeLoader(ctx: Pick<QueryCtx, "db">) {
-  const cache = new Map<string, Promise<ArmedTriggerHomes>>();
-  return (userId: Id<"users">): Promise<ArmedTriggerHomes> => {
-    const key = userId.toString();
-    let hit = cache.get(key);
-    if (!hit) {
-      hit = loadArmedTriggerHomes(ctx, userId);
-      cache.set(key, hit);
-    }
-    return hit;
-  };
 }
 
 // ── Armed /loop wakeup (conversations.loop_state) ───────────────────────────

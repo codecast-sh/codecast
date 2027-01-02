@@ -4,7 +4,7 @@ import { agentAnswersRow, agentOwnerOfRow, dialogAsks, openTasksVouchForWaiting,
 import { inboxOwnersOf } from "./lib/inboxOwners";
 import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { armedTriggerHomeLoader, isArmedTriggerHome, isArmedLoopHome } from "./dormancy";
+import { isArmedTriggerHomeOfKind, isArmedLoopHome } from "./dormancy";
 
 // The one work-state classifier for every CLI surface that lists sessions
 // (`cast feed` and the stable-context FEED, `cast search`, `cast context` file
@@ -37,7 +37,6 @@ type Classified = { work_state: WorkState; agent_status?: string; is_unresponsiv
 export function cliSessionClassifier(ctx: any, now: number) {
   const managedCache = new Map<string, any>();
   const classified = new Map<string, Classified>();
-  const armedHomesFor = armedTriggerHomeLoader(ctx);
 
   const managedFor = async (conv: any): Promise<any> => {
     const key = conv._id.toString();
@@ -59,7 +58,6 @@ export function cliSessionClassifier(ctx: any, now: number) {
     if (cached) return cached;
     const managed = await managedFor(conv);
     const isLive = isLiveManaged(managed);
-    const armedHomes = await armedHomesFor(conv.user_id);
     // Stop trusting a frozen "active" status once the conversation has gone
     // quiet past the trust TTL — the SAME coercion enrichInboxSessionRow does
     // at its enrichment boundary (see trustedAgentStatus). A live daemon that
@@ -118,9 +116,10 @@ export function cliSessionClassifier(ctx: any, now: number) {
       messageCount: conv.message_count || 0,
       killed: !!conv.inbox_killed_at,
       userRest: userRestOf(conv),
-      armedTriggerHome: isArmedTriggerHome(conv, armedHomes.standing),
+      // The row's own field, as the inbox reads it: a person can have thousands of armed triggers.
+      armedTriggerHome: isArmedTriggerHomeOfKind(conv, "standing"),
       armedLoopHome: isArmedLoopHome(conv, now),
-      armedOnceTriggerHome: isArmedTriggerHome(conv, armedHomes.once),
+      armedOnceTriggerHome: isArmedTriggerHomeOfKind(conv, "once"),
       settleVerdict: isSettleVerdictCurrent(conv) ? conv.settle_verdict : null,
       childProducing,
       declaredStatus: conv.thread_state_status ?? null,
