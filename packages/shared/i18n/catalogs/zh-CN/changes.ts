@@ -394,5 +394,5 @@ export const changesZhCN: Record<string, string> = {
   "stalled": "已停滞",
   "account limit": "账号额度用尽",
   "on hold": "已搁置",
-  "needs an answer": "等待答复",
+  "The decision it waits for": "它等待的决定",
 };

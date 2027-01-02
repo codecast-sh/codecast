@@ -30,17 +30,13 @@
 .ctk-title a::after { content: ""; position: absolute; inset: 0; border-radius: 7px; }
 .ctk-title a:focus-visible::after { outline: 2px solid var(--sol-blue); outline-offset: -2px; }
 .ctk-turn { margin-right: 7px; font-weight: 600; color: var(--sol-text-muted); font-variant-numeric: tabular-nums; }
-.ctk-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 3px 0 0; white-space: nowrap; font-size: var(--fs-meta); color: var(--sol-text-dim); }
-.ctk-word { position: relative; z-index: 1; flex: none; color: color-mix(in srgb, var(--chg) 76%, var(--sol-text)); }
-.ctk-from { flex: 1 1 0; min-width: 0; display: flex; gap: 6px; overflow: hidden; }
+.ctk-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; min-width: 0; margin: 3px 0 0; white-space: nowrap; font-size: var(--fs-meta); color: var(--sol-text-dim); }
+.ctk-word { position: relative; z-index: 1; flex: 0 1 auto; max-width: calc(100% - 72px); overflow: hidden; text-overflow: ellipsis; color: color-mix(in srgb, var(--chg) 76%, var(--sol-text)); }
+/* The session has a line of its own: beside the word, both would be cut to a few letters. */
+.ctk-from { order: 1; flex: 1 1 100%; min-width: 0; display: flex; gap: 6px; overflow: hidden; }
+.ctk-from:empty { display: none; }
 .ctk-meta time { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
 
-/* Tight columns: the session takes a line of its own rather than be cut to a few letters. */
-@container (max-width: 1180px) {
-  .ctk-meta { flex-wrap: wrap; row-gap: 1px; }
-  .ctk-from { order: 1; flex-basis: 100%; }
-  .ctk-from:empty { display: none; }
-}
 /* Narrow: the stops run down the page, the targets first, where a pick and what it dims are on screen together. */
 @container (max-width: 860px) {
   .ctk-live { order: -1; }

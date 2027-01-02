@@ -28,14 +28,14 @@
 .tgs-tile:is(:hover, [data-picked], :has(:focus-visible)) .tgs-open { opacity: 1; }
 .tgs-tile:is(:hover, [data-picked], :has(:focus-visible)) .tgs-when { opacity: 0; }
 
-.tgs[data-stacked] { flex-direction: column; }
+.tgs[data-stacked] { flex-flow: column nowrap; }
 .tgs[data-stacked] > .tgs-tile { flex: none; }
 
 @container (max-width: 560px) {
   .tgs > .tgs-tile { flex: 1 1 40%; }
 }
 @container (max-width: 860px) {
-  .tgs[data-stacked] { flex-direction: row; }
+  .tgs[data-stacked] { flex-flow: row wrap; }
   .tgs[data-stacked] > .tgs-tile { flex: 1 1 40%; }
 }
 @media (hover: none) {
