@@ -74,6 +74,14 @@ describe("HostPriority", () => {
     expect(r.lines).toEqual([expect.stringContaining(words)]);
   });
 
+  test("goes on at the next tick, and says nothing, when a pass ran out of time", async () => {
+    const r = recorded({ code: 124 }), priority = new HostPriority(r.log, r.run, () => true);
+    await priority.raiseAgents(none, agents);
+    await priority.raiseAgents(none, agents);
+    expect(r.calls.length).toBe(2);
+    expect(r.lines).toEqual([]);
+  });
+
   const root = process.platform === "linux" && spawnSync("sudo", ["-n", "true"]).status === 0 && spawnSync("chrt", ["--version"]).status === 0;
   const nice = (pid: number | string) => Number(fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop()!.split(" ")[16]);
   // The daemon's own columns, for these pids alone: a full listing takes over 5 s on a loaded host.
