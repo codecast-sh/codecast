@@ -99,9 +99,9 @@ describe("a new worktree on a disk short of room", () => {
     expect(waits).toEqual([]);
   });
 
-  test("the daemon's legacy fallback refuses too, so a refusal is never retried around", () => {
+  test("the daemon's legacy fallback refuses too, so a refusal is never retried around", async () => {
     diskProbe.read = () => disk(41 * MB);
-    const r = createWorktreeLegacy(repoRoot, "legacy", () => {});
+    const r = await createWorktreeLegacy(repoRoot, "legacy", () => {});
     expect("error" in r && r.error).toStartWith(REFUSAL);
     madeNothing("legacy");
   });

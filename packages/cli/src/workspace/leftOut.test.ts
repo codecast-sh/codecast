@@ -205,14 +205,14 @@ describe("every way to another tree", () => {
     expect(fs.readFileSync(path.join(repo, ".env"), "utf8")).toBe(SETUP);
   });
 
-  test("the fallback worktree", () => {
-    const made = createWorktreeLegacy(repo, "plain", () => {});
+  test("the fallback worktree", async () => {
+    const made = await createWorktreeLegacy(repo, "plain", () => {});
     expect(made).toHaveProperty("worktreePath");
     const to = (made as { worktreePath: string }).worktreePath;
     expect(fs.readFileSync(path.join(to, ".env"), "utf8")).toBe(`${NOTE}PORT=3000\n`);
   });
 
-  test("a file it cannot be taken out of is copied nowhere, and each way says which and why", () => {
+  test("a file it cannot be taken out of is copied nowhere, and each way says which and why", async () => {
     write("config/dev.settings", `run --env PAY_KEY=${SECRET}\n`);
     const why = "config/dev.settings is not copied: line 1 has a name on the leave-out list where its value cannot be taken out safely";
     const to = path.join(dir, "tree"), said: string[] = [];
@@ -226,7 +226,7 @@ describe("every way to another tree", () => {
 
     write(".wt-setup-files", ".env\nconfig\n");
     const legacy: string[] = [];
-    const made = createWorktreeLegacy(repo, "plain", (m) => legacy.push(m)) as { worktreePath: string };
+    const made = (await createWorktreeLegacy(repo, "plain", (m) => legacy.push(m))) as { worktreePath: string };
     expect(legacy.join("\n")).toContain(why);
     expect(fs.existsSync(path.join(made.worktreePath, ".env"))).toBe(true);
     expect(fs.existsSync(path.join(made.worktreePath, "config/dev.settings"))).toBe(false);

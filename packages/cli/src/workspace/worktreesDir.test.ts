@@ -40,8 +40,8 @@ test("a repository's own file stays as it is", async () => {
   expect(fs.readFileSync(file(), "utf-8")).toBe("mine\n");
 });
 
-test("the daemon's own way of making one, for a repository without a manifest, brings the rule too", () => {
-  const made = createWorktreeLegacy(repo, "one", () => {});
+test("the daemon's own way of making one, for a repository without a manifest, brings the rule too", async () => {
+  const made = await createWorktreeLegacy(repo, "one", () => {});
   expect(made).toMatchObject({ worktreePath: path.join(repo, ".codecast", "worktrees", "one") });
   expect(fs.readFileSync(file(), "utf-8")).toContain("\nworktrees/\n");
 });

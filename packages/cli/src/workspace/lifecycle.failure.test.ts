@@ -68,6 +68,18 @@ describe("a failed or killed acquire", () => {
     expect(fs.existsSync(path.join(tree, "partial.txt"))).toBe(false);
     expect(execSync("git rev-parse --show-toplevel", { cwd: tree, encoding: "utf-8" }).trim()).toBe(fs.realpathSync(tree));
   });
+
+  test("a retry takes over the worktree of an attempt killed before its files were out", async () => {
+    const { setState } = await import("./contract.js");
+    await acquireWorkspace(repoRoot, "feat-empty", { skipPool: true });
+    const { path: tree, branch } = readState(repoRoot, "feat-empty")!;
+    execFileSync("git", ["worktree", "remove", "--force", tree], { cwd: repoRoot });
+    execFileSync("git", ["worktree", "add", "-q", "--no-checkout", tree, branch], { cwd: repoRoot });
+    setState(repoRoot, "feat-empty", "creating");
+    const retry = await acquireWorkspace(repoRoot, "feat-empty", { skipPool: true });
+    expect(retry.workspace.state).toBe("ready");
+    expect(execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: tree, encoding: "utf-8" })).toBe("");
+  });
 });
 
 describe("a failed acquire where the never-touch list covers something in the repository", () => {

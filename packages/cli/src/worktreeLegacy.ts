@@ -10,18 +10,16 @@ import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
 import { worktreeDiskRefusal } from "./diskFull.js";
+import { addWorktree } from "./workspace/worktreeAdd.js";
 import { makeWorktreesDir } from "./workspace/worktreesDir.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
  * discarded. git runs hooks with its own stdout and stderr, so a post-checkout
  * hook that backgrounds a job (`npm run build:watch &`) leaves the job holding
- * any pipe git was given. Bun 1.4's sync spawns return only when every holder
- * of a piped stdout or stderr has closed it, and node's async ones wait for
- * 'close' on every runtime, so with a pipe the call outlasts git for as long
- * as the job lives. A file can be held without keeping the call open: both
- * return when the command exits. A failure carries the output as `stderr` and
- * appended to `message`, the way a piped call's would.
+ * any pipe git was given, and a piped call outlasts git for as long as the job
+ * lives. A file can be held without keeping the call open. A failure carries
+ * the output as `stderr` and appended to `message`, the way a piped call's would.
  */
 type Stderr = { dir?: string; out?: string; fd?: number };
 function openStderr(): Stderr {
@@ -51,18 +49,8 @@ function failure(err: Error, stderr: string): Error {
   return err;
 }
 
-export function execFileSyncToFile(file: string, args: string[], options: { cwd?: string } = {}): void {
-  const held = openStderr();
-  try {
-    execFileSync(file, args, { ...options, stdio: ["ignore", "ignore", held.fd!] });
-  } catch (err) {
-    throw failure(err as Error, closeStderr(held));
-  }
-  closeStderr(held);
-}
-
-/** The async twin of execFileSyncToFile: settles when the command exits, not when its stdio closes. */
-export function execFileToFile(file: string, args: string[], options: { cwd?: string } = {}): Promise<void> {
+/** Run a command and settle when it exits, not when its stdio closes. */
+export function execFileToFile(file: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     let held: Stderr;
     try { held = openStderr(); } catch (err) { reject(err); return; }
@@ -90,12 +78,14 @@ export interface WorktreeResult {
  * `git worktree add` left behind has no .git link, so git run inside it reaches
  * the checkout it sits in: a line hand working in one ran `git reset --hard
  * origin/main` twice on its line host's main checkout on Dec 1 (Union
- * ct-104207).
+ * ct-104207). Nor is a linked worktree with no index yet: git writes it once
+ * the files are out, so its making was cut short (workspace/worktreeAdd.ts).
  */
 export function ownCheckout(dir: string): boolean {
   try {
-    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return fs.realpathSync(top) === fs.realpathSync(dir);
+    const [top, gitDir] = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel", "--absolute-git-dir"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n") as [string, string];
+    if (fs.realpathSync(top) !== fs.realpathSync(dir)) return false;
+    return fs.statSync(path.join(dir, ".git")).isDirectory() || fs.existsSync(path.join(gitDir, "index"));
   } catch {
     return false;
   }
@@ -103,7 +93,7 @@ export function ownCheckout(dir: string): boolean {
 
 /** Why an existing folder at a worktree's path cannot be taken for that worktree. */
 export function halfMadeWorktree(worktreePath: string, name: string): string {
-  return `${worktreePath} exists but git does not see it as a checkout of its own (a half-made worktree, with no .git link); remove it (cast ws destroy ${name}) and start again`;
+  return `${worktreePath} exists but git does not see it as a checkout of its own (a half-made worktree, with no .git link or no index); remove it (cast ws destroy ${name}) and start again`;
 }
 
 /**
@@ -166,12 +156,12 @@ export async function createWorktreeEitherRoute(
     log(`[WORKTREE] ${name}: no legacy route: ${refusal}`);
     return { error: newPathError ?? refusal };
   }
-  const legacy = createWorktreeLegacy(repoRoot, name, log);
+  const legacy = await createWorktreeLegacy(repoRoot, name, log);
   // The workspace's own error says why far better than the legacy retry's.
   return "error" in legacy && newPathError ? { error: newPathError } : legacy;
 }
 
-export function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): WorktreeResult | { error: string } {
+export async function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): Promise<WorktreeResult | { error: string }> {
   const refusal = legacyRouteRefusal(repoRoot);
   if (refusal) return { error: refusal };
   const worktreeDir = path.join(repoRoot, CODECAST_WORKTREE_DIR);
@@ -205,17 +195,15 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
   let created = false;
   let lastErr: unknown;
   for (let attempt = 0; attempt < 5; attempt++) {
-    if (attempt > 0) {
-      try { execSync(`sleep ${(200 + attempt * 300) / 1000}`, { stdio: "ignore" }); } catch {}
-    }
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 200 + attempt * 300));
     try {
-      execFileSyncToFile("git", ["worktree", "add", "--no-track", "-b", branchName, worktreePath], { cwd: repoRoot });
+      await addWorktree(repoRoot, worktreePath, ["--no-track", "-b", branchName, worktreePath]);
       created = true;
       break;
     } catch (err) {
       // Branch already exists — try without -b
       try {
-        execFileSyncToFile("git", ["worktree", "add", worktreePath, branchName], { cwd: repoRoot });
+        await addWorktree(repoRoot, worktreePath, [worktreePath, branchName]);
         created = true;
         break;
       } catch (err2) {

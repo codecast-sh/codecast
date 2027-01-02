@@ -38,7 +38,7 @@ import { dropRecordFile } from "./workspace/recordHold.js";
 import { TOOL_PATH, execFileAsync, findOnPath, spawn } from "./proc.js";
 import { codecastPath } from "./codecastDir.js";
 import { bunPath } from "./momentsHost.js";
-import { execFileToFile } from "./worktreeLegacy.js";
+import { addWorktree } from "./workspace/worktreeAdd.js";
 import { fetchStopped, heldAt, SPARING_FETCH } from "./fetchHold.js";
 import { gitCommonDir } from "./gitFetch.js";
 import { accountTokenFilePath, readActiveCredentialAsync } from "./ccAccounts.js";
@@ -197,7 +197,7 @@ export async function checkoutFor(root: string, inUse: Set<string>, now = Date.n
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(checkoutsDir(), { recursive: true });
     // Not through git(): a post-checkout hook's background job would hold its pipes.
-    await execFileToFile("git", ["-C", root, ...hooklessAdd(root, head), "worktree", "add", "--detach", "--quiet", dir, head]).catch((err: { stderr?: string }) => {
+    await addWorktree(root, dir, ["--detach", "--quiet", dir, head], hooklessAdd(root, head)).catch((err: { stderr?: string }) => {
       throw new Error(`could not check out ${head.slice(0, 10)} of ${root}: ${(err.stderr ?? String(err)).trim().slice(0, 300)}`);
     });
     writeNewTreeStarters(dir, root);
