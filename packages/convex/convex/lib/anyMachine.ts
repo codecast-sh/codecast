@@ -3,7 +3,7 @@
 // same transaction, so the session hears of a machine's fault only when no machine could start the change. On
 // 2026-12-29 four changes stopped on a full disk, a kept folder and a branch held elsewhere, each on the machine that
 // happened to start them, while others stood free.
-import { cloudHostBootable, flowRepositoryOf, isBusyReservation, isConditionReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
+import { cloudHostBootable, DAEMON_COMMAND_TTL_MS, flowRepositoryOf, isBusyReservation, isConditionReservation, isReservedMachine, machineHoldRow } from "@codecast/shared/contracts";
 import { CHANGE_MIN_CLI } from "@codecast/shared/contracts/codeChange";
 import { compareVersions } from "@codecast/shared/contracts/orgTemplateManifest";
 import { isDeviceOnline } from "../ccAccountsShared";
@@ -13,6 +13,7 @@ import { missingAgentOn, takesNoRounds } from "./linePlacement";
 import { cannotPush } from "./pushAccess";
 import { conditionOver, overloaded, RESTART_MIN_DISK_BYTES } from "./machineCondition";
 import { placeRunOnDevice, type DevicePlace } from "./runDevicePlace";
+import { runWorkflowCommandsSince } from "./runMachine";
 
 /** What `place_device` says for "any machine that can". */
 export const ANY_MACHINE = "any";
@@ -150,11 +151,7 @@ export async function moveStart(ctx: Ctx, run: any, now: number, o: { queue: Que
   const untaken = orders.length > 0 && orders.every((c) => !c.claimed_device && !c.claimed_at);
   if (o.silent && !untaken && run.anywhere.bound !== run.runner_device) return false;
   const place = await placeAnywhere(ctx, run.user_id, askOf(run, tried, now));
-  if ("refusal" in place) {
-    // A machine fell silent and no other has room, so the pool needs one more. A start that failed out loud may be the change's own fault.
-    if (o.silent) await growPool(ctx, run.user_id, { team: run.team_id, origin: run.anywhere.origin, asleep: place.asleep }, now);
-    return false;
-  }
+  if ("refusal" in place) return false;
   const failed = run.runner_device ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", run.runner_device)).first() : null;
   if (failed) await ctx.db.patch(failed._id, { start_failed_at: now });
   // The first machine's order, when it never took it: back online later, it would start the run a second time.
@@ -163,11 +160,27 @@ export async function moveStart(ctx: Ctx, run: any, now: number, o: { queue: Que
   return true;
 }
 
-/** Moves a start its machine never took, once that machine has gone offline: nothing runs there, so it waits for no limit. True when it moved. */
-export async function leaveOffline(ctx: Ctx, run: any, now: number, queue: Queue): Promise<boolean> {
-  if (run.status !== "pending" || !run.anywhere || run.anywhere.waiting || run.anywhere.bound || !run.runner_device) return false;
+/**
+ * A start its machine never took goes back to waiting for a machine, and onto the best one there is now: true when it
+ * left. Never took: the order expired unread (a machine quiet for five minutes misses it even when it comes back), or it
+ * is unread still and the machine is offline. Left alone it stood half an hour and failed (chg-258, 2027-01-02).
+ */
+export async function leaveUntaken(ctx: Ctx, run: any, now: number, queue: Queue): Promise<boolean> {
+  if (run.status !== "pending" || !run.anywhere || run.anywhere.waiting || run.anywhere.bound || !run.runner_device || !onlyStarted(run)) return false;
   const machine = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", run.runner_device)).first();
-  // A run is only ever put on a machine that is awake, so this one went quiet since.
-  if (!machine || isDeviceOnline(machine, now)) return false;
-  return moveStart(ctx, run, now, { queue, silent: true });
+  const offline = !machine || !isDeviceOnline(machine, now);
+  const old = now - run.updated_at >= DAEMON_COMMAND_TTL_MS;
+  if (!offline && !old) return false;
+  const unread: any[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending_device", (q: any) => q.eq("user_id", run.user_id).eq("executed_at", undefined).eq("target_device_id", run.runner_device)).take(500);
+  const orders = unread.filter((c) => c.command === "run_workflow" && c.args?.includes(String(run._id)));
+  const closed = await runWorkflowCommandsSince(ctx, run.user_id, run._id, run.updated_at);
+  if (!orders.length && !closed.length) return false;
+  if (orders.some((c) => c.claimed_at || c.claimed_device) || closed.some((c) => c.error !== "expired_ttl")) return false;
+  for (const c of orders) await ctx.db.patch(c._id, { executed_at: now, result: "The run moved to another machine" });
+  // It missed an order, so it is chosen only after the others for a while.
+  if (machine) await ctx.db.patch(machine._id, { start_failed_at: now });
+  const left = { runner_device: undefined, anywhere: { ...run.anywhere, waiting: now }, updated_at: now };
+  await ctx.db.patch(run._id, left);
+  await placeWaiting(ctx, { ...run, ...left }, now, queue);
+  return true;
 }

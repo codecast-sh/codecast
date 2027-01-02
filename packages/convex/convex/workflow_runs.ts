@@ -48,7 +48,7 @@ import { checkoutOriginOf, flowNeeds } from "./lib/linePlacement";
 import { PUSH_NEED } from "./lib/pushAccess";
 import { flowRepository } from "./lib/flowRoute";
 import { askedCheckout, flowToStart, placeNamedRun, roundFirstOf, assertStartsHere, unfitFor } from "./runPlacement";
-import { ANY_MACHINE, type AnyPlace, ROOM_WAIT_MS, anywhereRow, bindStart, leaveOffline, movedOff, moveStart, placeWaiting } from "./lib/anyMachine";
+import { ANY_MACHINE, type AnyPlace, ROOM_WAIT_MS, anywhereRow, bindStart, leaveUntaken, movedOff, moveStart, placeWaiting } from "./lib/anyMachine";
 import { growPool } from "./lib/poolGrowth";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName } from "./lib/runDevicePlace";
@@ -1779,8 +1779,9 @@ async function startWaitingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, n
 // (offline) stays pending.
 export async function failStrandedPendingRuns(ctx: Ctx & WithScheduler, userId: Id<"users">, now: number): Promise<string[]> {
   const pending = await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).take(200);
-  const stale = pending.filter((r: any) => !r.anywhere?.waiting && strandedPending(r, r.updated_at, now));
-  for (const run of pending) if (!stale.includes(run) && !(await runnerLeft(ctx, run))) await leaveOffline(ctx, run, now, (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }));
+  const left = new Set<string>();
+  for (const run of pending) if (!(await runnerLeft(ctx, run)) && (await leaveUntaken(ctx, run, now, (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now })))) left.add(run._id);
+  const stale = pending.filter((r: any) => !left.has(r._id) && !r.anywhere?.waiting && strandedPending(r, r.updated_at, now));
   const failed: string[] = [];
   for (const run of stale) {
     if (!(await runnerLeft(ctx, run)) && (await moveStart(ctx, run, now, { silent: true, queue: (device) => queueRunOnDaemon(ctx, run.user_id, run._id, { device, now }) }))) continue;
