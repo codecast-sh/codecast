@@ -71,6 +71,15 @@ test("the view says when each provider runs out, and which accounts are no room"
   expect(codex.textContent).not.toContain("next reset");
 });
 
+test("an account not read for days is not room, and its week draws no number", async () => {
+  const silent = { fetched_at: Date.now() - 100 * 86400_000, weekly: { percent: 53, resets_at: Date.now() - 93 * 86400_000 } };
+  seed([pool("claude", [account("one@x.com"), account("old@x.com", { usage: silent })], 6)]);
+  await render(<AccountRunways />);
+  expect(host.textContent).toContain("1 of 2 accounts with room · 1 not read");
+  const row = [...host.querySelectorAll("[data-runway-account]")].find((r) => r.textContent!.includes("old@x.com"))!;
+  expect(row.textContent).toBe("old@x.com––");
+});
+
 test("the warning is silent while there is room or no reading, and offers Add account when it runs out", async () => {
   seed([pool("claude", [account("one@x.com")], 0.1), pool("codex", [account("gpt@x.com", { usage: null })], 1)]);
   await render(<AccountRunwayWarning />);

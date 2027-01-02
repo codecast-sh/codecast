@@ -24,6 +24,10 @@ const STEP_MS = 10 * 60_000;
 /** A provider words one window's reset a little differently on each read. */
 const SAME_RESET_MS = 10 * 60_000;
 
+/** A reading older than this still says an account is full until its reset, and says nothing of the room it has. */
+export const ROOM_READ_MS = 24 * HOUR_MS;
+export const isOldReading = (usage: Pick<CcUsage, "fetched_at">, now: number): boolean => now - usage.fetched_at > ROOM_READ_MS;
+
 /** One reading of an account's two windows. */
 export type MeterPoint = { at: number; week?: number; week_reset?: number; session?: number; session_reset?: number };
 
@@ -36,7 +40,7 @@ export type Runway = {
    *  the last one fills before a reset helps. lasts: room through the horizon.
    *  measuring: there is room, and too little history for a pace. */
   state: "none" | "empty" | "unknown" | "short" | "lasts" | "measuring";
-  /** Accounts that count, how many of them are known to have room now, and how many have no reading. */
+  /** Accounts that count, how many of them are known to have room now, and how many have no reading that says. */
   accounts: number;
   with_room: number;
   unread: number;
@@ -156,12 +160,13 @@ function resetDue(t: Tank, at: number): void {
 /**
  * Plays the pool forward at `pace`: each step's work goes to the account with
  * the most room, as switching does, and every window empties at its reset.
- * `usages` are the accounts that may carry sessions. One with no reading is
- * neither room nor full.
+ * `usages` are the accounts that may carry sessions. One with no reading, or
+ * an old one that shows room (isOldReading), is neither room nor full.
  */
 export function accountRunway(usages: readonly (CcUsage | null | undefined)[], pace: PoolPace | null, now: number): Runway {
   // An account a limit turned away is full until then, whatever its meters say.
-  const known = usages.flatMap((u) => (u && (u.session || u.weekly || (u.blocked_until ?? 0) > now) ? [tankOf(u, now)] : []));
+  const read = usages.flatMap((u) => (u && (u.session || u.weekly || (u.blocked_until ?? 0) > now) ? [{ tank: tankOf(u, now), old: isOldReading(u, now) }] : []));
+  const known = read.flatMap(({ tank, old }) => (old && hasRoom(tank, now) ? [] : [tank]));
   const tanks = known.filter((t) => t.week !== undefined || t.session !== undefined);
   const with_room = known.filter((t) => hasRoom(t, now)).length;
   const unread = usages.length - known.length;
@@ -176,7 +181,9 @@ export function accountRunway(usages: readonly (CcUsage | null | undefined)[], p
     ));
     const room_at = Math.min(...back);
     const reset = Number.isFinite(room_at) ? { room_at } : {};
-    return unread ? { ...base, state: "unknown", ...reset } : { ...base, state: "empty", dry_at: now, ...reset };
+    // An account that stopped answering while others are read holds no warning back. One never read might have room.
+    const unsure = read.length < usages.length || (unread > 0 && read.every((r) => r.old));
+    return unsure ? { ...base, state: "unknown", ...reset } : { ...base, state: "empty", dry_at: now, ...reset };
   }
   if (!pace) return { ...base, state: "measuring" };
 
