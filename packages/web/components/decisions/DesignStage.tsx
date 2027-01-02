@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, Fingerprint, Info, Play } from "lucide-react";
-import { designOptionName, designOptions, isTallShot, type DesignShot } from "@codecast/shared/contracts/designCard";
+import { designOptionName, designOptions, designScreen, isTallShot, type DesignShot } from "@codecast/shared/contracts/designCard";
 import { useTrackedStore, type SessionDecisionItem, type DecisionOption } from "../../store/inboxStore";
 import { usePageInfo } from "../../hooks/usePageInfo";
 import { useT } from "../../hooks/useI18n";
@@ -63,13 +63,13 @@ export function DesignStage({ decision, pick, chosen }: { decision: DesignDecisi
           const on = !!chosen?.has(i);
           return (
             <div key={i} className="design-version" data-design-option={i} data-picked={on ? "true" : "false"} data-faded={settled && !on ? "" : undefined}>
-              <Shot decision={decision} option={o} nth={0} today={today} onView={view(i)} />
+              <Shot decision={decision} index={i} nth={0} today={today} onView={view(i)} />
               {pick
                 ? <PickButton index={i} option={o} pick={pick} on={on} />
                 : <div className="design-pick" data-on={on ? "" : undefined}><PickFace index={i} option={o} on={on} /></div>}
               {(o.shots?.length ?? 0) > 1 && (
                 <div className="design-more">
-                  {o.shots!.slice(1).map((s, k) => <MoreShot key={k} shot={s} onView={() => view(i)(k + 1, false)} />)}
+                  {o.shots!.slice(1).map((s, k) => <MoreShot key={k} size={s} shot={designScreen(decision, i, k + 1, today).shot} onView={() => view(i)(k + 1, false, today)} />)}
                 </div>
               )}
             </div>
@@ -78,7 +78,7 @@ export function DesignStage({ decision, pick, chosen }: { decision: DesignDecisi
           const o = decision.options[i]!;
           return Array.from({ length: Math.max(1, o.shots?.length ?? 0) }, (_, nth) => (
             <div key={`${i}:${nth}`} className="design-screen" data-design-option={i} data-tall={isTallShot(o.shots?.[nth]) ? "" : undefined}>
-              <Shot decision={decision} option={o} nth={nth} today={today} onView={view(i)} />
+              <Shot decision={decision} index={i} nth={nth} today={today} onView={view(i)} />
             </div>
           ));
         })}
@@ -95,25 +95,24 @@ export function DesignStage({ decision, pick, chosen }: { decision: DesignDecisi
   );
 }
 
-/** One screen of an option: its picture, or its prototype at the size of a page when it has no picture. */
-function Shot({ decision, option, nth, today: flipped, onView }: { decision: DesignDecision; option: DecisionOption; nth: number; today: boolean; onView: (nth: number, live: boolean, today?: boolean) => void }) {
+/** One screen of an option, as it would be or as it looks today (designScreen). */
+function Shot({ decision, index, nth, today, onView }: { decision: DesignDecision; index: number; nth: number; today: boolean; onView: (nth: number, live: boolean, today?: boolean) => void }) {
   const t = useT();
-  const shot = option.shots?.[nth];
-  const before = decision.today_shots?.[nth];
-  const today = flipped && !!shot && !!before;
+  const option = decision.options[index]!;
+  const { shot, page, absent, size } = designScreen(decision, index, nth, today);
   // A shot whose size the card does not carry takes its place once it is read.
   const [measured, setMeasured] = useState<number>();
-  const shown = today ? before : shot;
-  const ratio = shot?.width && shot.height ? shot.width / shot.height : measured ?? 1200 / 630;
+  const ratio = size?.width && size.height ? size.width / size.height : measured ?? 1200 / 630;
   const name = shot?.alt || designOptionName(option);
+  if (absent) return <div className="design-shot design-absent" style={{ aspectRatio: ratio }} data-design-absent>{t("Not there today")}</div>;
   return (
     <div className="design-shot" style={{ aspectRatio: ratio }}>
-      <button type="button" className="design-shot-open" onClick={() => onView(nth, !shot, today)} aria-label={t("Open {name} full size", { name: today ? before!.alt : name })} data-design-open={nth}>
-        {shown
-          ? <PictureImg src={shown.src} alt={shown.alt} onLoad={shown === shot && !shot?.width ? (e) => { const { naturalWidth: w, naturalHeight: h } = e.currentTarget; if (w && h) setMeasured(w / h); } : undefined} />
-          : option.page_slug && <PrototypeThumb slug={option.page_slug} decisionId={decision._id} title={name} />}
+      <button type="button" className="design-shot-open" onClick={() => onView(nth, !shot, today)} aria-label={t("Open {name} full size", { name })} data-design-open={nth}>
+        {shot
+          ? <PictureImg src={shot.src} alt={shot.alt} onLoad={shot === size && !shot.width ? (e) => { const { naturalWidth: w, naturalHeight: h } = e.currentTarget; if (w && h) setMeasured(w / h); } : undefined} />
+          : page && <PrototypeThumb slug={page} decisionId={decision._id} title={name} />}
       </button>
-      {option.page_slug && !today && (
+      {page && (
         <button type="button" className="design-try" onClick={() => onView(nth, true)} aria-label={t("Try {name}", { name: designOptionName(option) })} title={t("Try it")} data-design-try>
           <Play aria-hidden fill="currentColor" />
         </button>
@@ -122,10 +121,11 @@ function Shot({ decision, option, nth, today: flipped, onView }: { decision: Des
   );
 }
 
-function MoreShot({ shot, onView }: { shot: DesignShot; onView: () => void }) {
+function MoreShot({ shot, size, onView }: { shot?: DesignShot; size: DesignShot; onView: () => void }) {
   const t = useT();
+  if (!shot) return null;
   return (
-    <button type="button" onClick={onView} title={shot.label ?? shot.alt} aria-label={t("Open {name} full size", { name: shot.alt })} style={{ aspectRatio: shot.width && shot.height ? shot.width / shot.height : 1.6 }}>
+    <button type="button" onClick={onView} title={shot.label ?? shot.alt} aria-label={t("Open {name} full size", { name: shot.alt })} style={{ aspectRatio: size.width && size.height ? size.width / size.height : 1.6 }}>
       <PictureImg src={shot.src} alt={shot.alt} small />
     </button>
   );

@@ -80,6 +80,19 @@ test('today and new flip in the same frames', () => {
   expect(m.images()).toEqual(['today.png', 'today.png']);
 });
 
+test('today shows over a prototype too, and a new screen that is not there today says so', () => {
+  const m = mount({ kind: 'single', options: [{ label: 'A', shots: [], page_slug: 'proto' }, { label: 'B', shots: [shot('b'), shot('b2')] }], today_shots: [shot('old')] });
+  m.press(m.button('Today'));
+  expect(m.all('WebView')).toHaveLength(0);
+  expect(m.images()).toEqual(['old.png', 'old.png']);
+  m.press(m.button('New'));
+  expect(m.all('WebView')).toHaveLength(1);
+  const one = mount({ kind: 'single', options: [{ label: 'Ship', shots: [shot('new'), shot('extra')] }, { label: 'No' }], today_shots: [shot('old')] });
+  one.press(one.button('Today'));
+  expect(one.images()).toEqual(['old.png']);
+  expect(one.button('Ship')).toBeDefined();
+});
+
 test('full size: labels step between versions, a page is tried there, and the one on screen is picked', () => {
   const m = mount(versions);
   m.press(m.named('photo'));

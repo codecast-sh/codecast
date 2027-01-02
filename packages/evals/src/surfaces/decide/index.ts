@@ -396,9 +396,10 @@ const DESIGN_CONTEXT_WORDS = 70;
 /** Whether the card took the form its choice calls for: designs for something people see, never for anything else. */
 export function formCheck(card: DecisionCard, { form }: DecideLabel): CheckResult {
   const words = contextWords(card.context);
+  const designed = card.designs?.some((d) => !/^\s*today=/i.test(d));
   const wrong = form === 'page'
-    ? card.designs && 'its answers are designs'
-    : !card.designs ? 'no designs' : card.report ? 'it carries a report too' : words > DESIGN_CONTEXT_WORDS ? `${words} words of background` : false;
+    ? designed && 'its answers are designs'
+    : !designed ? 'no designs' : card.report ? 'it carries a report too' : words > DESIGN_CONTEXT_WORDS ? `${words} words of background` : false;
   return { id: 'form', ask: form === 'designs' ? 'the card is its designs: pictures or prototypes, two sentences at most, no report' : 'the card is not a set of designs', weight: 1, score: wrong ? 0 : 1, evidence: wrong || (card.designs?.join(' | ') ?? 'no designs').slice(0, 600) };
 }
 

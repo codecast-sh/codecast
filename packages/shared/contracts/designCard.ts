@@ -50,6 +50,17 @@ export function designFrames(d: ShotsCard): DesignFrame[] {
   return Array.from({ length: deepest }, (_, nth) => versions.flatMap((v) => v[nth] ?? [])).flat();
 }
 
+/**
+ * What one screen's frame on the card holds. New: the option's picture, or its prototype where it has none. Today: the
+ * same screen as it looks now, or nothing where there is none (`absent`), so what is proposed never shows under Today.
+ * `size` gives the frame its shape on both sides, so the flip happens in place.
+ */
+export function designScreen(d: ShotsCard, option: number, nth: number, today: boolean): { shot?: DesignShot; page?: string; absent: boolean; size?: DesignShot } {
+  const { shots, page_slug: page } = d.options[option]!;
+  const now = shots?.[nth], before = d.today_shots?.[nth];
+  return { shot: today ? before : now, page: today ? undefined : page, absent: today && !before, size: now ?? before };
+}
+
 /** Whether a picture is a phone's screen: taller than it is wide. Unknown sizes read as wide. */
 export const isTallShot = (s: DesignShot | undefined): boolean => !!s?.width && !!s.height && s.height > s.width * 1.2;
 

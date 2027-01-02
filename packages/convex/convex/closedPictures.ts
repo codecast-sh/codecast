@@ -37,7 +37,7 @@ const byToken = (ctx: { db: any }, token: string): Promise<Doc<"closed_pictures"
  * would otherwise stay grey for the colleagues reading that task. An owner of
  * the session opens it too, also in a private one: the session was handed to
  * them to steer, and they read every word around the picture. A decision card
- * that shows it opens it for the people its own pages open for (lib/decisionShots).
+ * that shows it opens it for whoever may read the card (lib/decisionShots).
  */
 async function mayOpen(ctx: { db: any }, userId: Id<"users">, picture: Doc<"closed_pictures">): Promise<boolean> {
   const session: Doc<"conversations"> | null = await ctx.db.get(picture.conversation_id);

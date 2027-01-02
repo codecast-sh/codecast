@@ -1,5 +1,5 @@
-// A design card's pictures (lib/decisionShots): stored on ask, kept and replaced on edit, and open to the people the
-// card's pages open for.
+// A design card's pictures (lib/decisionShots): stored on ask, kept and replaced on edit, and open to the
+// people who may read the card.
 import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { CLOSED_PICTURE_ROUTE, CLOSED_PICTURE_UPLOAD_PATH, closedPictureToken } from "@codecast/shared/contracts/closedPictures";
 import type { Id } from "./_generated/dataModel";
@@ -21,18 +21,23 @@ const picture = async (alt = "The page"): Promise<{ src: string; alt: string }> 
 const opens = async (who: Id<"users">, src: string) =>
   (await w.t.withIdentity({ subject: `${who}|session` }).fetch(CLOSED_PICTURE_ROUTE + closedPictureToken(src))).status === 200;
 const row = (id: string) => w.t.run((ctx: any) => ctx.db.get(id));
+/** Puts the card in front of one more person. */
+const asks = (id: string, who: Id<"users">) => w.t.run((ctx: any) => ctx.db.patch(id, { asked_user_ids: [w.owner, who] }));
 const post = (body: Record<string, unknown>) => w.post("/cli/decide", { session_id: String(conv), question: "Which page?", ...body });
 
 describe("asking", () => {
-  test("stores the pictures, and opens them for the card's team from a private session, never for anyone else", async () => {
+  test("stores the pictures, and from a private session opens them for whoever the card asks, never for the rest of the team", async () => {
     const [a, b, now] = [await picture(), await picture(), await picture("Today")];
     expect(await opens(w.mate, a.src)).toBe(false);
     const { body } = await post({ options: [{ label: "A", shots: [{ ...a, width: 390, height: 844 }] }, { label: "B", shots: [b] }, { label: "None" }], today_shots: [now] });
     expect(body.error).toBeUndefined();
-    const card = await row(body.id);
+    let card = await row(body.id);
     expect(card.options.map((o: any) => o.shots?.length)).toEqual([1, 1, undefined]);
     expect(card.today_shots).toEqual([now]);
-    for (const { src } of [a, b, now]) expect([await opens(w.owner, src), await opens(w.mate, src), await opens(w.outsider, src)]).toEqual([true, true, false]);
+    const who = async (src: string) => [await opens(w.owner, src), await opens(w.mate, src), await opens(w.outsider, src)];
+    for (const { src } of [a, b, now]) expect(await who(src)).toEqual([true, false, false]);
+    await asks(body.id, w.mate);
+    for (const { src } of [a, b, now]) expect(await who(src)).toEqual([true, true, false]);
   });
 
   test("goes straight to its person: no readers, and no page asked for", async () => {
@@ -66,6 +71,7 @@ describe("editing", () => {
   test("an option given again in the same words keeps its design; new pictures replace the old, which close again", async () => {
     const [a, b, now] = [await picture(), await picture(), await picture("Today")];
     const { body } = await post({ options: [{ label: "A", shots: [a] }, { label: "B" }], today_shots: [now] });
+    await asks(body.id, w.mate);
     let card = await edit(body.id, { options: [{ label: "A", description: "the calm one" }, { label: "B" }] });
     expect(card.options[0]).toMatchObject({ description: "the calm one", shots: [a] });
     expect(card.today_shots).toEqual([now]);

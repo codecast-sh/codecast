@@ -204,6 +204,29 @@ test("today and new flip in the same frame", async () => {
   await unmount();
 });
 
+test("today shows over a prototype too, beside a version with a picture, and new brings the prototype back", async () => {
+  const { unmount } = await controls(card({ options: [{ label: "A", shots: [], page_slug: "proto" }, { label: "B", shots: [shot("b"), shot("b2")] }], today_shots: [shot("old")] }));
+  await click(".design-flip button");
+  expect([...document.querySelectorAll(".design-shot img")].map((i) => i.getAttribute("alt"))).toEqual(["old screen", "old screen"]);
+  expect(document.querySelector("[data-design-try]")).toBeNull();
+  expect(document.querySelectorAll(".design-more img")).toHaveLength(0);
+  await click('[data-design-option="0"] .design-shot-open');
+  expect($("[data-design-picture] img").getAttribute("alt")).toBe("old screen");
+  await act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })); });
+  await click(".design-flip button:last-child");
+  expect($('[data-design-option="0"] .design-shot-open img').getAttribute("src")).toContain("/cli/a/proto?thumb=1");
+  expect(document.querySelector("[data-design-try]")).not.toBeNull();
+  await unmount();
+});
+
+test("a new screen that is not there today says so", async () => {
+  const { unmount } = await controls(card({ options: [{ label: "Ship", shots: [shot("new"), shot("extra")] }, { label: "No" }], today_shots: [shot("old")] }));
+  await click(".design-flip button");
+  expect([...document.querySelectorAll(".design-shot img")].map((i) => i.getAttribute("alt"))).toEqual(["old screen"]);
+  expect(document.querySelectorAll("[data-design-absent]")).toHaveLength(1);
+  await unmount();
+});
+
 test("answered: the stage is a record, the pick marked and nothing to press but the pictures", async () => {
   const { unmount } = await mount(<OptionPages decision={card({ status: "answered", answer_index: 1 })} chosen={new Set([1])} />);
   expect($("[data-option-answer]")).toBeNull();

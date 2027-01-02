@@ -733,7 +733,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     )
     .option(
       "--design <n=picture|page :: label>",
-      'Show option n as a design (repeatable): a picture file or address (1=new.png, 1=new-phone.png :: Phone), or its clickable prototype, an html file or a published page (1=prototype.html). today=now.png is the same screen as it looks today. The card draws the designs themselves, large, each with its answer under it, and needs no --report and no more than two sentences of --context. For a choice between versions of something people see, or whether to build or ship one. Its pictures open for the people the card\'s pages open for, signed in, never for whoever holds a link; a page already published keeps the access it has. edit: an option given pictures loses its old ones; today=none takes that one off',
+      'Show option n as a design (repeatable): a picture file or address (1=new.png, 1=new-phone.png :: Phone), or its clickable prototype, an html file or a published page (1=prototype.html). today=now.png is the same screen as it looks today. The card draws the designs themselves, large, each with its answer under it, and needs no --report and no more than two sentences of --context. For a choice between versions of something people see, or whether to build or ship one. Its pictures open for the people who may read the card, signed in, never for whoever holds a link; a page already published keeps the access it has. edit: an option given pictures loses its old ones; today=none takes that one off',
       (val: string, acc: string[]) => [...acc, val],
       [] as string[]
     )

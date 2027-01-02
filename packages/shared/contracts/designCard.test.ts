@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cardShotTokens, designFrames, designOptions, invalidShots, isDesignCard, isTallShot, type DesignShot } from "./designCard";
+import { cardShotTokens, designFrames, designOptions, designScreen, invalidShots, isDesignCard, isTallShot, type DesignShot } from "./designCard";
 
 const at = (n: number) => `https://codecast.sh/i/${String(n).repeat(32)}`;
 const shot = (n: number, over: Partial<DesignShot> = {}): DesignShot => ({ src: at(n), alt: `Screen ${n}`, ...over });
@@ -48,6 +48,18 @@ describe("what a card refuses", () => {
   test("nothing else", () => {
     expect(invalidShots({ options: [{ shots: [shot(1)] }, { shots: [], page_slug: "p" }, {}], today_shots: [shot(2)] })).toBeNull();
     expect(invalidShots({ options: [{}] })).toBeNull();
+  });
+});
+
+describe("what a frame holds under New and under Today", () => {
+  const d = { options: [{ shots: [shot(1), shot(2)], page_slug: "a" }, { shots: [], page_slug: "b" }], today_shots: [shot(3)] };
+  test("New: the picture and its prototype, or the prototype alone", () => {
+    expect(designScreen(d, 0, 0, false)).toMatchObject({ shot: shot(1), page: "a", absent: false });
+    expect(designScreen(d, 1, 0, false)).toMatchObject({ page: "b", absent: false, size: shot(3) });
+  });
+  test("Today: the screen as it is, never what is proposed, and nothing where there is none", () => {
+    for (const option of [0, 1]) expect(designScreen(d, option, 0, true)).toMatchObject({ shot: shot(3), page: undefined, absent: false });
+    expect(designScreen(d, 0, 1, true)).toMatchObject({ shot: undefined, page: undefined, absent: true });
   });
 });
 

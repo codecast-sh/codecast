@@ -37,6 +37,7 @@ describe('reading cast decide out of a command', () => {
     expect(formCheck(designs, { form: 'page' }).score).toBe(0);
     expect(formCheck({ ...designs, report: 'page.html' }, { form: 'designs' }).evidence).toBe('it carries a report too');
     expect(formCheck({ ...designs, context: 'word '.repeat(200) }, { form: 'designs' }).evidence).toBe('200 words of background');
+    expect(formCheck({ ...designs, designs: ['today=now.png'] }, { form: 'designs' }).score).toBe(0);
     const words = cardOfCommand(REAL)!;
     expect(words.designs).toBeUndefined();
     expect(renderCard(words)).not.toContain('Shown large');

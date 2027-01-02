@@ -12,7 +12,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
-import { designFrames, designOptionName, designOptions, isTallShot, type DesignFrame, type DesignShot } from '@codecast/shared/contracts/designCard';
+import { designFrames, designOptionName, designOptions, designScreen, isTallShot, type DesignFrame, type DesignShot } from '@codecast/shared/contracts/designCard';
 import { pageEmbedUrl } from '@codecast/shared/contracts';
 import type { SessionDecisionItem } from '@codecast/web/store/inboxStore';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -57,17 +57,17 @@ export function DesignStage({ decision, decisionId, row, pick, chosen }: {
   const versions = designed.length > 1;
   const open = (option: number | null, nth: number, live: boolean) => setView({ index: Math.max(0, frames.findIndex((f) => f.option === option && f.nth === nth)), live });
   const shot = (i: number, nth: number) => {
-    const o = decision.options[i]!;
-    const now = o.shots?.[nth], before = decision.today_shots?.[nth];
-    const old = today && now && before ? before : undefined;
+    const { shot, page, absent, size } = designScreen(decision, i, nth, today);
+    const ratio = size?.width && size.height ? size.width / size.height : undefined;
+    if (absent) return <View style={[styles.shot, styles.absent, { aspectRatio: ratio ?? 1.6 }]}><Text style={styles.flipText}>Not there today</Text></View>;
     return (
       <Shot
-        shot={old ?? now}
-        ratio={now?.width && now.height ? now.width / now.height : undefined}
-        name={old?.alt ?? now?.alt ?? designOptionName(o)}
-        page={old ? undefined : o.page_slug}
+        shot={shot}
+        ratio={ratio}
+        name={shot?.alt ?? designOptionName(decision.options[i])}
+        page={page}
         decisionId={decisionId}
-        onOpen={(live) => open(old ? null : i, nth, live)}
+        onOpen={(live) => open(today ? null : i, nth, live)}
       />
     );
   };
@@ -90,11 +90,14 @@ export function DesignStage({ decision, decisionId, row, pick, chosen }: {
                 )}
                 {(decision.options[i]!.shots?.length ?? 0) > 1 ? (
                   <View style={styles.more}>
-                    {decision.options[i]!.shots!.slice(1).map((s, k) => (
-                      <Pressable key={k} onPress={() => open(i, k + 1, false)} accessibilityRole="imagebutton" accessibilityLabel={s.alt} style={[styles.small, { aspectRatio: s.width && s.height ? s.width / s.height : 1.6 }]}>
-                        <Picture shot={s} />
-                      </Pressable>
-                    ))}
+                    {decision.options[i]!.shots!.slice(1).map((s, k) => {
+                      const { shot } = designScreen(decision, i, k + 1, today);
+                      return shot ? (
+                        <Pressable key={k} onPress={() => open(today ? null : i, k + 1, false)} accessibilityRole="imagebutton" accessibilityLabel={shot.alt} style={[styles.small, { aspectRatio: s.width && s.height ? s.width / s.height : 1.6 }]}>
+                          <Picture shot={shot} />
+                        </Pressable>
+                      ) : null;
+                    })}
                   </View>
                 ) : null}
               </View>
@@ -281,6 +284,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   flip: { flexDirection: 'row', alignSelf: 'center', padding: 3, borderRadius: 99, backgroundColor: Theme.bgAlt },
   flipSide: { minHeight: 36, paddingHorizontal: 18, borderRadius: 99, justifyContent: 'center' },
   flipOn: { backgroundColor: Theme.card },
+  absent: { alignItems: 'center', justifyContent: 'center' },
   flipText: { fontSize: 13, fontWeight: '500', color: Theme.textMuted },
   page: { position: 'absolute', left: 0, right: 0, backgroundColor: '#fff', borderRadius: 14, overflow: 'hidden' },
   note: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, backgroundColor: Theme.bgAlt },
