@@ -10,7 +10,7 @@ import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
 import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
-import { ghWatchValidator, watchedPullRequestFields } from "./lib/watchedPrValidators";
+import { ghWatchValidator, watchedPullRequestTables } from "./lib/watchedPrValidators";
 import { prStatusValidator, pullRequestShepherdWakeFields } from "./lib/pullRequestShepherdWakeFields";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
@@ -3904,12 +3904,6 @@ export default defineSchema({
     .index("by_team_repository", ["team_id", "repository"])
     // A pull request named by its number alone (prCli.resolvePullRequest).
     .index("by_team_number", ["team_id", "number"]),
-
-  // A pull request one person's own machine reads through gh, in a repository the App does not serve (lib/watchedPrValidators, docs S7).
-  watched_pull_requests: defineTable(watchedPullRequestFields)
-    .index("by_user_repository_number", ["user_id", "repository", "number"])
-    .index("by_repository_number", ["repository", "number"])
-    .index("by_shepherd_conversation", ["shepherd_conversation_id"]),
 
   // A pull request's fast-moving and heavy fields, one row per part
   // (lib/prParts.ts): "merge" behind_by and base_sha, "checks", "files",
@@ -9689,6 +9683,7 @@ export default defineSchema({
   ...projectRepoLinkTables,
   ...conversationPageTables,
   ...temporarySessionTables,
+  ...watchedPullRequestTables,
   sync_heads: defineTable({
     scope_key: v.string(),
     position: v.number(),

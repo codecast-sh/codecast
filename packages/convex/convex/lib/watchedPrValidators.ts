@@ -1,6 +1,7 @@
 // A pull request a person's own machine watches (watched_pull_requests): what the machine reads of it and what
 // the shepherd keeps beside it. A leaf: no Convex functions, so the schema and the wake rules may both import it.
 
+import { defineTable } from "convex/server";
 import { v } from "convex/values";
 import { prCheckValidator } from "./prPartValidators";
 
@@ -149,4 +150,12 @@ export const watchedPullRequestFields = {
   machines: v.optional(v.array(v.object({ device_id: v.string(), at: v.number(), problem: v.optional(watchProblemValidator) }))),
   readers: v.optional(watchedReadersValidator),
   ...watchedShepherdFields,
+};
+
+/** Spread into the schema, which keeps its line cap. */
+export const watchedPullRequestTables = {
+  watched_pull_requests: defineTable(watchedPullRequestFields)
+    .index("by_user_repository_number", ["user_id", "repository", "number"])
+    .index("by_repository_number", ["repository", "number"])
+    .index("by_shepherd_conversation", ["shepherd_conversation_id"]),
 };
