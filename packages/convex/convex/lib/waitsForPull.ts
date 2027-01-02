@@ -2,9 +2,10 @@
 // Each stored delivery waits under the pull request's number, and whatever stores the row lets it go (ct-120903).
 import { internal } from "../_generated/api";
 import type { MutationCtx } from "../_generated/server";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { normalizeRepository, prByNumber } from "./gitRefs";
 import { githubProcessorOf } from "./githubProcessors";
+import { scheduleTakeover } from "./watchedPrSchedule";
 
 /** How many are let go at once: each is a stored delivery, read whole. */
 const PAGE = 50;
@@ -23,8 +24,12 @@ export async function waitsForPull(ctx: Pick<MutationCtx, "db">, event: Doc<"git
   return true;
 }
 
-/** The pull request has its row: what waited for it goes back to its queue and gets a job, as when it was stored. */
-export async function releaseWaiting(ctx: Pick<MutationCtx, "db" | "scheduler">, repository: string, number: number): Promise<void> {
+/**
+ * The pull request has its row: what waited for it goes back to its queue and gets a job, as when it was stored.
+ * Given the new row's id, the machines that watched the pull request without the App move over to it (lib/watchedPrSchedule).
+ */
+export async function releaseWaiting(ctx: Pick<MutationCtx, "db" | "scheduler">, repository: string, number: number, inserted?: Id<"pull_requests">): Promise<void> {
+  if (inserted) await scheduleTakeover(ctx, { _id: inserted, repository: normalizeRepository(repository), number });
   const under = waitsUnder(repository, number);
   // ";" is the character after ":", so this is every one of the pull request.
   const waiting = await ctx.db.query("github_news").withIndex("by_about", (q) => q.gte("about", under).lt("about", `${under.slice(0, -1)};`)).take(PAGE);

@@ -113,6 +113,7 @@ for (const [storeKey, cfg] of Object.entries(DISPATCH_TABLE_MAP)) {
   (TABLE_TO_STORE_KEYS[cfg.table] ??= []).push(storeKey);
 }
 import { makeCollectionSig } from "./wakeSig";
+import { prStatusSig, type PrStatus } from "../lib/prStatusOthers";
 import { inboxFoldsOf, legacyInboxFoldsToAdopt, toggledInboxFolds } from "./inboxFolds";
 import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessage } from "./gestureBridge";
 import { rideLeadStashInDraft } from "./stashRide";
@@ -671,14 +672,7 @@ export type ProjectItem = {
   updated_at: number;
 };
 
-export type PrStatus = {
-  pr_id: string;
-  repository: string;
-  number: number;
-  title?: string;
-  state: string;
-  at: number;
-};
+export type { PrStatus };
 
 /** The role a session row belongs to, as the server snapshots it on the row. */
 export type SessionRoleSnapshot = { _id: string; short_id: string; name: string; handle: string; avatar: string; status: string; tenure_kind: "standing" | "program"; given_name?: string | null; icon?: RoleIcon | null };
@@ -3786,7 +3780,7 @@ export function sessionStructuralSig(s: InboxSession): string {
     // The PR chip on the card: its state is what the reader acts on, so a
     // change of state must wake the card. The rest of pr_status cannot change
     // without it (a new PR carries a new number and a new state).
-    s.pr_status ? `${s.pr_status.number}:${s.pr_status.state}` : "",
+    s.pr_status ? prStatusSig(s.pr_status) : "",
     // An agent's pane offer paints the card's globe glyph. Written once by
     // `cast browser pane` and once more when the reader acts on it — never on
     // heartbeats.
@@ -7637,7 +7631,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, AccountSignInSl
   resolveCodeCommentThread: (commentIds: string[], resolved: boolean) => void;
   /** Bind (or wake, or put to sleep) the session that owns a pull request
    *  (prShepherd.setShepherd), painted on the pullRequests row at once. */
-  setPrShepherd: (prId: string, conversationId: string | undefined, enabled: boolean) => void;
+  setPrShepherd: (prId: string, conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") => void;
   /** Start an agent session on a task (tasks.assignToAgent); resolves to the spawn. */
   assignTaskToAgent: (shortId: string, agentType: string, initialMessage?: string) => Promise<unknown>;
   editCodeComment: (commentId: string, content: string) => void;
@@ -15625,10 +15619,11 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   // The server folds shepherd_state from these and keeps enabled off for a
   // closed pull request; the paint follows the same rule.
-  setPrShepherd: action(function (this: Draft, prId: string, conversationId: string | undefined, enabled: boolean) {
+  setPrShepherd: action(function (this: Draft, prId: string, conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") {
     const row = (this as any).pullRequests?.[prId];
     if (!row) return;
     row.shepherd_enabled = enabled && row.state === "open";
+    if (wakes) row.shepherd_wakes = wakes;
     if (conversationId) row.shepherd_conversation_id = conversationId;
   }),
 

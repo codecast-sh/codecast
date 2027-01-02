@@ -43,11 +43,11 @@ export async function taskStillOf(ctx: Ctx, run: Pick<Run, "change_id" | "task_i
   return (await resolveWorkspaceKey(ctx, task)) === (await resolveWorkspaceKey(ctx, run)) ? task : null;
 }
 
-/** The tasks a pull request is linked to: the ones its text or branch names, and the one its team's change of it is for. */
-export async function tasksOfPull(ctx: Ctx, pr: Pick<Doc<"pull_requests">, "repository" | "number" | "team_id" | "task_ids">): Promise<Id<"tasks">[]> {
+/** The tasks a pull request is linked to: the ones its text or branch names, and the one its team's change of it is for. A watched one (lib/shepherdRows) has no team. */
+export async function tasksOfPull(ctx: Ctx, pr: Pick<Doc<"pull_requests">, "repository" | "number" | "task_ids"> & { team_id?: Id<"teams"> }): Promise<Id<"tasks">[]> {
   const ids = new Set<Id<"tasks">>(pr.task_ids ?? []);
   const changes: Doc<"code_changes">[] = await ctx.db.query("code_changes").withIndex("by_repository_pr", (q: any) => q.eq("repository", normalizeRepository(pr.repository)).eq("pr_number", pr.number)).collect();
-  for (const c of changes) if (c.task_id && c.workspace === `team:${pr.team_id}`) ids.add(c.task_id);
+  for (const c of changes) if (c.task_id && pr.team_id && c.workspace === `team:${pr.team_id}`) ids.add(c.task_id);
   return [...ids];
 }
 

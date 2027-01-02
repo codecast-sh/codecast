@@ -20,4 +20,12 @@ describe("machineAttention", () => {
     expect(texts(machine({ loop_freeze_1h_ms: 900_000 }))).toEqual(["frozen 900s/h"]);
     expect(texts(machine({ loop_freeze_1h_ms: 900_000, online: false }))).toEqual([]);
   });
+
+  test("a machine whose gh is signed out, or cannot read a repository, says so while its report is fresh", () => {
+    const at = Date.now();
+    expect(texts(machine({ gh_watch: { problem: "signed_out", at } }))).toEqual(["gh is signed out"]);
+    expect(texts(machine({ gh_watch: { problem: "no_access", repos: ["acme/plans", "acme/web"], at } }))).toEqual(["gh has no access to acme/plans, acme/web"]);
+    expect(texts(machine({ gh_watch: { problem: "signed_out", at: at - 31 * 60_000 } }))).toEqual([]);
+    expect(texts(machine({ online: false, gh_watch: { problem: "signed_out", at } }))).toEqual(["gh is signed out"]);
+  });
 });

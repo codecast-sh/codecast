@@ -71,6 +71,8 @@ import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnde
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
+import { wakeForEdit, wakeForNoise } from "./lib/prWakeWords";
+import { DIRECT_DELIVERY_GRACE_MS } from "./lib/prWakeRetry";
 import { newestRows } from "./lib/prWakeContext";
 import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, autoMergeValidator, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
@@ -92,9 +94,6 @@ const BASE_PUSH_SWEEP_DELAY_MS = 45 * 1000;
 // "unstable" and `cast pr show` disagrees with itself. Asking shortly after the
 // checks settle is what closes that gap.
 const CHECK_MERGE_STATE_DELAY_MS = 10 * 1000;
-// How long a review's webhook wake waits for codecast's own delivery of the
-// same review to the owning session (reviews.deliverSubmittedReview).
-const DIRECT_DELIVERY_GRACE_MS = 20 * 1000;
 
 // Event kinds some processor consumes. A delivery of any other kind is stored
 // for the record and marked processed on the spot.
@@ -900,7 +899,7 @@ export const processReviewEvent = internalMutation({
       } else {
         await wakeShepherd(ctx, updated._id, reason, detail);
       }
-    }
+    } else if (changed && event.action !== "dismissed") await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
 
     return { success: true };
   },
@@ -1025,7 +1024,7 @@ async function ingestReviewComment(ctx: any, payload: any, arrived: number): Pro
 
   if (!thread?.resolved && comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
-  }
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${author} on ${where}` });
   return true;
 }
 
@@ -2018,7 +2017,7 @@ export const matchPRToConversation = internalMutation({
         shepherd_enabled: false,
         shepherd_wake_count: 0,
       });
-      await releaseWaiting(ctx, args.repository, args.pr_number);
+      await releaseWaiting(ctx, args.repository, args.pr_number, prId);
     }
 
     // The head is written with patchPullRequest, which brings the checks heard of it.
@@ -2240,6 +2239,7 @@ async function handleCommentEdited(ctx: any, payload: any, arrived: number): Pro
     // An edited ask is a new ask: the next wake lists it again, whoever spoke since.
     ...(existing.content !== comment.body ? { shepherd_listed_at: undefined } : {}),
   });
+  if (existing.content !== comment.body) await wakeForEdit(ctx, existing.pull_request_id, comment);
 
   return true;
 }
@@ -2298,7 +2298,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any, arrived: number
   // author or the session itself. A redelivery stops at the existing row above.
   if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
-  }
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${comment.user.login} on the pull request` });
 
   return true;
 }

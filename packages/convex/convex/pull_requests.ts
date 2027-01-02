@@ -157,7 +157,7 @@ export const create = internalMutation({
       updated_at: Date.now(),
     });
     await syncPullRequestSessions(ctx, (await ctx.db.get(prId))!);
-    await releaseWaiting(ctx, args.repository, args.number);
+    await releaseWaiting(ctx, args.repository, args.number, prId);
     return prId;
   },
 });
@@ -293,7 +293,7 @@ export const syncPRFromGitHub = internalMutation({
     });
     // The head goes in where every head does, which brings the checks heard of it. Nothing is told: the webhook owns that.
     await patchPullRequest(ctx, prId, { head_sha, base_sha, updated_at: args.updated_at });
-    await releaseWaiting(ctx, args.repository, args.number);
+    await releaseWaiting(ctx, args.repository, args.number, prId);
     await follow(prId);
     return { pr_id: prId, created: true };
   },

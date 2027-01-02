@@ -12,6 +12,8 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { resolveActorUserIdForTeam } from "../pull_requests";
+import { canAccessPullRequest } from "./access";
+import type { WakeRow } from "./shepherdRows";
 
 type Ctx = { db: any };
 
@@ -43,7 +45,7 @@ export function personWithRoleMayWake(author: WakeAuthor, association: string | 
  * that matches an account to a member; the login is tried as written and then
  * lowercased.
  */
-async function teamMemberOf(ctx: Ctx, pr: Doc<"pull_requests">, author: NonNullable<WakeAuthor>): Promise<Id<"users"> | null> {
+async function teamMemberOf(ctx: Ctx, pr: WakeRow & { team_id: NonNullable<WakeRow["team_id"]> }, author: NonNullable<WakeAuthor>): Promise<Id<"users"> | null> {
   const login = author.login!;
   for (const candidate of new Set([login, login.toLowerCase()])) {
     const userId = await resolveActorUserIdForTeam(ctx, pr.team_id, candidate, author.id);
@@ -79,6 +81,9 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
   return author.id != null && !!owner.githubId && String(author.id) === owner.githubId;
 }
 
+/** Did an account the owner's own machines read and post with write this? Known for a watched pull request (lib/watchedPrValidators). */
+export const isReaderAuthor = (author: WakeAuthor, readers: WakeRow["readers"]): boolean => (readers ?? []).some((r) => isOwnerAuthor(author, { login: r.login, githubId: r.id }));
+
 /**
  * May this comment or review wake the pull request's shepherd?
  *
@@ -97,17 +102,39 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
  */
 export async function mayWakeShepherd(
   ctx: Ctx,
-  pr: Doc<"pull_requests">,
+  pr: WakeRow,
   author: WakeAuthor,
   association: string | null | undefined,
 ): Promise<boolean> {
   if (!humanNotAuthor(author, pr.author_github_username)) return false;
 
   const owner = await shepherdOwner(ctx, pr);
-  if (isOwnerAuthor(author, owner)) return false;
-  if (owner && !isLinked(owner)) {
-    const teammate = await teamMemberOf(ctx, pr, author!);
-    return !!teammate && (await hasSignedIn(ctx, teammate));
+  if (isOwnerAuthor(author, owner) || isReaderAuthor(author, pr.readers)) return false;
+  // A pull request the owner's own machine reads has no team, and names the accounts that machine posts with: there GitHub's own word, the association, makes a role.
+  const teammate = async () => (pr.team_id != null ? await teamMemberOf(ctx, pr as WakeRow & { team_id: NonNullable<WakeRow["team_id"]> }, author!) : null);
+  if (owner && !isLinked(owner) && !pr.readers?.length) {
+    const member = await teammate();
+    return !!member && (await hasSignedIn(ctx, member));
   }
-  return hasRole(association) || !!(await teamMemberOf(ctx, pr, author!));
+  return hasRole(association) || !!(await teammate());
+}
+
+/**
+ * May this comment, written in codecast, wake the pull request's shepherd?
+ *
+ * A person's own words only: a session posts through `cast pr comment`, which
+ * marks the row `author_kind: "agent"`. The writer is known by their codecast
+ * account, so no GitHub role is asked: they must be able to open the pull
+ * request (a member of its team), and must be neither the session's owner nor
+ * the pull request's author, who does not wake it from GitHub either. A note in
+ * a review not yet sent has not been said.
+ */
+export async function codecastCommentMayWake(ctx: Ctx, pr: Doc<"pull_requests">, comment: Doc<"review_comments">): Promise<boolean> {
+  if (!comment.codecast_origin || comment.pending_review || comment.author_kind === "agent") return false;
+  if (!comment.author_user_id || !comment.content.trim() || !pr.shepherd_conversation_id) return false;
+  const conversation: any = await ctx.db.get(pr.shepherd_conversation_id);
+  if (!conversation || String(conversation.user_id) === String(comment.author_user_id)) return false;
+  const writer: any = await ctx.db.get(comment.author_user_id);
+  if (!writer || same(writer.github_username, pr.author_github_username)) return false;
+  return await canAccessPullRequest(ctx as any, writer._id, pr);
 }

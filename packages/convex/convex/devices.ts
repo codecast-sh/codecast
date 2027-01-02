@@ -982,6 +982,8 @@ export const listDevices = query({
         // Git-plane health + the device's public git key (grant-access flow).
         git_plane: d.git_plane ?? undefined,
         git_pubkey: d.git_pubkey ?? undefined,
+        // What its gh says (lib/watchedMachines): it may name a private repository, so only this owner-only list carries it.
+        gh_watch: d.gh_watch ?? undefined,
         // A cloud host's readiness and its laptop's report: each changes only when its content does.
         host_readiness: d.host_readiness ?? undefined,
         cloud_host: d.cloud_host ?? undefined,

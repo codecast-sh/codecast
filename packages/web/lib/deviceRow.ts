@@ -87,6 +87,8 @@ export type Device = {
   }>;
   /** The device's PUBLIC git key — pasteable into GitHub to grant repo access. */
   git_pubkey?: string;
+  /** What this machine's gh says of the pull requests it watches without the App (devices.listDevices, owner-only): signed out, or no access to these repositories. */
+  gh_watch?: import("@codecast/shared/contracts/watchedPr").GhWatch;
   /** The loop freeze budget for this machine: blocked ms in the last hour, the
    * worst single freeze, and the stacks it was in (devices.listDevices). */
   loop_freeze_1h_ms?: number;

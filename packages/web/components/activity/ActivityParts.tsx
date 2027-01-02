@@ -61,6 +61,8 @@ export function PrChip({ pr, withTitle = false }: { pr: ActivityPr; withTitle?: 
   );
   const title = `${pr.repository} #${pr.number}${pr.title ? ` · ${pr.title}` : ""} · ${pr.label}`;
   const tone = TONE_OF_ACCENT[pr.accent];
+  // One a person's own machine watches has no page here: it opens GitHub, in a new tab (lib/watchedPrLink).
+  if (pr.href?.startsWith("https://")) return <a href={pr.href} target="_blank" rel="noopener noreferrer" data-activity-outcome="pr" data-pr-state={pr.label} title={title} onClick={stop} className={chip(tone)}>{body}</a>;
   return pr.href ? (
     <Link href={pr.href} data-activity-outcome="pr" data-pr-state={pr.label} title={title} onClick={stop} className={chip(tone)}>{body}</Link>
   ) : (

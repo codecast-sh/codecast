@@ -178,6 +178,19 @@ const CASES: Record<string, (w: World) => Promise<void>> = {
     await w.t.run((ctx: any) => ctx.db.insert("pull_requests", { team_id: team, github_pr_id: 1, repository: "o/r", number: 7, title: "A pull request", body: "b", state: "open", linked_session_ids: [w.hidden, w.open], created_at: 1, updated_at: 1 }));
     await w.leavesOut("/cli/pr/show", { repository: "o/r", number: 7 }, { hidden: HIDDEN, open: OPEN });
   },
+  "/cli/pr/watch": async (w) => {
+    // A pull request the person's own machine watches: its row names the session that shepherds it, by short id.
+    await w.t.run(async (ctx: any) => {
+      for (const [number, c] of [[7, w.hidden], [8, w.open]] as const) await ctx.db.insert("watched_pull_requests", { user_id: w.ana, workspace: `user:${w.ana}`, repository: "o/r", number, title: `Watched ${number}`, state: "open", created_at: 1, updated_at: 1, read_at: 1, looked_at: 1, shepherd_enabled: true, shepherd_conversation_id: c });
+    });
+    const [hidden, open] = [await shortIdOf(w, w.hidden), await shortIdOf(w, w.open)];
+    const status = (number: number, session?: string) => w.call("/cli/pr/watch", { action: "status", repository: "o/r", number }, session);
+    expect((await status(7, "sess-agent")).text).not.toContain(hidden);
+    expect((await status(8, "sess-agent")).text).toContain(open);
+    expect((await status(7)).text).toContain(hidden);
+    // A session without memory is told of none.
+    expect((await status(8, "sess-quiet")).text).not.toContain(open);
+  },
   "/cli/work/context": async (w) => {
     await linkedTask(w);
     await w.leavesOut("/cli/work/context", { short_id: "ct-9" }, { hidden: HIDDEN, open: OPEN });
