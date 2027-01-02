@@ -24,6 +24,9 @@ import "./changeTrack.css";
 /** Cards a column opens with. Each press doubles them. */
 const SLICE = 8;
 
+/** The machine of a `folder · machine` place. The card's title has the folder or branch already, and a column has no room for both. */
+const machineOf = (where: string): string => where.split(" · ").at(-1)!;
+
 const Card = memo(function Card({ change, reading, away, now }: { change: RepoChange; reading: boolean; away: boolean; now: number }) {
   const t = useT();
   const locale = useLocale();
@@ -42,7 +45,7 @@ const Card = memo(function Card({ change, reading, away, now }: { change: RepoCh
       </p>
       <p className="ctk-meta">
         {word ? <HoverCard card={<Journey change={change} />} side="bottom" align="start" className="w-[340px] p-0" triggerClassName="ctk-word">{word}</HoverCard> : null}
-        <span className="ctk-from"><Writers change={change} title={title} />{!change.writers.length && change.where ? <span className="chl-place" title={change.where}>{change.where}</span> : null}</span>
+        <span className="ctk-from"><Writers change={change} title={title} />{!change.writers.length && change.where ? <span className="chl-place" title={change.where}>{machineOf(change.where)}</span> : null}</span>
         {at ? <time dateTime={new Date(at).toISOString()}>{formatRelativeTimeFor(at, now, locale)}</time> : null}
       </p>
     </li>
