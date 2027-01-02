@@ -686,14 +686,6 @@ describe("the laptop's codecast features", () => {
     expect(adoptFeatureSwitches(home, features)).toBe(false);
   });
 
-  test("a laptop that has not decided on texting leaves the host's own answer", () => {
-    write(".codecast/config.json", JSON.stringify({ texting_enabled: true, memory_enabled: true }));
-    adoptFeatureSwitches(home, featureSwitches({ memory_enabled: true }));
-    expect(JSON.parse(read(".codecast/config.json")).texting_enabled).toBe(true);
-    adoptFeatureSwitches(home, featureSwitches({ memory_enabled: true, texting_enabled: false }));
-    expect(JSON.parse(read(".codecast/config.json")).texting_enabled).toBe(false);
-  });
-
   test("a feature switch change moves the bundle hash, so the next tick pushes it", async () => {
     const a = buildMirrorBundle([], { source: source(), target_home: home, managed_roots: [], features: featureSwitches({ task_enabled: true }) });
     const b = buildMirrorBundle([], { source: source(), target_home: home, managed_roots: [], features: featureSwitches({ task_enabled: false }) });

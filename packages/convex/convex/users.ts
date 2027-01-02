@@ -755,8 +755,7 @@ export const daemonHeartbeat = mutation({
       // Feature-gated agent snippets this user's teams make available (chat,
       // calls). The daemon reconciles its installed snippets to this on every
       // beat, so a team flipping a feature reaches offline machines when they
-      // wake — no pushed command to miss. Texting follows the person's phone
-      // instead: paired, and not opted out with STOP.
+      // wake — no pushed command to miss. Texting follows the person's paired phone instead.
       snippet_availability: { ...gatedSnippetAvailability(teams), texting: !!(await textablePhoneLink(ctx, auth.userId)) } as Record<string, boolean>,
       // Live replies are on for any of the user's teams, so the daemon knows
       // whether to install the MessageDisplay hook and push at all. Each push
