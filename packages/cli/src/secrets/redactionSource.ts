@@ -9,7 +9,8 @@
 // /cli/vault/redaction-version, a cheap query, and fetches
 // /cli/vault/redaction-digests only when the version moved: salted digests that
 // find a value in a text and do not contain it, since every agent on this
-// machine can send the same request. A server without that route is asked for
+// machine can send the same request. They come in pages, and count only once
+// every page is here. A server without that route is asked for
 // the values themselves, which live in this closure and nowhere else. Nothing
 // here logs, persists or throws a value, and log lines name counts and HTTP
 // statuses.
@@ -19,7 +20,7 @@
 import * as fs from "node:fs";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readHookToken } from "../hookIdentity.js";
-import type { DigestFeed, DigestMatcher } from "../digestMatcher.js";
+import type { DigestFeed, DigestList } from "../digestMatcher.js";
 import type { KnownValue } from "../knownValueRedaction.js";
 import { hookPortFile } from "../loopbackIdentity.js";
 
@@ -55,7 +56,7 @@ export type VaultRedactionDeps = {
 export type VaultRedactionSource = {
   /** The values, from a server too old to send digests; else empty. */
   values: () => KnownValue[];
-  digests: () => DigestMatcher | null;
+  digests: () => DigestList | null;
   /**
    * Resolves true when the held set changed, after a poll that started no
    * earlier than this call. A call made while a poll runs waits for one more
@@ -86,11 +87,28 @@ const VERSION_TIMEOUT_MS = 20_000;
 // has taken 30 s. Aborting sooner never records the version, so every tick
 // asks again and the server does the whole decrypt each minute for nothing.
 const VALUES_TIMEOUT_MS = 120_000;
+type Page = DigestFeed & { version?: string; next?: string | null };
+
+/**
+ * Every page of the digests, each asked for where the one before it ends, or
+ * nothing: a list short of a page must never stand for the whole. A server
+ * from before the pages sends the whole list and no `next`.
+ */
+async function readPages(ask: (from?: string) => Promise<Page>): Promise<Page[]> {
+  const pages: Page[] = [];
+  for (let from: string | undefined; ; ) {
+    const page = await ask(from);
+    if (page.next === undefined) return [page];
+    pages.push(page);
+    if (page.next === null) return pages;
+    from = page.next;
+  }
+}
 
 export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSource {
   const doFetch = deps.fetch ?? fetch;
   let held: KnownValue[] = [];
-  let digests: DigestMatcher | null = null;
+  let digests: DigestList | null = null;
   let version: string | null = null;
   let settled = false;
   let lastError: string | null = null;
@@ -98,11 +116,11 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
   let inflight: Promise<boolean> | null = null;
   let queued: Promise<boolean> | null = null;
 
-  const post = async (siteUrl: string, apiToken: string, urlPath: string, timeoutMs = VERSION_TIMEOUT_MS): Promise<any> => {
+  const post = async (siteUrl: string, apiToken: string, urlPath: string, timeoutMs = VERSION_TIMEOUT_MS, more = {}): Promise<any> => {
     const res = await doFetch(`${siteUrl}${urlPath}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: apiToken }),
+      body: JSON.stringify({ api_token: apiToken, ...more }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status === 401 || res.status === 403) throw new Refused();
@@ -131,18 +149,21 @@ export function vaultRedactionSource(deps: VaultRedactionDeps): VaultRedactionSo
     try {
       const { version: current } = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-version");
       if (version !== null && current === version) return false;
-      const sent = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-digests", VALUES_TIMEOUT_MS).catch((e) => {
+      const began = Date.now();
+      const sent = await readPages((from) => post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-digests", VALUES_TIMEOUT_MS, { pages: true, from })).catch((e) => {
         if (e instanceof NoVault) return null;
         throw e;
       });
       if (sent) {
-        const { DigestMatcher } = await import("../digestMatcher.js");
-        digests = await DigestMatcher.inPieces(sent as DigestFeed);
+        const read = Date.now() - began;
+        const { digestPages } = await import("../digestMatcher.js");
+        digests = await digestPages(sent);
         held = [];
-        version = String(sent.version ?? current);
+        // The first page's: a change after it moves the server's past this one, and the next poll reads again.
+        version = String(sent[0]!.version ?? current);
         settled = true;
         lastError = null;
-        deps.log?.(`[VAULT-REDACTION] digests of ${digests.size} values from ${digests.names.length} secrets`);
+        deps.log?.(`[VAULT-REDACTION] digests of ${digests.size} values from ${digests.names.length} secrets, in ${sent.length} page${sent.length === 1 ? "" : "s"}, read in ${(read / 1000).toFixed(1)} s`);
         return true;
       }
       const got = await post(ep.siteUrl, ep.apiToken, "/cli/vault/redaction-values", VALUES_TIMEOUT_MS);
