@@ -120,3 +120,23 @@ test("a worker its lead's stash rides along with stays out too", async () => {
   const feed: any = await t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, mine_only: true, limit: 200, inbox_cards: true });
   expect(titles(feed)).toEqual(["lead"]);
 });
+
+test("the live and hibernated filters, and live_only, read each row's own live session", async () => {
+  const t = await seed();
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const rows = await ctx.db.query("conversations").collect();
+    const beat = (title: string, agent_status: string) => {
+      const c = rows.find((r) => r.title === title)!;
+      return ctx.db.insert("managed_sessions", { session_id: title, user_id: c.user_id, conversation_id: c._id, pid: 1, started_at: now, last_heartbeat: now, agent_status, agent_status_updated_at: now } as any);
+    };
+    await beat("lead", "working");
+    await beat("reviewer", "hibernated");
+  });
+  const feed = (args: Record<string, unknown>) => t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, mine_only: true, limit: 200, ...args });
+  expect(titles(await feed({ state: "live" }))).toEqual(["lead"]);
+  expect(titles(await feed({ live_only: true }))).toEqual(["lead"]);
+  expect(titles(await feed({ state: "hibernated" }))).toEqual(["reviewer"]);
+  const all: any = await feed({});
+  expect(all.conversations.filter((c: any) => c.is_live).map((c: any) => c.title)).toEqual(["lead"]);
+});
