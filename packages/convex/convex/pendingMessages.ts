@@ -1097,7 +1097,7 @@ export async function performSessionSend(
   // land there (`exact`), whether it speaks as its own log or as the ordinary
   // session that started it.
   const successor = named && ownSender && !args.target && !args.direct && !args.raw && !args.exact && !isWorkflowRunLog(ownSender)
-    ? await successorSeatOf(ctx, named) : null;
+    ? await successorSeatOf(ctx, named, ownSender) : null;
   const forwarded = !!successor && String(successor._id) !== String(ownSender._id) && !(await briefedByRun(ctx, ownSender, named));
   const target = forwarded ? successor : named;
   const roleTarget = namedRole || forwarded;
@@ -1258,7 +1258,7 @@ export async function performSessionSend(
   const human = !fromRef && !args.raw && !args.automated;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
-    parentReport: senderConversation && !args.raw && !args.direct && await leads(ctx, target, senderConversation)
+    parentReport: senderConversation && !args.raw && !args.direct && await leads(ctx, target, senderConversation, true)
       ? { worker: senderConversation._id, request: senderConversation.worker_request_id, done: args.intent === "done" }
       : undefined,
     parentRequest: !!senderConversation && !args.raw && !args.direct && (args.intent ?? "request") === "request" &&

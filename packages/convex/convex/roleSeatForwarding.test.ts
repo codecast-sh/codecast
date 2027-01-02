@@ -14,6 +14,8 @@
 //   chat     an agent's mention of the old seat, and its answer to one the old
 //            seat made, go to the current seat
 //   person   what a person writes to the old session stays there
+//   revived  once they bring it back, so does what comes of its new work: its new workers' reports, and answers
+//            to what it asked since
 //   as today a flow run's brief to its subject, a retired role, a role with no session, a seat back in place, and
 //            a sender that could not reach the old session
 // Run: bun test convex/roleSeatForwarding.test.ts
@@ -76,19 +78,31 @@ async function world() {
     (await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", id)).collect()).filter((m: any) => m.content.includes(text)));
   // What the worker's daemon and transcript report as it ends a turn, then the check that tells its lead.
   let turns = 0;
-  const settle = async (line: string): Promise<any> => {
+  const settle = async (line: string, id: any = seed.worker): Promise<any> => {
     const at = now + ++turns;
     const agent_status = "done", message_count = 12 + turns * 5;
     await t.run(async (ctx: any) => {
       // Its queue is drained: whatever it was sent, it has read.
-      for (const m of await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", seed.worker)).collect()) await ctx.db.patch(m._id, { status: "delivered" });
-      await ctx.db.patch(seed.worker, { has_pending_messages: false, message_count, thread_state: line, thread_state_status: "done", thread_state_at: at, thread_state_msg_count: message_count });
-      const row = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", seed.worker)).first();
+      for (const m of await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", id)).collect()) await ctx.db.patch(m._id, { status: "delivered" });
+      await ctx.db.patch(id, { has_pending_messages: false, message_count, thread_state: line, thread_state_status: "done", thread_state_at: at, thread_state_msg_count: message_count });
+      const row = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", id)).first();
       if (row) await ctx.db.patch(row._id, { agent_status, agent_status_updated_at: at });
-      else await ctx.db.insert("managed_sessions", { session_id: "sess-jxworkr", conversation_id: seed.worker, user_id: seed.ashot, pid: 1, started_at: now, last_heartbeat: now, agent_status, agent_status_updated_at: at });
+      else await ctx.db.insert("managed_sessions", { session_id: (await ctx.db.get(id)).session_id, conversation_id: id, user_id: seed.ashot, pid: 1, started_at: now, last_heartbeat: now, agent_status, agent_status_updated_at: at });
     });
-    return t.mutation(anyApi.workerSettle.tellParent, { conversation_id: seed.worker, status_ts: at });
+    return t.mutation(anyApi.workerSettle.tellParent, { conversation_id: id, status_ts: at });
   };
+  // A person writes to the retired session and it is back at work, some time after its seat moved.
+  const revive = async (id: any = seed.seat) => {
+    await Bun.sleep(5);
+    await send(String(id), { from: undefined, body: "pick this up again" });
+    await t.run((ctx: any) => ctx.db.patch(id, { inbox_killed_at: undefined, status: "active" }));
+    await Bun.sleep(5);
+  };
+  // A worker `parent` starts now.
+  const hire = (short: string, parent: any = seed.seat): Promise<any> => t.run(async (ctx: any) => {
+    const { _id, _creationTime, ...row } = await ctx.db.get(seed.worker);
+    return ctx.db.insert("conversations", { ...row, session_id: `sess-${short}`, short_id: short, title: `Session ${short}`, parent_conversation_id: parent, spawned_by_conversation_id: parent });
+  });
   // The seat goes to a teammate's session, as when they adopt one of their own for the role.
   const adoptMates = async () => {
     await t.mutation(anyApi.orgRoles.adopt, { api_token: MATE_TOKEN, role_id, session: "jxmates" });
@@ -98,7 +112,7 @@ async function world() {
   // A line an agent session posts in #eng.
   const post = (content: string, extra: Record<string, unknown> = {}): Promise<any> =>
     t.mutation(anyApi.chat.sendMessage, { api_token: TOKEN, channel_id: seed.channel, content, origin: "agent", origin_session_id: "jxsendr", ...extra });
-  return { t, now, seed, role_id, asAshot, get, restart, adopt, done, adoptMates, handoff, send, post, queuedIn, settle };
+  return { t, now, seed, role_id, asAshot, get, restart, adopt, done, adoptMates, handoff, send, post, queuedIn, settle, revive, hire };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -445,6 +459,161 @@ test("what a person types to the old session is delivered there, from every comp
   expect(await w.queuedIn(conversation_id, "person: ")).toHaveLength(3);
   expect(await w.queuedIn(seat, "person: ")).toEqual([]);
   expect((await w.get(conversation_id)).inbox_killed_at).toBeUndefined();
+});
+
+describe("an earlier seat a person brought back keeps what it started since", () => {
+  const revived = async () => {
+    const w = await world();
+    const seat = await w.restart();
+    await w.revive();
+    return { w, old: w.seed.seat, seat };
+  };
+  const where = async (w: World, receipt: any) => String((await w.get(receipt.message_id)).conversation_id);
+
+  test("its new worker's settle and worktree note, while an older worker's go to the current seat", async () => {
+    const { w, old, seat } = await revived();
+    const hand = await w.hire("jxnewwk");
+    expect(await w.settle("Licence found", hand)).toEqual({ told: 1 });
+    await w.t.mutation(anyApi.subagentFleet.reportMergeBack, { api_token: TOKEN, conversation_id: hand, state: "conflict", files: ["src/licence.ts"] });
+    for (const text of ["Licence found", "src/licence.ts"]) {
+      expect(await w.queuedIn(old, text)).toHaveLength(1);
+      expect(await w.queuedIn(seat, text)).toEqual([]);
+    }
+    expect((await w.queuedIn(old, "Licence found"))[0].content).not.toContain("earlier session of your role");
+    expect(await w.settle("Keys audited")).toEqual({ told: 1 });
+    expect(await w.queuedIn(seat, "Keys audited")).toHaveLength(1);
+    expect(await w.queuedIn(old, "Keys audited")).toEqual([]);
+  });
+
+  test("a settle tells each of two workers' leads of its own worker only", async () => {
+    const { w, old, seat } = await revived();
+    const hand = await w.hire("jxnewwk");
+    const ready = (id: any, line: string) => w.t.run(async (ctx: any) => {
+      const row = await ctx.db.get(id);
+      await ctx.db.patch(id, { thread_state: line, thread_state_status: "done", thread_state_at: w.now, thread_state_msg_count: row.message_count });
+      await ctx.db.insert("managed_sessions", { session_id: row.session_id, conversation_id: id, user_id: row.user_id, pid: 2, started_at: w.now, last_heartbeat: w.now, agent_status: "done", agent_status_updated_at: w.now });
+    });
+    await ready(w.seed.worker, "Keys audited");
+    await w.settle("Licence found", hand);
+    expect(await w.queuedIn(old, "jxworkr")).toEqual([]);
+    await w.settle("Keys audited");
+    expect(await w.queuedIn(seat, "jxworkr")).toHaveLength(1);
+    expect(await w.queuedIn(seat, "jxnewwk")).toEqual([]);
+  });
+
+  test("its new worker's own report, which counts as one", async () => {
+    const { w, old } = await revived();
+    const hand = await w.hire("jxnewwk");
+    const receipt = await w.send("jxseat1", { from: "jxnewwk", body: "licence found", intent: "done" });
+    expect(await where(w, receipt)).toBe(String(old));
+    expect(receipt.sent_to_short_id).toBeUndefined();
+    expect((await w.get(hand)).worker_return).toBe("done");
+    expect((await w.settle("Licence found", hand)).told).toBe(0);
+  });
+
+  test("its new worker is not the current seat's: no restart without --wake, and its send there is no report", async () => {
+    const { w, seat } = await revived();
+    const hand = await w.hire("jxnewwk");
+    await w.send(seat, { from: "jxnewwk", body: "fyi", intent: "done" });
+    expect((await w.get(hand)).worker_return).toBeUndefined();
+    await w.t.run((ctx: any) => ctx.db.patch(hand, { inbox_killed_at: Date.now() }));
+    await expect(w.send("jxnewwk", { from: seat, wake: false })).rejects.toThrow(/was killed/);
+    expect((await w.send("jxnewwk", { from: "jxseat1", wake: false })).message_id).toBeTruthy();
+  });
+
+  test("an older worker it gives new work reports that to it, and the seat's next request goes back to the seat", async () => {
+    const { w, old, seat } = await revived();
+    await w.send("jxworkr", { from: "jxseat1", body: "find the licence" });
+    expect(await w.settle("Licence found")).toEqual({ told: 1 });
+    expect(await w.queuedIn(old, "Licence found")).toHaveLength(1);
+    await w.send("jxworkr", { from: seat, body: "now rotate the keys" });
+    expect(await w.settle("Both keys rotated")).toEqual({ told: 1 });
+    expect(await w.queuedIn(seat, "Both keys rotated")).toHaveLength(1);
+    expect(await w.queuedIn(old, "Both keys rotated")).toEqual([]);
+  });
+
+  test("the answer to what it asked another session, but not that of one it asked before", async () => {
+    const w = await world();
+    await w.send("jxspare", { from: "jxseat1", body: "which vault?" });
+    const seat = await w.restart();
+    await w.revive();
+    await w.send("jxsendr", { from: "jxseat1", body: "where is the licence?" });
+    expect(await where(w, await w.send("jxseat1", { body: "in the vault" }))).toBe(String(w.seed.seat));
+    expect(await where(w, await w.send("jxseat1", { from: "jxspare", body: "the main one" }))).toBe(seat);
+  });
+
+  test("whatever is edited on its retired anchor later", async () => {
+    const { w, old } = await revived();
+    const hand = await w.hire("jxnewwk");
+    await w.t.run(async (ctx: any) => {
+      const anchor = await ctx.db.query("anchors").withIndex("by_conversation", (q: any) => q.eq("conversation_id", old)).first();
+      await ctx.db.patch(anchor._id, { clean_chat: true, updated_at: Date.now() + 60_000 });
+    });
+    await w.settle("Licence found", hand);
+    expect(await w.queuedIn(old, "Licence found")).toHaveLength(1);
+  });
+
+  test("when it was seated by mistake and given up, or its anchor was taken down by hand", async () => {
+    const w = await world();
+    await w.adopt("jxspare");
+    const seat = await w.adopt("jxsendr");
+    await w.revive(w.seed.spare);
+    const hand = await w.hire("jxnewwk", w.seed.spare);
+    await w.settle("Licence found", hand);
+    expect(await w.queuedIn(w.seed.spare, "Licence found")).toHaveLength(1);
+    expect(await w.queuedIn(seat, "Licence found")).toEqual([]);
+
+    const v = await world();
+    const anchor_id = (await v.get(v.role_id)).anchor_id;
+    await v.t.mutation(anyApi.anchors.decommissionAnchor, { api_token: TOKEN, anchor_id });
+    await v.t.run((ctx: any) => ctx.db.patch(v.seed.seat, { standing_role_id: undefined, anchor_id: undefined }));
+    await v.t.mutation(anyApi.orgRoles.provision, { api_token: TOKEN, role_id: v.role_id, adopt_conversation_id: String(v.seed.spare) });
+    await v.revive();
+    await v.settle("Licence found", await v.hire("jxnewwk"));
+    expect(await v.queuedIn(v.seed.seat, "Licence found")).toHaveLength(1);
+    expect(await where(v, await v.send("jxseat1"))).toBe(String(v.seed.spare));
+  });
+
+  test("counted from its last time in the seat, not an earlier one", async () => {
+    const w = await world();
+    await w.adopt("jxspare");
+    await w.adopt("jxseat1");
+    await Bun.sleep(5);
+    const hand = await w.hire("jxnewwk");
+    await Bun.sleep(5);
+    // Down without a row in the org log.
+    await w.t.mutation(anyApi.anchors.decommissionAnchor, { api_token: TOKEN, anchor_id: (await w.get(w.role_id)).anchor_id });
+    await w.t.run((ctx: any) => ctx.db.patch(w.seed.seat, { standing_role_id: undefined, anchor_id: undefined }));
+    await w.t.mutation(anyApi.orgRoles.provision, { api_token: TOKEN, role_id: w.role_id, adopt_conversation_id: String(w.seed.sender) });
+    await w.settle("Licence found", hand);
+    expect(await w.queuedIn(w.seed.sender, "Licence found")).toHaveLength(1);
+  });
+
+  for (const named of ["", "@jxseat1 "]) test(`a chat answer to its mention${named && ", naming it too"}, once`, async () => {
+    const { w, old, seat } = await revived();
+    const ask = await w.post("@jxsendr where is the licence?", { origin_session_id: "jxseat1" });
+    const answer = await w.post(`${named}use the vault`, { thread_root_id: ask.message_id });
+    expect(answer.session_relay).toMatchObject({ delivered: true, conversation_id: String(old) });
+    expect(answer.session_relay.sent_to_short_id).toBeUndefined();
+    expect(await w.queuedIn(old, "use the vault")).toHaveLength(1);
+    expect(await w.queuedIn(seat, "use the vault")).toEqual([]);
+  });
+
+  test("a line naming it in a thread it started since, and the current seat's word there is not its answer", async () => {
+    const { w, old, seat } = await revived();
+    const root = await w.post("looking for the licence", { origin_session_id: "jxseat1" });
+    await w.post("@jxseat1 use the vault", { thread_root_id: root.message_id });
+    expect(await w.queuedIn(old, "use the vault")).toHaveLength(1);
+    expect(await w.queuedIn(seat, "use the vault")).toEqual([]);
+    const aside = await w.post("noted", { thread_root_id: root.message_id, origin_session_id: seat });
+    expect(aside.session_relay?.delivered ?? false).toBe(false);
+  });
+
+  test("a new thread naming it goes to the current seat", async () => {
+    const { w, seat } = await revived();
+    await w.post("@jxseat1 may I read the prod keys?");
+    expect(await w.queuedIn(seat, "prod keys")).toHaveLength(1);
+  });
 });
 
 describe("unchanged", () => {

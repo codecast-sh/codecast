@@ -29,38 +29,80 @@ export function pastSeatsFromLog(rows: LogRow[], currentId: string, fallbackPrev
   return [...seats.values()].sort((a, b) => (b.left_at ?? b.seated_at ?? 0) - (a.left_at ?? a.seated_at ?? 0));
 }
 
-// The session that speaks for a role now, when `conversation` is an earlier
-// seat of it; null for every other session, and when the role cannot be
-// reached (reachableRole). A seat's anchor keeps its session and its role once
-// decommissioned, so any number of restarts resolve in one step. Agents write
-// to the id they have in their threads and docs, and the message must not wake
-// the retired session to answer as the role (ct-122299). Only for a send from
-// an agent: what a person writes to the old session is meant for it.
-export async function successorSeatOf(ctx: any, conversation: any): Promise<any | null> {
+type StepDown = { seat: any; left_at: number };
+
+/** The role's current seat and when `conversation` stepped down, when that is
+ *  an earlier seat of a role; null for every other session, and when the role
+ *  cannot be reached (reachableRole). A seat's anchor keeps its session and its
+ *  role once decommissioned, so any number of restarts resolve in one step. */
+export async function stepDownOf(ctx: any, conversation: any): Promise<StepDown | null> {
   if (conversation.standing_role_id) return null;
   const anchors: any[] = await ctx.db.query("anchors").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversation._id)).collect();
   const last = anchors.filter((a) => a.org_role_id).sort((a, b) => (b.updated_at ?? b.created_at) - (a.updated_at ?? a.created_at))[0];
-  const standing = last ? (await reachableRole(ctx, last.org_role_id))?.standing : null;
-  return standing && String(standing._id) !== String(conversation._id) ? standing : null;
+  const seat = last ? (await reachableRole(ctx, last.org_role_id))?.standing : null;
+  if (!seat || String(seat._id) === String(conversation._id)) return null;
+  // The org log's row for the move (reseatRole writes it with the move itself).
+  // A seat that went down without one (a retire later undone) has only its
+  // anchor's last edit, which is never earlier than the step down: what came
+  // after it is the session's own for certain, the rest stays the role's.
+  // So has one whose newest row is the one that seated it.
+  const id = String(conversation._id);
+  const moved: any = await ctx.db.query("org_changes").withIndex("by_subject", (q: any) => q.eq("subject.id", String(last.org_role_id))).order("desc")
+    .filter((q: any) => q.and(q.eq(q.field("kind"), "adopt"), q.or(q.eq(q.field("before.standing_session.conversation_id"), id), q.eq(q.field("after.standing_session.conversation_id"), id)))).first();
+  const left = moved?.before?.standing_session?.conversation_id === id ? moved.created_at : undefined;
+  return { seat, left_at: left ?? last.updated_at ?? last.created_at };
 }
 
-/** Whether `lead` is who `worker` reports to: the session that started it, or the seat that took over from that one. */
-export async function leads(ctx: any, lead: any, worker: any): Promise<boolean> {
+// Whether `old` started `worker`, or last gave it work, after it stepped down.
+// A person can bring a retired session back, and its new work is its own.
+async function workSince(ctx: any, old: any, worker: any, leftAt: number): Promise<boolean> {
+  if (![worker.parent_conversation_id, worker.spawned_by_conversation_id].some((id) => id != null && String(id) === String(old._id))) return false;
+  const asked = worker.worker_request_id ? await ctx.db.get(worker.worker_request_id) : null;
+  return asked ? String(asked.from_conversation_id) === String(old._id) && asked.created_at > leftAt : worker._creationTime > leftAt;
+}
+
+// Whether `old` wrote to `writer`, or in the chat thread under `root`, after it stepped down.
+async function spokeSince(ctx: any, old: any, writer: any, root: any, leftAt: number): Promise<boolean> {
+  const sent = writer && await ctx.db.query("pending_messages").withIndex("by_from_conversation", (q: any) => q.eq("from_conversation_id", old._id).eq("conversation_id", writer._id)).order("desc").first();
+  if (sent && sent.created_at > leftAt) return true;
+  if (!root) return false;
+  if (root.origin_session_id === String(old._id) && root.created_at > leftAt) return true;
+  return !!(await ctx.db.query("chat_messages").withIndex("by_thread_created", (q: any) => q.eq("thread_root_id", root._id).gt("created_at", leftAt))
+    .filter((q: any) => q.eq(q.field("origin_session_id"), String(old._id))).first());
+}
+
+// The session that speaks for a role now, when `writer` (a session) addresses
+// an earlier seat of it; null when the line is for `conversation` itself.
+// Agents write to the id they have in their threads and docs, and the message
+// must not wake the retired session to answer as the role (ct-122299). Only
+// for a send from an agent: what a person writes to the old session is meant
+// for it, and so is an answer to what that session started or said since
+// (`root`: the chat thread the line is in).
+export async function successorSeatOf(ctx: any, conversation: any, writer: any, root?: any): Promise<any | null> {
+  const past = await stepDownOf(ctx, conversation);
+  if (!past || (writer && await workSince(ctx, conversation, writer, past.left_at)) || await spokeSince(ctx, conversation, writer, root, past.left_at)) return null;
+  return past.seat;
+}
+
+/** Whether `lead` leads `worker`: the session that started it, or the seat that took over from that one since.
+ *  With `reports`, whether that seat also hears of its present work, which the earlier one may have asked for. */
+export async function leads(ctx: any, lead: any, worker: any, reports = false): Promise<boolean> {
   if (!worker.parent_conversation_id) return false;
   if (String(worker.parent_conversation_id) === String(lead._id)) return true;
   const parent = lead.standing_role_id ? await ctx.db.get(worker.parent_conversation_id) : null;
-  return !!parent && String((await successorSeatOf(ctx, parent))?._id) === String(lead._id);
+  const past = parent && await stepDownOf(ctx, parent);
+  return !!past && String(past.seat._id) === String(lead._id) && worker._creationTime <= past.left_at && !(reports && await workSince(ctx, parent, worker, past.left_at));
 }
 
 /** The current seat that reads what codecast reports of `worker` in place of
  *  its lead `parent`, or null when that stays with `parent`. A seat can move to
  *  a session another person runs, and a report carries the worker's title,
- *  state and files, so it goes only to a person who can read the worker. */
-export async function seatHearingOf(ctx: any, parent: any, worker: any): Promise<any | null> {
-  const seat = await successorSeatOf(ctx, parent);
-  if (!seat) return null;
-  const reads = String(seat.user_id) === String(worker.user_id) || (await checkConversationAccess(ctx, seat.user_id, worker)) !== "denied";
-  return reads ? seat : null;
+ *  state and files, so it goes only to a person who can read the worker.
+ *  `past` is `parent`'s stepDownOf. */
+export async function seatHearingOf(ctx: any, parent: any, worker: any, past: StepDown | null): Promise<any | null> {
+  if (!past || await workSince(ctx, parent, worker, past.left_at)) return null;
+  const reads = String(past.seat.user_id) === String(worker.user_id) || (await checkConversationAccess(ctx, past.seat.user_id, worker)) !== "denied";
+  return reads ? past.seat : null;
 }
 
 // Whether `sender` is the session a live run speaks as and `target` the one it

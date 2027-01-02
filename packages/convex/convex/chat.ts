@@ -3814,7 +3814,7 @@ async function maybeRelayToOriginSession(
   if (!conversation) return no("session_not_found");
   if (conversation.inbox_killed_at && (participant || root.bound_session_id === String(conversation._id))) return no("session_ended");
   const asked = conversation;
-  const seat = mentionReply ? await seatForAgentLine(ctx, opts.channel, asked, opts.message.origin_session_id) : null;
+  const seat = mentionReply ? await seatForAgentLine(ctx, opts.channel, asked, opts.message.origin_session_id, root) : null;
   if (seat) conversation = seat;
   const sentTo = seat ? await distinctShortRef(ctx, asked) : undefined;
   // Done refuses the session that would hear this: an earlier seat's Done says nothing of the role's current one.
@@ -3925,10 +3925,16 @@ async function maybeRelayToOriginSession(
   };
 }
 
+const sessionRow = async (ctx: ReadCtx, ref: string | null | undefined): Promise<Doc<"conversations"> | null> => {
+  const id = ref ? ctx.db.normalizeId("conversations", ref) : null;
+  return id ? await ctx.db.get(id) : null;
+};
+
 // Where an agent's line for `conversation` goes when that is an earlier seat of
 // a role: the role's current seat, as `cast send` does (successorSeatOf). Null
-// when it goes to `conversation` itself: any other session, a line the current
-// seat wrote to its predecessor, and a seat whose person is not let into this
+// when it goes to `conversation` itself: any other session, an answer to what it
+// said or started since it stepped down, a line the current seat wrote to its
+// predecessor, and a seat whose person is not let into this
 // room, since the wake quotes it. A person's line is never asked about here:
 // what a person writes to a session is meant for that session.
 async function seatForAgentLine(
@@ -3936,8 +3942,9 @@ async function seatForAgentLine(
   channel: Doc<"chat_channels">,
   conversation: Doc<"conversations">,
   writtenBy: string | null | undefined,
+  root: Doc<"chat_messages"> | null,
 ): Promise<Doc<"conversations"> | null> {
-  const seat: Doc<"conversations"> | null = await successorSeatOf(ctx, conversation);
+  const seat: Doc<"conversations"> | null = await successorSeatOf(ctx, conversation, await sessionRow(ctx, writtenBy), root);
   if (!seat || String(seat._id) === writtenBy) return null;
   const letIn = String(seat.user_id) === String(conversation.user_id) || await canAccessChannel(ctx, seat.user_id, channel);
   return letIn ? seat : null;
@@ -4387,7 +4394,7 @@ export async function wakeMentionedParties(
   const reached = new Set<string>();
   for (const named of opts.sessions) {
     if (selfSession && String(named._id) === selfSession) continue;
-    const seat = personLine ? null : await seatForAgentLine(ctx, opts.channel, named, selfSession);
+    const seat = personLine ? null : await seatForAgentLine(ctx, opts.channel, named, selfSession, opts.root);
     const conversation = seat ?? named;
     const namedRef = seat ? await distinctShortRef(ctx, named) : null;
     if (seat && namedRef) {
@@ -4573,22 +4580,22 @@ async function mentioningSessionIn(
     .take(200);
   // A mention of an earlier seat was handed to the current one, so the
   // current one's answer to it goes back the same way.
-  const selfId = ctx.db.normalizeId("conversations", self);
-  const isSeat = !!selfId && !!(await ctx.db.get(selfId))?.standing_role_id;
-  const mine = new Map<string, boolean>([[self, true]]);
-  const namesSelf = async (id: string): Promise<boolean> => {
-    if (!mine.has(id)) {
-      const other = isSeat ? ctx.db.normalizeId("conversations", id) : null;
-      const row = other ? await ctx.db.get(other) : null;
-      mine.set(id, !!row && String((await successorSeatOf(ctx, row))?._id) === self);
+  const isSeat = !!(await sessionRow(ctx, self))?.standing_role_id;
+  const mine = new Map<string, boolean>();
+  const namesSelf = async (id: string, asker: string): Promise<boolean> => {
+    if (id === self) return true;
+    const key = `${id}|${asker}`;
+    if (!mine.has(key)) {
+      const named = isSeat ? await sessionRow(ctx, id) : null;
+      mine.set(key, !!named && String((await successorSeatOf(ctx, named, await sessionRow(ctx, asker), root))?._id) === self);
     }
-    return mine.get(id)!;
+    return mine.get(key)!;
   };
   for (const row of [...replies, root]) {
     if (row._id.toString() === message._id.toString() || row.deleted_at) continue;
     if (!row.origin_session_id || row.origin_session_id === self) continue;
     for (const m of mentionSessions(row.mentions as any)) {
-      if (await namesSelf(m.conversation_id)) return row.origin_session_id;
+      if (await namesSelf(m.conversation_id, row.origin_session_id)) return row.origin_session_id;
     }
   }
   return null;
