@@ -222,7 +222,7 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
     const existing = await ctx.db.get(pr.shepherd_task_id);
     if (existing) {
       if (existing.status !== "scheduled" && existing.status !== "running") return null;
-      await moveShepherdTask(ctx, existing, pr.shepherd_conversation_id);
+      await moveTrigger(ctx, existing, pr, pr.shepherd_conversation_id);
       return pr.shepherd_task_id;
     }
   }
@@ -243,6 +243,23 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
 
   await ctx.db.patch(pr._id, { shepherd_task_id: id });
   return id;
+}
+
+/**
+ * Move the trigger to the session that now shepherds its pull request. Its text was built for the session it leaves, so it is
+ * built again for the new one, with the reason of a wake still due. What another person's run reported stays behind.
+ */
+async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversationId: Id<"conversations">): Promise<void> {
+  if (String(task.originating_conversation_id) === String(conversationId)) return;
+  await moveShepherdTask(ctx, task, conversationId);
+  const moved = (await ctx.db.get(task._id)) as Doc<"agent_tasks">;
+  if (String(moved.originating_conversation_id) !== String(conversationId)) return;
+  const fresh = ((await getPullRequest(ctx, pr._id, ["merge", "checks"])) as PR | null) ?? pr;
+  const context = await gatherWakeContext(ctx, fresh, holdsUnread(fresh, task) ? fresh.shepherd_last_wake_at : undefined);
+  await patchTask(ctx, moved, {
+    prompt: buildWakePrompt({ pr: fresh, ...context, reason: (task.run_at != null && fresh.shepherd_last_wake_reason) || "bound" }),
+    ...(String(moved.user_id) !== String(task.user_id) ? { last_run_summary: undefined } : {}),
+  });
 }
 
 /** Stand the trigger down. Used when the PR ends and when a person turns it off. */

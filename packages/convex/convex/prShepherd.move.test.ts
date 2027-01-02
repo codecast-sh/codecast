@@ -1,0 +1,61 @@
+// A shepherd trigger that moves to another session starts over there: its text is built again for the new session's owner, and
+// what the last run reported stays with the session that ran it. Through the real functions, with a private home session.
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { api, internal } from "./_generated/api";
+import { hashToken } from "./apiTokens";
+import { TOKEN, world } from "./workQueue.testkit";
+
+const T = Date.UTC(2030, 0, 7, 12), MIN = 60_000;
+afterEach(() => setSystemTime());
+
+async function setup() {
+  setSystemTime(new Date(T));
+  const w = await world();
+  const home = await w.conv("movea01", { message_count: 3, is_private: true, team_id: w.team });
+  const ids = await w.t.run(async (ctx) => {
+    await ctx.db.patch(w.user, { github_username: "ada-gh" } as any);
+    const bob = await ctx.db.insert("users", { name: "Bob", github_username: "bob-gh" } as any);
+    await ctx.db.insert("team_memberships", { user_id: bob, team_id: w.team, role: "member", joined_at: 1 } as any);
+    await ctx.db.insert("api_tokens", { user_id: bob, token_hash: await hashToken("bob-token"), name: "b", created_at: T, last_used_at: T } as any);
+    const next = await ctx.db.insert("conversations", { user_id: bob, agent_type: "claude_code", session_id: "s-bob", short_id: "bobses1", title: "Bob", project_path: "/repo", started_at: T, updated_at: T, message_count: 3, status: "active", is_private: false, team_id: w.team } as any);
+    const own = await ctx.db.insert("tasks", { user_id: w.user, workspace: `user:${w.user}`, short_id: "ct-9001", title: "Plan the week", status: "open", priority: "medium", task_type: "task", source: "human", created_at: T, updated_at: T, attempt_count: 0, retry_count: 0, max_retries: 3 } as any);
+    const pr = await ctx.db.insert("pull_requests", {
+      team_id: w.team, github_pr_id: 1, repository: "open/repo", number: 1, title: "Change 1", body: "", state: "open", head_ref: "b1", base_ref: "main", head_sha: "abcdef1234567890",
+      author_github_username: "zed", linked_session_ids: [], task_ids: [own], files: [], commits: [], created_at: 1, updated_at: 1, shepherd_conversation_id: home, shepherd_enabled: true,
+    } as any);
+    await ctx.db.insert("review_comments", { pull_request_id: pr, repository: "open/repo", content: "please rename this", resolved: false, created_at: T, author_github_username: "carl", author_association: "MEMBER", github_comment_id: 9 } as any);
+    return { bob, next, pr };
+  });
+  const task = async () => { const p: any = await w.t.run((c) => c.db.get(ids.pr)); return (await w.t.run((c) => c.db.get(p.shepherd_task_id))) as any; };
+  await w.t.mutation(internal.prShepherd.wake, { pr_id: ids.pr, reason: "issue_comment_created" });
+  const asBob = w.t.withIdentity({ subject: `${ids.bob}|session` });
+  const move = () => asBob.mutation(api.prShepherd.setShepherd, { pr_id: ids.pr, conversation_id: ids.next, enabled: true });
+  return { ...w, ...ids, home, task, asBob, move };
+}
+
+test("moved with a wake still waiting: the new session gets that wake, built for its own owner", async () => {
+  const s = await setup();
+  const before = await s.task();
+  expect(before.prompt).toContain("Plan the week");
+  await s.move();
+  const after = await s.task();
+  expect([after.user_id, after.status, after.run_at]).toEqual([s.bob, "scheduled", before.run_at]);
+  expect(after.prompt).toContain("please rename this");
+  expect(after.prompt).not.toContain("Plan the week");
+});
+
+test("moved after a run: the text starts over and the run's report stays behind", async () => {
+  const s = await setup();
+  const t = await s.task();
+  const claim: any = await s.t.mutation(api.agentTasks.claimTask, { api_token: TOKEN, task_id: t._id, daemon_id: "d1", delivery_protocol: "claim-v1" });
+  setSystemTime(new Date(T + MIN));
+  await s.t.mutation(api.pendingMessages.sendMessageToSession, { api_token: TOKEN, conversation_id: s.home, origin: "scheduler", content: `<scheduled-task title="x" task-id="${t._id}">Look</scheduled-task>`, trigger_claim: { task_id: t._id, generation: claim.firing_generation, daemon_id: "d1" } });
+  expect(await s.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: t._id, daemon_id: "d1", firing_generation: claim.firing_generation, summary: "Renamed it" })).toBe(true);
+  expect((await s.task()).last_run_summary).toBe("Renamed it");
+  await s.move();
+  const seen: any = await s.asBob.query(api.agentTasks.webGet, { id: t._id });
+  expect(seen.prompt).toContain("open/repo PR #1");
+  expect(seen.prompt).not.toContain("Plan the week");
+  expect(seen.last_run_summary).toBeUndefined();
+  expect(seen.run_at).toBeUndefined();
+});
