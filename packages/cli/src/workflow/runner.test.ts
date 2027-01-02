@@ -1043,8 +1043,11 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   }, 30000);
 
   test("a reviewer whose Codex is refused its model goes on as Claude, and the station passes on its word", async () => {
-    pinned = { state: "done", status: "done" };
+    // It pins nothing until Claude has done the work: the last read.
+    pinned = { state: "", get status() { return inboxReads.length ? "" : "done"; } };
     inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, agent_type: "codex", blocked_on: "error", session_error: "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account. model_not_found" } as any,
+      // Its restart clears the error's text before the row stops reading "error".
+      { id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 3, agent_type: "claude_code", blocked_on: "error" } as any,
       { id: "conv_hand", work_state: "done", is_live: false, message_count: 5, agent_type: "claude_code" } as any];
     expect(await run()).toBe("completed");
     expect(calls.filter(c => c.route === "/cli/sessions/switch").map(c => c.body.agent_type)).toEqual(["claude_code"]);
