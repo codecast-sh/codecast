@@ -220,13 +220,14 @@ import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES }
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, shownContent, stripSystemTags } from "./conversation/classify";
 import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
 import { PeerTransferStrip } from "./conversation/PeerTransferStrip";
-import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SummaryOnlyState, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
+import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, MessagesUnavailableState, RestartStatusStrip, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
 import { SessionAccountLine } from "./conversation/SessionAccountLabel";
 import { HeaderModelControl } from "./SessionControlMenu";
 import { SessionNotifyIndicator, SessionNotifySubmenu } from "./SessionNotifyMenu";
 import { useEffortKeys } from "../hooks/useEffortKeys";
 import { DENSITY_BY_CONVERSATION, DENSITY_OPTIONS, FEED_DENSITY_CYCLE, defaultDensity } from "../lib/conversationDensity";
 import { followRestoredConversation } from "../lib/followRestoredConversation";
+import { SummaryOnlyState } from "./conversation/SummaryOnlyState";
 import { NewSessionFoot, NewSessionView, NonOwnerMessageInput, ProjectSwitcher } from "./conversation/sessionControls";
 import { folderPickUnblocks } from "../lib/stubNeedsFolder";
 import { useNewSessionGate } from "../hooks/useNewSessionGate";
@@ -4460,7 +4461,7 @@ const ConversationViewInner = (
   const { roleSend, gate: newSessionGate, placeholder: newSessionPlaceholder, ships: newSessionShips } = useNewSessionGate(conversation?._id, newSessionPage, (href) => codeRouter.push(href));
   // An open session that expired and is not yet deleted: the composer says what sending does (it brings the session back, still temporary).
   const expiredTemporaryWords = useTemporaryComposerWords(conversation?._id);
-  const ownerComposerMounted = !!(showMessageInput && conversation && !runLogEnded && !permissionsHoldComposer && effectiveIsOwner);
+  const ownerComposerMounted = !!(showMessageInput && conversation && !summaryOnly && !runLogEnded && !permissionsHoldComposer && effectiveIsOwner);
   // The session control (model, effort, agent, fork, hand off) sits on the
   // composer's status row whenever that composer is up; the header strip
   // keeps a readout and takes the control back only when the composer is gone.
@@ -5680,7 +5681,7 @@ const ConversationViewInner = (
 
       {showMessageInput && conversation && runLogEnded && workflowRun && <RunLogEndedBar run={workflowRun as any} />}
 
-      {showMessageInput && conversation && !runLogEnded && !permissionsHoldComposer && (
+      {showMessageInput && conversation && !summaryOnly && !runLogEnded && !permissionsHoldComposer && (
         <div ref={messageInputRef} className="relative">
           {inRevealBand && !bandComposerOpen ? (
             <div className="flex justify-end px-4 pb-3 pt-1">

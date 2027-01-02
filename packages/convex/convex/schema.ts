@@ -6096,7 +6096,7 @@ export default defineSchema({
     user_id: v.id("users"),
     granted_by: v.id("users"),
     // `bring_in`: an owner brought a tagged teammate in (sessionTags.ts); Revoke takes it back with the send grant.
-    source: v.union(v.literal("mention"), v.literal("bring_in")),
+    source: v.union(v.literal("mention"), v.literal("bring_in"), v.literal("request")), // `request`: the runner said yes to a teammate who asked (lib/readAccess.ts); Revoke takes it back too.
     comment_id: v.optional(v.string()),
     created_at: v.number(),
   }).index("by_conversation_user", ["conversation_id", "user_id"]),
@@ -6113,7 +6113,7 @@ export default defineSchema({
       v.literal("revoked")
     ),
     // A request someone's @-tag made for a teammate who cannot see the session (sessionTags.ts): who tagged them.
-    tagged_by: v.optional(v.id("users")),
+    tagged_by: v.optional(v.id("users")), wants: v.optional(v.literal("read")), // `wants` asks for (or holds) reading only, never sending (lib/readAccess.ts)
     // Snapshot of the requester so the approve/deny card renders without a join.
     grantee_name: v.optional(v.string()),
     grantee_image: v.optional(v.string()),

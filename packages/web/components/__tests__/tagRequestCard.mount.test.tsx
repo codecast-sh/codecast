@@ -77,3 +77,43 @@ test("Bring in opens the review on the card itself; only its confirm brings them
     restore();
   }
 });
+
+test("Allow opens a review naming the person, the session and what they get; the answer carries the request it showed", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM('<div id="root"></div>', { url: "https://local.codecast.sh/", pretendToBeVisual: true });
+  const w = dom.window as any;
+  const restore = replaceGlobals({
+    window: w, document: w.document, navigator: w.navigator, IS_REACT_ACT_ENVIRONMENT: true,
+    HTMLElement: w.HTMLElement, Element: w.Element, Node: w.Node, MutationObserver: w.MutationObserver, getComputedStyle: w.getComputedStyle.bind(w),
+    DocumentFragment: w.DocumentFragment, KeyboardEvent: w.KeyboardEvent, Event: w.Event, CustomEvent: w.CustomEvent, NodeFilter: w.NodeFilter, requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
+  });
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { AccessRequestCard } = await import("../SessionTagReview");
+  const { seenRequest } = await import("../consequential/accessRequestLedger");
+  const root = createRoot(w.document.getElementById("root"));
+  const q = (sel: string) => w.document.querySelector(sel) as HTMLElement | null;
+  const press = (label: string, within = "body") => React.act(async () => ([...q(within)!.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(label)) as HTMLElement).click());
+  const allowed: any[] = [];
+  const draw = (request: any) => React.act(async () => root.render(
+    <AccessRequestCard conversationId="c1" avatar={null} busy={false} request={request} onAllow={(r) => allowed.push(seenRequest(r))} onDeny={() => {}} />,
+  ));
+  try {
+    await draw({ grant_id: "g1", grantee_name: "Cy Ray", wants: "read", updated_at: 5 });
+    await press("Allow", "[data-access-request]");
+    assert.deepEqual(allowed, [], "opening the review grants nothing");
+    const review = q("[data-switch-review]")!.textContent!;
+    for (const words of [/Cy Ray/, /This session/, /Read all of it/, /Send messages or run commands/]) assert.match(review, words);
+    // The row becomes a request to send while the review is open: the answer still names what was shown.
+    await draw({ grant_id: "g1", grantee_name: "Cy Ray", updated_at: 9 });
+    assert.match(q("[data-switch-review]")!.textContent!, /Read all of it/);
+    await press("Allow", "[data-switch-review]");
+    assert.deepEqual(allowed, [{ wants: "read", updated_at: 5 }]);
+    await press("Allow", "[data-access-request]");
+    assert.match(q("[data-switch-review]")!.textContent!, /run commands on your machine/);
+  } finally {
+    await React.act(async () => root.unmount());
+    await React.act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    restore();
+  }
+});

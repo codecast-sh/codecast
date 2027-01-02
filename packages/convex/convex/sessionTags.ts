@@ -18,6 +18,7 @@ import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import { checkConversationAccess, isTeamMember } from "./privacy";
 import { makePermanent } from "./lib/accessKeys";
+import { requestReadAccess } from "./lib/readAccess";
 import { canSendProductMessage } from "./pendingMessages";
 import { emitNotification, ensureSubscription } from "./notificationRouter";
 import { isHostedAgentType } from "@codecast/shared/contracts";
@@ -70,7 +71,7 @@ async function askRunner(ctx: Ctx, conversation: Doc<"conversations">, person: D
   if (row?.status === "granted" || (row?.status === "requested" && String(row.tagged_by) === String(by))) return "waiting";
   if (row && row.status !== "requested" && !runner) return "refused";
   if (row) {
-    await ctx.db.patch(row._id, { status: "requested", tagged_by: by, updated_at: now });
+    await ctx.db.patch(row._id, { status: "requested", wants: undefined, tagged_by: by, updated_at: now });
     return "asked";
   }
   await ctx.db.insert("collab_grants", {
@@ -139,7 +140,7 @@ export async function bringInCore(
     else await ctx.db.insert("conversation_read_grants", { conversation_id: conversation._id, user_id: person._id, granted_by: runnerId, source: "bring_in", created_at: now });
     if (String(person._id) !== String(runnerId)) await makePermanent(ctx, conversation._id, "teammate");
     const send = await ctx.db.query("collab_grants").withIndex("by_conversation_grantee", (q: any) => q.eq("conversation_id", conversation._id).eq("grantee_user_id", person._id)).first();
-    if (send) await ctx.db.patch(send._id, { status: "granted", updated_at: now });
+    if (send) await ctx.db.patch(send._id, { status: "granted", wants: undefined, updated_at: now });
     else await ctx.db.insert("collab_grants", {
       conversation_id: conversation._id, grantee_user_id: person._id, owner_user_id: conversation.user_id,
       grantee_name: person.name ?? person.github_username ?? undefined, grantee_image: person.image ?? person.github_avatar_url ?? undefined,
@@ -153,6 +154,7 @@ export async function bringInCore(
 
 /** The dispatch side effect (dispatch.ts). A refusal is returned, not thrown: the outbox would redrive a throw forever. */
 export const SESSION_TAG_SIDE_EFFECTS: Record<string, (ctx: any, userId: Id<"users">, args: any) => Promise<unknown>> = {
+  requestReadAccess,
   bringIntoSession: async (ctx, userId, [conversationId, userIds]: [string, string[]]) =>
     bringInCore(ctx, userId, { conversation_id: conversationId, user_ids: Array.isArray(userIds) ? userIds.map(String) : [] }),
 };

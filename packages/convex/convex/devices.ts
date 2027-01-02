@@ -644,7 +644,7 @@ export async function performReparentSessionToDevice(
     patch.user_id = runnerId;
   }
   await ctx.db.patch(conv._id, patch);
-  if (crossUser) await followNewRunner(ctx, conv._id, runnerId);
+  if (crossUser) await followNewRunner(ctx, conv._id, runnerId, previousConversation.user_id);
   // The prompts written so far keep their author once user_id names someone else.
   if (crossUser) await stampPriorOwnerPage(ctx, { conversation_id: conv._id, user_id: previousConversation.user_id, until: patch.updated_at });
   // Moved onto a team machine: the caller keeps the session as an owner.
@@ -850,7 +850,7 @@ export async function performClaimDeviceAccount(
     } else {
       await ctx.db.patch(conv._id, { user_id: callerId });
     }
-    await followNewRunner(ctx, conv._id, callerId);
+    await followNewRunner(ctx, conv._id, callerId, args.previousUserId);
     const managed = await ctx.db
       .query("managed_sessions")
       .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))

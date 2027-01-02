@@ -1,4 +1,5 @@
 import { currentSettleAsk } from "@codecast/shared/contracts/settleAsk";
+import { readRequestStatus } from "./lib/readAccess";
 import { refuseNewWorkOn, requirePlaceable } from "./lib/recordsMachine";
 import { forgetNarrative } from "./lib/sessionNarrativeTrigger";
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
@@ -1169,7 +1170,7 @@ async function summaryOnlyConversation(ctx: QueryCtx, viewerId: Id<"users"> | nu
     ...conversationForAccess(conversation, "summary", null),
     title: conversation.title || (conversation.slug ? formatSlugAsTitle(conversation.slug) : "New Session"),
     user: await conversationAuthorForAccess(owner, "shared", personNamer(ctx, null)),
-    content_access: "summary" as const,
+    content_access: "summary" as const, read_request: await readRequestStatus(ctx, conversation._id, viewerId),
   });
 }
 
