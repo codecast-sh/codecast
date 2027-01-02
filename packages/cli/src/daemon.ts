@@ -238,8 +238,9 @@ export { MAX_RESUME_READINESS_POLL_MS, RESUME_IN_FLIGHT_TIMEOUT_MS, resumeOrRepa
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
-import { addCodexLogin, enrollSignedInAccount, NEW_ACCOUNT_STORE } from "./addAccount.js";
-import { switchCodexAccount, activeCodexProfileName, decodeCodexAuth, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, recordCodexLimits, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
+import { enrollSignedInAccount, NEW_ACCOUNT_STORE } from "./addAccount.js";
+import { newCodexLoginHome, waitForCodexLogin } from "./codexAddFlow.js";
+import { switchCodexAccount, activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, recordCodexLimits, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
 import {
   codexPaneListFormat,
@@ -5179,12 +5180,6 @@ async function reportAddedAccount(provider: "Claude" | "Codex", added: { name: s
   });
 }
 
-/** Where `codex login` for a further account writes, so a cancelled sign-in
- *  cannot sign this machine out. Emptied before and after each one. */
-function newCodexLoginHome(): string {
-  return path.join(CONFIG_DIR, "codex-new-login");
-}
-
 /** Codex's half of `add`: its CLI opens the browser itself, or with
  *  `openBrowser` false prints a page and a code that finish it anywhere. Shares
  *  the Claude flow's pane and generation, so one sign-in runs at a time. */
@@ -5217,46 +5212,22 @@ async function startCodexAddFlow(force: boolean, openBrowser: boolean): Promise<
 }
 
 async function watchCodexAddFlow(gen: number, home: string, openBrowser: boolean): Promise<void> {
-  const { summarizeLoginPaneTail } = await import("./agentLoginPane.js");
-  const deadline = Date.now() + LOGIN_FLOW_TIMEOUT_MS;
-  let lastPane = "";
-  let prompted = openBrowser;
-  let outcome: { added: ReturnType<typeof addCodexLogin> } | { reason: string } | undefined;
-  while (!outcome && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, LOGIN_FLOW_POLL_MS));
-    if (gen !== loginFlowGeneration) return;
-    let gone = false;
-    try {
-      lastPane = (await tmuxExec(["capture-pane", "-p", "-J", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 })).stdout;
-    } catch {
-      gone = await tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 }).then(() => false, () => true);
-    }
-    if (gen !== loginFlowGeneration) return;
-    const prompt = prompted ? null : deviceCodePrompt(lastPane);
-    if (prompt) {
-      prompted = true;
-      syncServiceRef?.reportLoginFlowUrl(prompt.url, prompt.code).catch((err) => {
-        log(`[LOGIN-FLOW] url report failed: ${err instanceof Error ? err.message : String(err)}`);
-      });
-    }
-    // Codex writes its login once, when the sign-in is through.
-    let raw: string | null = null;
-    try { raw = fs.readFileSync(path.join(home, "auth.json"), "utf-8"); } catch {}
-    if (raw && decodeCodexAuth(raw).usable) {
-      try {
-        outcome = { added: addCodexLogin(raw) };
-      } catch (err) {
-        outcome = { reason: err instanceof Error ? err.message : String(err) };
-      }
-    } else if (gone) {
-      outcome = { reason: summarizeLoginPaneTail(lastPane) ?? "the sign-in window closed before completing" };
-    }
-  }
+  const outcome = await waitForCodexLogin({
+    home,
+    wantsPrompt: !openBrowser,
+    timeoutMs: LOGIN_FLOW_TIMEOUT_MS,
+    pollMs: LOGIN_FLOW_POLL_MS,
+    current: () => gen === loginFlowGeneration,
+    readPane: async () => (await tmuxExec(["capture-pane", "-p", "-J", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 })).stdout,
+    paneGone: () => tmuxExec(["has-session", "-t", LOGIN_FLOW_TMUX], { timeout: 3000 }).then(() => false, () => true),
+    onPrompt: (prompt) => void syncServiceRef?.reportLoginFlowUrl(prompt.url, prompt.code)
+      .catch((err) => log(`[LOGIN-FLOW] url report failed: ${err instanceof Error ? err.message : String(err)}`)),
+  });
+  if (!outcome) return;
   await killTmuxSessionAndTree(LOGIN_FLOW_TMUX, "ends").catch(() => {});
-  if (outcome && "added" in outcome) return reportAddedAccount("Codex", outcome.added);
-  const reason = outcome?.reason ?? "timed out waiting for the browser sign-in";
-  log(`[LOGIN-FLOW] rejected: ${reason}`);
-  await syncServiceRef?.completeLoginFlow("rejected", undefined, reason);
+  if ("added" in outcome) return reportAddedAccount("Codex", outcome.added);
+  log(`[LOGIN-FLOW] rejected: ${outcome.reason}`);
+  await syncServiceRef?.completeLoginFlow("rejected", undefined, outcome.reason);
 }
 
 // ---------------------------------------------------------------------------

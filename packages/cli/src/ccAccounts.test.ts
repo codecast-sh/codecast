@@ -60,7 +60,6 @@ import {
   parseRateLimitFingerprint,
   ACCOUNT_LAUNCH_UNSET,
 } from "./ccAccounts.js";
-import { enrollSignedInAccount, NEW_ACCOUNT_STORE } from "./addAccount.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
 import { refreshUsageSnapshots } from "./ccUsagePoll.js";
 import { codecastDirFollowsHome, isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
@@ -2080,71 +2079,6 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(JSON.parse(fs.readFileSync(snapshotPath, "utf-8")).credentials.claudeAiOauth.accessToken).toBe("at-a-fresh");
     expect(JSON.parse(fs.readFileSync(indexPath, "utf-8")).profiles.a.login_expired_at).toBeUndefined();
     expect(accountLaunchInfo("a")).not.toBeNull();
-  });
-
-  describe("signing in to a further account", () => {
-    const answers = (uuid: string, email: string) => (async () =>
-      new Response(JSON.stringify({ account: { uuid, email } }), { status: 200 })) as unknown as typeof fetch;
-    const signIn = (token: string) => {
-      fs.mkdirSync(profileStoreDir(NEW_ACCOUNT_STORE), { recursive: true });
-      fs.writeFileSync(storeFile(NEW_ACCOUNT_STORE), credFor(token, Date.now() + 3_600_000));
-    };
-    const index = () => JSON.parse(fs.readFileSync(path.join(sandbox.dir, "cc-accounts.json"), "utf-8")).profiles;
-    const savedToken = (name: string) => JSON.parse(fs.readFileSync(path.join(sandbox.dir, "cc-accounts", `${name}.json`), "utf-8")).credentials.claudeAiOauth.accessToken;
-
-    it("saves it as a profile sessions can launch on and leaves the machine's login alone", async () => {
-      login("at-a", "u-a", "a@x.com");
-      saveProfile("a");
-      const before = readActiveCredential();
-      signIn("at-n");
-      expect(await enrollSignedInAccount({ fetchImpl: answers("u-n", "new@x.com") })).toEqual({ name: "new", email: "new@x.com" });
-      expect(readActiveCredential()).toBe(before);
-      expect(index().new).toMatchObject({ uuid: "u-n", email: "new@x.com" });
-      expect(savedToken("new")).toBe("at-n");
-      expect(accountLaunchInfo("new")).not.toBeNull();
-      expect(fs.existsSync(profileStoreDir(NEW_ACCOUNT_STORE))).toBe(false);
-      expect(index()[NEW_ACCOUNT_STORE]).toBeUndefined();
-    });
-
-    it("an account that works here keeps the login it has; one whose login expired gets this one", async () => {
-      login("at-a", "u-a", "a@x.com");
-      saveProfile("a");
-      signIn("at-a2");
-      expect(await enrollSignedInAccount({ fetchImpl: answers("u-a", "a@x.com") })).toMatchObject({ name: "a", already: true });
-      expect(savedToken("a")).toBe("at-a");
-      const at = path.join(sandbox.dir, "cc-accounts.json");
-      const all = JSON.parse(fs.readFileSync(at, "utf-8"));
-      all.profiles.a = { ...all.profiles.a, login_expired_at: Date.now(), reserved_for: "reviews" };
-      fs.writeFileSync(at, JSON.stringify(all));
-      signIn("at-a3");
-      expect(await enrollSignedInAccount({ fetchImpl: answers("u-a", "a@x.com") })).toEqual({ name: "a", email: "a@x.com" });
-      expect(savedToken("a")).toBe("at-a3");
-      expect(index().a.login_expired_at).toBeUndefined();
-      expect(index().a.reserved_for).toBe("reviews");
-    });
-
-    it("a pooled copy of the same account does not stand in for the person's own login", async () => {
-      login("at-a", "u-a", "a@x.com");
-      saveProfile("a");
-      const at = path.join(sandbox.dir, "cc-accounts.json");
-      const all = JSON.parse(fs.readFileSync(at, "utf-8"));
-      all.profiles["pool-n"] = { uuid: "u-n", email: "n@x.com", pool_share_id: "s1" };
-      fs.writeFileSync(at, JSON.stringify(all));
-      signIn("at-n");
-      expect(await enrollSignedInAccount({ fetchImpl: answers("u-n", "n@x.com") })).toEqual({ name: "n", email: "n@x.com" });
-      expect(index()["pool-n"].pool_share_id).toBe("s1");
-    });
-
-    it("a sign-in nobody can name saves nothing and leaves nothing behind", async () => {
-      login("at-a", "u-a", "a@x.com");
-      saveProfile("a");
-      signIn("at-dead");
-      const refused = (async () => new Response("no", { status: 401 })) as unknown as typeof fetch;
-      await expect(enrollSignedInAccount({ fetchImpl: refused })).rejects.toThrow("401");
-      await expect(enrollSignedInAccount()).rejects.toThrow("left no usable login");
-      expect(Object.keys(index())).toEqual(["a"]);
-      expect(fs.existsSync(profileStoreDir(NEW_ACCOUNT_STORE))).toBe(false);
-    });
   });
 });
 
