@@ -403,7 +403,7 @@ export async function resumeConversationSession(
 > {
   const conversation = await requireSessionCommandTarget(ctx, userId, conversationId);
   // Before the fresh-session skip, since a row that never started has no messages yet.
-  if (conversation.cloud_placement_failed_at && await restartCloudPlacement(ctx, conversation._id, opts)) return { reparked: true };
+  if (await restartCloudPlacement(ctx, conversation._id, opts)) return { reparked: true };
 
   if (!conversation.session_id) {
     throw new Error("No session ID on this conversation");

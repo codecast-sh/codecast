@@ -3,10 +3,13 @@
  * laptop to prepare it. The host's checkout moves only when someone moves it: Codecast Mac 2 gave such a session a
  * worktree 2,061 commits behind main on 2027-01-02. So the worktree is made from origin's default branch, fetched now.
  * When the fetch fails the session starts anyway and is told how old its code is.
+ *
+ * What it is told is built here from commit ids, dates and fixed words. Anything origin wrote, an error or a branch's
+ * name, stays in this machine's log: the session reads these words as codecast's own.
  */
 import { fetchStopped } from "./fetchHold.js";
-import { fetchRemote, gitCommonDir, MAIN_WAIT_MS, NO_CLEANUP, waitAtMost } from "./gitFetch.js";
-import { gitEnvFor } from "./gitIdentity.js";
+import { fetchRemote, gitCommonDir, MAIN_WAIT_MS, NO_CLEANUP, waitAtMost, type FetchResult } from "./gitFetch.js";
+import { gitEnvFor, isGitAuthError } from "./gitIdentity.js";
 import { execFileAsync } from "./proc.js";
 import { defaultRefAsync } from "./workflow/startFacts.js";
 
@@ -25,10 +28,15 @@ async function read(cwd: string, ...args: string[]): Promise<string> {
   }
 }
 
-/** The line of a git failure that says why, with no login a URL may carry. */
-function whyOf(stderr: string): string {
-  const lines = stderr.split("\n").map((l) => l.trim()).filter((l) => l && !/^warning:/i.test(l));
-  return (lines[0] ?? "no reason given").replace(/\/\/[^@/\s]+@/g, "//").slice(0, 200);
+/** Why a fetch gave nothing, in our own words, or null when it worked. */
+function failureOf(res: FetchResult | undefined): string | null {
+  if (!res) return "origin took too long to answer";
+  if (res.ok) return null;
+  if (res.stopped) return "fetching is paused on this machine";
+  if (res.timedOut) return "the download stopped before it finished";
+  if (isGitAuthError(res.stderr) || /host key verification failed/i.test(res.stderr)) return "this machine has no access to the repository";
+  if (/could not resolve|timed out|refused|unreachable|unable to access/i.test(res.stderr)) return "origin could not be reached";
+  return "git could not fetch from origin";
 }
 
 /** "4 hours", "6 days". */
@@ -38,25 +46,34 @@ function ageOf(ms: number): string {
   return n === 0 ? "less than an hour" : `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
+/** origin's default branch as this checkout has it, or null. One that never fetched may lack origin/HEAD, which says so. */
+async function originRef(root: string): Promise<string | null> {
+  return (await defaultRefAsync(root)) ?? ((await read(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/master")) ? "origin/master" : null);
+}
+
 type Create<T> = (repoRoot: string, name: string) => Promise<T | { error: string }>;
 
 /**
  * What a start_session with `start_from` adds: `create` makes its worktree at origin's default branch, and a session that
- * runs in the checkout itself (`isolated` false) is looked at without waiting. `tell` gets what it started from.
+ * runs in the checkout itself (`isolated` false) is looked at here. `tell` gets what it started from, before the agent
+ * starts, so the server has it in time for the first turn.
  */
-export function freshStarts<T extends object>(asked: unknown, cwd: string, isolated: boolean, create: Create<T>, tell: (base: StartBase) => void, log: (line: string) => void): Create<T> {
+export async function freshStarts<T extends object>(asked: unknown, cwd: string, isolated: boolean, create: Create<T>, tell: (base: StartBase) => Promise<unknown>, log: (line: string) => void): Promise<Create<T>> {
   if (!asked) return create;
-  const look = (at: string, name: string | null) => freshStart(at, name, asked).catch((e) => {
+  const look = (at: string, name: string | null) => freshStart(at, name, asked, log).catch((e) => {
     log(`[START] could not start ${name ?? at} from a fresh origin: ${e instanceof Error ? e.message : e}`);
     return null;
   });
-  if (!isolated) void look(cwd, null).then((base) => { if (base?.old) tell(base); });
+  if (!isolated) {
+    const base = await look(cwd, null);
+    if (base?.old) await tell(base);
+  }
   return async (repoRoot, name) => {
     const base = await look(repoRoot, name);
     const made = await create(repoRoot, name);
     if (base && !("error" in made)) {
-      log(`[START] ${name} starts from ${base.seed?.base.slice(0, 10)}${base.old ? `: ${base.old}` : ""}`);
-      tell(base);
+      log(`[START] ${name} starts from ${base.seed?.base.slice(0, 10) ?? "the checkout"}${base.old ? `: ${base.old}` : ""}`);
+      await tell(base);
     }
     return made;
   };
@@ -67,31 +84,35 @@ export function freshStarts<T extends object>(asked: unknown, cwd: string, isola
  * worktree made next checks out. `worktree` is null for a start in the checkout itself, whose files and branch stay as
  * they are. Null when there is nothing to do or say: a folder outside git or with no origin, or a worktree made before.
  */
-export async function freshStart(cwd: string, worktree: string | null, asked: unknown, now = Date.now()): Promise<StartBase | null> {
+export async function freshStart(cwd: string, worktree: string | null, asked: unknown, log: (line: string) => void = () => {}, now = Date.now()): Promise<StartBase | null> {
   const root = await read(cwd, "rev-parse", "--show-toplevel");
   const branch = `codecast/${worktree}`;
-  if (!root || (worktree && await read(root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`))) return null;
-  const ref = await defaultRefAsync(root);
-  if (!ref) return null;
-  const [remote, ...rest] = ref.split("/");
+  if (!root || !(await read(root, "config", "--get", "remote.origin.url"))) return null;
+  if (worktree && await read(root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`)) return null;
   const dir = (await gitCommonDir(root)) ?? root;
-  const run = fetchRemote(root, ["--quiet", remote!, rest.join("/")], { env: gitEnvFor(root), config: NO_CLEANUP, stop: () => fetchStopped(root, dir) });
-  const res = await waitAtMost(run, MAIN_WAIT_MS);
-  const failed = !res ? `origin took longer than ${MAIN_WAIT_MS / 1000} seconds to answer` : res.ok ? null : whyOf(res.stderr);
+  const known = await originRef(root);
+  const [remote, ...rest] = (known ?? "origin").split("/");
+  const args = ["--quiet", remote!, ...(rest.length ? [rest.join("/")] : [])]; // every branch, while none is known here
+  const res = await waitAtMost(fetchRemote(root, args, { env: gitEnvFor(root), config: NO_CLEANUP, stop: () => fetchStopped(root, dir) }), MAIN_WAIT_MS);
+  const failed = failureOf(res);
+  if (failed) log(`[START] could not fetch ${args.slice(1).join(" ")} in ${root}: ${res ? res.stderr.slice(0, 500) : failed}`);
 
-  const base = await read(root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
-  const from = worktree ? base : await read(root, "rev-parse", "HEAD");
-  if (!base || !from) return null;
-  if (worktree) await execFileAsync("git", ["-C", root, "branch", "--no-track", branch, base], { timeout: 30_000 });
-  const behind = worktree ? 0 : Number(await read(root, "rev-list", "--count", `HEAD..${ref}`));
+  const ref = known ?? await originRef(root);
+  const base = ref ? await read(root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`) : "";
+  const head = await read(root, "rev-parse", "HEAD");
+  const from = (worktree && base) || head;
+  if (!from) return null;
+  if (worktree && base) await execFileAsync("git", ["-C", root, "branch", "--no-track", branch, base], { timeout: 30_000 });
+  const behind = worktree || !base ? 0 : Number(await read(root, "rev-list", "--count", `HEAD..${base}`));
   const at = Number(await read(root, "show", "-s", "--format=%ct", from)) * 1000;
   const commit = `commit ${from.slice(0, 10)} from ${new Date(at).toISOString().slice(0, 10)}, ${ageOf(now - at)} old`;
+  const why = failed ?? (base ? null : "its default branch is not known here");
   const said = [
-    ...(failed ? [`This machine could not fetch ${ref} (${failed}), so this session's code may be old: it starts from ${commit}.`] : []),
-    ...(behind ? [`The checkout this session works in is at ${commit}, ${behind} commit${behind === 1 ? "" : "s"} behind ${ref}${failed ? " as it was last fetched" : ""}.`] : []),
+    ...(why ? [`This machine could not get the newest code from origin (${why}), so this session's code may be old: it starts from ${commit}.`] : []),
+    ...(behind ? [`The checkout this session works in is at ${commit}, ${behind} commit${behind === 1 ? "" : "s"} behind origin's default branch${failed ? " as it was last fetched" : ""}.`] : []),
   ];
   return {
-    ...(worktree ? { seed: { source: "origin_main", base, ...(asked === "origin_main" ? {} : { reason: "no laptop with this folder could send its checkout" }) } } : {}),
-    ...(said.length ? { old: `${said.join(" ")} Before relying on it, check whether ${ref} has moved.` } : {}),
+    ...(worktree && base ? { seed: { source: "origin_main", base, ...(asked === "origin_main" ? {} : { reason: "no laptop with this folder could send its checkout" }) } } : {}),
+    ...(said.length ? { old: `${said.join(" ")} Before relying on it, check whether origin has moved.` } : {}),
   };
 }

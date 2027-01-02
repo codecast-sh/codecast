@@ -2558,8 +2558,8 @@ export class SyncService {
   }
 
   /** What a session started straight on this host began from (freshStart.ts). */
-  async reportStartBase(conversationId: string | undefined, base: import("./freshStart.js").StartBase): Promise<void> {
-    if (this.apiToken && conversationId) await this.mutate("cloud:reportStartBase" as any, { ...base, conversation_id: conversationId, api_token: this.apiToken }).catch(() => {});
+  async reportStartBase(conversationId: string | undefined, commandId: string, base: import("./freshStart.js").StartBase): Promise<void> {
+    if (this.apiToken && conversationId) await this.mutate("cloud:reportStartBase" as any, { ...base, conversation_id: conversationId, command_id: commandId, api_token: this.apiToken }).catch(() => {});
   }
 
   /** `sessionId`: the copy that ended. The server ignores an older one, while a newer copy of the conversation goes on. */

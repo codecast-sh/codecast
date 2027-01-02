@@ -7756,7 +7756,7 @@ async function executeRemoteCommand(
         }
         let worktreeResult: WorktreeResult | null = null;
         // Sent straight to this host: from origin's default branch, fetched now, or told how old its code is.
-        const makeWorktree = (await import("./freshStart.js")).freshStarts(parsed.start_from, cwd, isolated, createWorktree, (base) => void syncServiceRef?.reportStartBase(conversationId, base), log);
+        const makeWorktree = await (await import("./freshStart.js")).freshStarts(parsed.start_from, cwd, isolated, createWorktree, async (base) => syncServiceRef?.reportStartBase(conversationId, commandId, base), log);
         if (isolated && cwd) {
           // An isolated session never works in the main checkout (isolatedStart.ts): a worktree that cannot be made, or
           // a checkout that cannot be read, fails the start, and the run's station fails with why. A full disk also
