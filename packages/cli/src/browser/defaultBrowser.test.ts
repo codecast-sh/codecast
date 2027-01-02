@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { FakeExtension, testBridgeHost } from "./bridge/host.testutil.js";
+import { engineHome } from "./engine.js";
 import { BROWSER_EXTENSION_STORE_URL, BROWSER_SNIPPET, agentSetupPageUrl, guideText, renderSectionBody, snippetBySlug } from "@codecast/shared/contracts";
 import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
 
@@ -15,12 +16,12 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(driver: "engine" | "builtin", args: string[], codecastDir?: string, sticky?: "clone" | "real", actualPin = false) {
+async function run(driver: "engine" | "builtin", args: string[], codecastDir?: string, sticky?: "clone" | "real", actualPin = false, actualReap = false) {
   const dir = codecastDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "cast-browser-default-"));
   if (!codecastDir) dirs.push(dir);
   const modulePath = (name: string) => JSON.stringify(path.join(import.meta.dir, name));
   const script = `
-    import { mock } from "bun:test";
+    import { mock, spyOn } from "bun:test";
     import { Command } from "commander";
     const managed = await import(${modulePath("managedBrowser.ts")});
     mock.module(${modulePath("managedBrowser.ts")}, () => ({
@@ -51,8 +52,16 @@ async function run(driver: "engine" | "builtin", args: string[], codecastDir?: s
     mock.module(${modulePath("engineReap.ts")}, () => ({
       ...reap,
       closeSessionTab: async () => { console.log("CLOSE_TAB"); },
-      reapEngineOrphans: async () => { console.log("REAP_CLONE"); return { closed: [], idled: [], killed: 0, tmpDirsRemoved: 0 }; },
+      reapEngineOrphans: ${actualReap ? "reap.reapEngineOrphans" : 'async (opts) => { console.log("REAP_CLONE " + JSON.stringify(opts)); return { closed: [], idled: [], killed: 0, tmpDirsRemoved: 0 }; }'},
     }));
+    if (${actualReap}) {
+      const fs = await import("node:fs");
+      const list = fs.readdirSync;
+      spyOn(fs, "readdirSync").mockImplementation((...args) => {
+        if (String(args[0]).includes("/.claude/projects")) console.log("TRANSCRIPT_READ");
+        return list(...args);
+      });
+    }
     const real = await import(${modulePath("bridge/real.ts")});
     if (${JSON.stringify(sticky) ?? "undefined"}) real.setStickyTarget("session:default-test", ${JSON.stringify(sticky) ?? "undefined"});
     const program = new Command();
@@ -72,7 +81,7 @@ async function run(driver: "engine" | "builtin", args: string[], codecastDir?: s
   fs.writeFileSync(stderr, "");
   const child = Bun.spawn([process.execPath, "--eval", script], {
     cwd: import.meta.dir,
-    env: { ...process.env, CODECAST_DIR: dir, AGENT_BROWSER_SOCKET_DIR: path.join(dir, "engine"), CODECAST_SESSION_ID: "", CLAUDE_SESSION_ID: "", CAST_BROWSER_LEGACY: "1", NO_COLOR: "1" },
+    env: { ...process.env, CODECAST_DIR: dir, AGENT_BROWSER_SOCKET_DIR: path.join(dir, "engine"), CODECAST_SESSION_ID: "", CLAUDE_SESSION_ID: "", CAST_BROWSER_LEGACY: "1", NO_COLOR: "1", ...(actualReap ? { HOME: dir, TMPDIR: dir } : {}) },
     stdout: Bun.file(stdout),
     stderr: Bun.file(stderr),
   });
@@ -176,19 +185,36 @@ test("eval through the real bridge never starts the separate browser", async () 
   }
 });
 
-test("ordinary stop closes its real tab and reaps abandoned ones without launching a clone", async () => {
+test("ordinary stop closes its real tab and returns, with no look at other agents' transcripts", async () => {
   const host = await testBridgeHost();
   const extension = await new FakeExtension([]).connect(host.port);
   try {
-    const result = await run("engine", ["stop"], process.env.CODECAST_DIR);
+    // A sweep is due (its stamp is old), and another agent the registry does not know holds a tab.
+    const dir = process.env.CODECAST_DIR!;
+    const stamp = path.join(engineHome(), "reap.stamp");
+    const write = (file: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "{}"); };
+    write(stamp);
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    fs.utimesSync(stamp, old, old);
+    write(path.join(dir, "engine", "session-other-real.config"));
+    write(path.join(dir, ".claude", "projects", "p", "other.jsonl"));
+    const result = await run("engine", ["stop"], dir, undefined, false, true);
     expect(result.code, result.text).toBe(0);
     expect(result.text).toContain("CLOSE_TAB");
-    expect(result.text).toContain("REAP_CLONE");
+    expect(result.text).not.toContain("TRANSCRIPT_READ");
     expect(result.text).not.toContain("CLONE_LAUNCH");
+    expect(fs.statSync(stamp).mtimeMs).toBe(old.getTime());
   } finally {
     extension.ws.close();
     await host.close();
   }
+});
+
+test("stop --all on the separate browser still closes every session's tab at once", async () => {
+  const result = await run("engine", ["advanced", "clone", "stop", "--all"]);
+  expect(result.code, result.text).toBe(0);
+  expect(result.text).toContain("CLOSE_TAB");
+  expect(result.text).toContain('REAP_CLONE {"force":true,"keep":null,"idleMs":0}');
 });
 
 for (const args of [["status"], ["tabs"], ["tabs", "--all"], ["eval", "1 + 1"], ["do", "eval 1 + 1"]]) {

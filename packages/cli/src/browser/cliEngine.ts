@@ -2238,27 +2238,26 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
       // go of it, and the pane stays where they put it.
       await closeSessionTab(session);
       console.log(isPaneSession(session) ? `${OK} let go of the desktop pane; it stays open for the human` : `${OK} closed this session's tab`);
-      if (isPaneSession(session)) return;
-      const swept = describeReap(await reapEngineOrphans({ force: !!o.all, keep: o.all ? null : session, idleMs: o.all ? 0 : undefined }));
+      // Tabs left by other agents are for the daemon's sweep and the next open:
+      // finding their owners reads every transcript folder, which takes seconds.
+      if (!o.all) return;
+      const swept = describeReap(await reapEngineOrphans({ force: true, keep: null, idleMs: 0 }));
       if (swept) console.log(fmt.muted(`  ${swept}`));
-      if (isRealSession(session)) return;
-      if (o.all) {
-        const state = readState();
-        if (state?.remote) {
-          const { wiped } = await stopRemoteManagedBrowser(state);
-          console.log(wiped
-            ? `${OK} remote browser stopped and its profile wiped`
-            : `${OK} closed the tunnel to ${state.remote.user}@${state.remote.host}; that host is no longer registered here, so its browser profile was not wiped`);
-        } else if (state) {
-          await stopInstance(state);
-          // Forget it, or the next command reads a browser that is gone.
-          clearState();
-          console.log(`${OK} browser stopped`);
-        }
-        if (state && o.wipe) {
-          fs.rmSync(state.userDataDir, { recursive: true, force: true });
-          console.log(`${OK} removed the cloned profile`);
-        }
+      const state = readState();
+      if (state?.remote) {
+        const { wiped } = await stopRemoteManagedBrowser(state);
+        console.log(wiped
+          ? `${OK} remote browser stopped and its profile wiped`
+          : `${OK} closed the tunnel to ${state.remote.user}@${state.remote.host}; that host is no longer registered here, so its browser profile was not wiped`);
+      } else if (state) {
+        await stopInstance(state);
+        // Forget it, or the next command reads a browser that is gone.
+        clearState();
+        console.log(`${OK} browser stopped`);
+      }
+      if (state && o.wipe) {
+        fs.rmSync(state.userDataDir, { recursive: true, force: true });
+        console.log(`${OK} removed the cloned profile`);
       }
     });
 
