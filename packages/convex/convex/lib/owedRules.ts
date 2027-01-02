@@ -1,6 +1,6 @@
 // What a stopped change run needs next (owedChanges.ts), decided from facts alone. A leaf: no reads, no writes.
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
-import { deviceDisplayName, isReservedDevice } from "@codecast/shared/contracts";
+import { deviceDisplayName, isConditionReservation, isReservedDevice } from "@codecast/shared/contracts";
 import { roomOf } from "@codecast/shared/contracts/workQueue";
 import { endedGivenUp } from "@codecast/shared/changeLifecycle";
 
@@ -36,9 +36,10 @@ export function noRestartOn(device: OwedDevice | null, sample: OwedSample | null
   if (!device) return "the machine it ran on is no longer connected";
   const name = deviceDisplayName(device as any);
   if (now - device.last_seen >= DEVICE_ONLINE_MS) return `${name} is offline`;
-  if (isReservedDevice(device)) return `${name} is reserved: ${device.reserved_for}`;
+  // A note on its state gives way to the readings below.
+  if (isReservedDevice(device) && !isConditionReservation(device)) return `${name} is reserved: ${device.reserved_for}`;
   if (device.line_hold) return `${name} is held: ${device.line_hold.why}`;
-  if (roomOf({ ...device, online: true } as any, sample, now).state !== "room") return `${name} has too little free memory`;
+  if (roomOf({ ...device, reserved_for: undefined, online: true } as any, sample, now).state !== "room") return `${name} has too little free memory`;
   const disk = sample?.diskFreeBytes;
   if (disk === undefined) return `${name} does not report its free disk yet`;
   if (disk < RESTART_MIN_DISK_BYTES) return `${name} has ${Math.floor(disk / GB)} GB of free disk, a run needs ${RESTART_MIN_DISK_BYTES / GB}`;

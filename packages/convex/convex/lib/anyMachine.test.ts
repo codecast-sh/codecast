@@ -117,6 +117,43 @@ describe("a change nobody named a machine for", () => {
     await expect(kept.start()).rejects.toThrow("no machine can take the change right now");
   });
 
+  const GB = 1024 ** 3;
+  const reads = (w: Awaited<ReturnType<typeof world>>, device_id: string, over: Record<string, unknown> = {}) => w.t.run((ctx) => ctx.db.insert("machine_resources", { user_id: w.me, device_id, received_at: Date.now(), history: [], snapshot: { version: 1, deviceId: device_id, platform: "linux",
+    sample: { at: Date.now(), memoryTotal: 64 * GB, memoryAvailable: 40 * GB, memoryAvailableIsEstimate: false, pressure: "normal", load1: 3, logicalCpus: 8, diskFreeBytes: 300 * GB, ...over }, processes: [], groups: [], omittedProcessCount: 0, collectionDurationMs: 1, limitations: [] } } as any));
+  const placed = async (w: Awaited<ReturnType<typeof world>>) => (await w.run(((await w.start()) as any).run_id)).runner_device;
+
+  test("a note of a shortage gives way to the machine's own readings, and stands without them", async () => {
+    const short = () => world([box("short", { reserved_for: "short of memory, new runs elsewhere" })]);
+    const clear = await short();
+    await reads(clear, "short");
+    expect(await placed(clear)).toBe("short");
+    for (const still of [null, { memoryAvailable: 2 * GB }, { diskFreeBytes: 30 * GB }, { diskFreeBytes: undefined }, { load1: 40 }, { pressure: "critical" }]) {
+      const w = await short();
+      if (still) await reads(w, "short", still);
+      await expect(w.start()).rejects.toThrow("no machine can take the change right now");
+    }
+  });
+
+  test("a machine whose readings are clear is no longer last for a note that it was overloaded", async () => {
+    const w = await world([box("noted", { reserved_for: "load too high, new runs elsewhere until it is under 24" }), box("failed", { start_failed_at: Date.now() })]);
+    await reads(w, "noted");
+    expect(await placed(w)).toBe("noted");
+  });
+
+  test("never goes to a machine with too little disk for a run, noted or not", async () => {
+    const w = await world([box("full"), box("roomy")]);
+    await reads(w, "full", { diskFreeBytes: 9 * GB });
+    for (let i = 0; i < 2; i++) expect(await placed(w)).toBe("roomy");
+  });
+
+  test("its readings open no machine kept for its records, switched off or given a job", async () => {
+    for (const reserved_for of ["records, until lifted", "off: out of disk", "paid tests until Friday", "ci: pool"]) {
+      const w = await world([box("kept", { reserved_for })]);
+      await reads(w, "kept");
+      await expect(w.start()).rejects.toThrow("no machine can take the change right now");
+    }
+  });
+
   test("is refused, making no run, when no machine can take it", async () => {
     const w = await world([box("laptop", { is_remote: false })]);
     await expect(w.start()).rejects.toThrow("no machine can take the change right now");

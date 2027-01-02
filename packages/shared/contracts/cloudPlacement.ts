@@ -242,6 +242,16 @@ export function isBusyReservation(d: { reserved_for?: string | null } | null | u
   return /^((load|busy|overloaded)\b(?!\s+test)|(its |the )?(claude|codex) (account|login|usage) is (used up|spent)\b)/i.test(d?.reserved_for?.trim() ?? "");
 }
 
+/**
+ * A machine set aside only for the state it is in: overloaded or out of usage (isBusyReservation), or short of disk or
+ * memory ("short of memory, new runs elsewhere", "low disk: ..."). Such a note is true when it is written and nobody
+ * takes it off, so a machine that reports its own readings is judged by those. On 2027-01-02 every codecast change ran
+ * on one machine while three others that could have taken them stood behind notes like these.
+ */
+export function isConditionReservation(d: { reserved_for?: string | null } | null | undefined): boolean {
+  return isBusyReservation(d) || /^((short|out) of|low( on)?) (disk|memory)\b(?! tests?\b)/i.test(d?.reserved_for?.trim() ?? "");
+}
+
 /** What holds this machine, to follow its name in a sentence, or null: kept for its records, or switched off, with the
  *  reservation as the person wrote it when that says more than "off". */
 export function machineHoldText(d: { reserved_for?: string | null } | null | undefined): string | null {
