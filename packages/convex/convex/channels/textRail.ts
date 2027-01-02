@@ -12,7 +12,7 @@ import { queueRowWaits, ringsPhone, sessionLabel } from "../lib/decisionRing";
 import { agentTextBody, decisionText } from "../lib/linqProtocol";
 import { matchHandle, teamRoster } from "../lib/mentionResolve";
 import { memberHandle } from "@codecast/shared/chat";
-import { sendTextNow, textablePhoneLink } from "../lib/textRail";
+import { sendTextNow, textablePhoneLink, textKindOn } from "../lib/textRail";
 import { verifyApiToken } from "../apiTokens";
 import { bumpWindow } from "../ipRateLimit";
 
@@ -24,15 +24,22 @@ async function decisionStillWaits(ctx: { db: any }, decisionId: Id<"session_deci
   return queued.some((r: any) => queueRowWaits(r, userId)) ? d : null;
 }
 
-/** Whether a card this session still waits on has gone, or is about to go, to this person's phone. */
-async function cardTextsAsk(ctx: { db: any }, conversationId: Id<"conversations">, userId: Id<"users">): Promise<boolean> {
-  const pending = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending")).collect();
-  for (const d of pending) {
+/**
+ * Whether this session's own card texts the ask its blocked pin repeats.
+ * "sent": an open card has gone, or is about to go, to this person's phone.
+ * "checking": its readers have a card they may yet pass, which texts nobody
+ * until they do; one they refused texts nobody, so the blocked text speaks.
+ */
+async function cardTexts(ctx: { db: any }, conversationId: Id<"conversations">, userId: Id<"users">, link: any): Promise<"sent" | "checking" | null> {
+  const cards = (status: string) => ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect();
+  for (const d of await cards("pending")) {
     if (!(await decisionStillWaits(ctx, d._id, userId))) continue;
     const texts = await ctx.db.query("channel_messages").withIndex("by_decision", (q: any) => q.eq("decision_id", d._id)).collect();
-    if (texts.some((r: any) => r.direction === "outbound" && r.user_id === userId && r.status !== "skipped" && r.status !== "failed")) return true;
+    if (texts.some((r: any) => r.direction === "outbound" && r.user_id === userId && r.status !== "skipped" && r.status !== "failed")) return "sent";
   }
-  return false;
+  if (!textKindOn(link, "decision")) return null;
+  const mayPass = (d: any) => ringsPhone({ ...d, status: "pending" }) && !(d.checks ?? []).some((c: any) => c.verdict !== "pass");
+  return (await cards("checking")).some(mayPass) ? "checking" : null;
 }
 
 export async function performTextFlush(ctx: any, messageId: Id<"channel_messages">): Promise<"sent" | "held" | "skipped" | "noop"> {
@@ -66,7 +73,13 @@ export async function performTextFlush(ctx: any, messageId: Id<"channel_messages
     ask = row.body as string;
     if (conv.texted_ask === ask) return skip("already texted this ask");
     // A session that posts a card and then pins itself blocked asks once: the card's text is the one they can answer.
-    if (await cardTextsAsk(ctx, conv._id, row.user_id)) return skip("its decision card texts this ask");
+    const card = await cardTexts(ctx, conv._id, row.user_id, link);
+    if (card === "sent") return skip("its decision card texts this ask");
+    if (card === "checking" && now - row.created_at < MAX_MACHINE_HOLD_MS) {
+      await ctx.db.patch(row._id, { due_at: now + HOLD_WHILE_ACTIVE_MS, updated_at: now });
+      await ctx.scheduler.runAfter(HOLD_WHILE_ACTIVE_MS, internal.channels.textRail.flush, { message_id: messageId });
+      return "held";
+    }
     body = `${sessionLabel(conv)} needs you: ${ask}`;
   }
 
