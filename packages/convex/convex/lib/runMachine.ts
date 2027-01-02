@@ -1,4 +1,4 @@
-import { DAEMON_COMMAND_TTL_MS, deviceDisplayName, isRecordsReservation } from "@codecast/shared/contracts";
+import { deviceDisplayName, isRecordsReservation } from "@codecast/shared/contracts";
 import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import { RUNNER_LEFT, runnerLeft } from "./access";
@@ -60,12 +60,13 @@ export async function resumeRunMachine(ctx: Ctx, run: any, stopped: boolean, req
   return machine;
 }
 
-/** How long after a run was placed its order is looked for, on a run from before it kept its own: well past the order's limit. */
-const ORDER_CLOSES_MS = 6 * DAEMON_COMMAND_TTL_MS;
+/** How many closed commands are searched for the order of a run from before it kept its own. A count and no time limit: with
+ *  every machine offline an order is closed hours late, and little else is closed meanwhile. */
+const SEARCHED_COMMANDS = 5_000;
 
 /**
  * A run's run_workflow commands executed since `since`, newest first: its newest order, which the run keeps. One from
- * before it did is searched for among every machine's, by command: the first 500 of any kind were a few minutes' worth,
+ * before it did is searched for among every machine's: the first 500 were a few minutes' worth,
  * so an order that expired was never found and its run stood for hours (chg-258, 2027-01-02).
  * failStrandedPendingRuns, leaveUntaken and machineSentTo read them through this.
  */
@@ -75,11 +76,10 @@ export async function runWorkflowCommandsSince(ctx: Ctx, run: any, since: number
     return order?.executed_at >= since ? [order] : [];
   }
   const commands = await ctx.db.query("daemon_commands")
-    .withIndex("by_user_pending", (q: any) => q.eq("user_id", run.user_id).gte("executed_at", since).lte("executed_at", since + ORDER_CLOSES_MS))
-    .filter((q: any) => q.eq(q.field("command"), "run_workflow"))
-    .take(500);
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", run.user_id).gte("executed_at", since))
+    .take(SEARCHED_COMMANDS);
   return commands.filter((c: any) => {
-    if (!c.args) return false;
+    if (c.command !== "run_workflow" || !c.args) return false;
     try { return String(JSON.parse(c.args).workflow_run_id) === String(run._id); } catch { return false; }
   }).sort((a: any, b: any) => b.created_at - a.created_at);
 }
