@@ -16,8 +16,9 @@
 //   ## Store it on the task `packages/convex/convex/schema.ts:5775`
 //   ...
 //
-// A heading without a location is prose inside the step above it (or the
-// summary, before the first step), so an author can still use subheadings.
+// The location may also stand alone on the first line under the heading. A
+// heading with neither is prose inside the step above it (or the summary,
+// before the first step), so an author can still use subheadings.
 
 export interface ChangeGuideStep {
   title: string;
@@ -51,6 +52,7 @@ const FENCE = /^\s*(```|~~~)/;
 const SEG = String.raw`(?:\[\[[\w.-]+\]\]|\[[\w.-]+\]|\([\w.-]+\)|[\w@.~-])+`;
 const LOCATION_BODY = String.raw`((?:${SEG}\/)*${SEG}\.[\w-]+|(?:${SEG}\/)+${SEG})(?::L?(\d+)(?:\s*[-–]\s*L?(\d+))?)?`;
 const LOCATION_TICKED = new RegExp("`" + LOCATION_BODY + "`", "g");
+const LOCATION_ALONE = new RegExp(String.raw`^\s*(?:` + LOCATION_BODY + "|`" + LOCATION_BODY + String.raw`\x60)\s*$`);
 const LOCATION_BARE = new RegExp(String.raw`(?:^|[\s(])` + LOCATION_BODY + String.raw`(?=$|[\s),])`, "g");
 
 /**
@@ -169,10 +171,21 @@ export function parseChangeGuide(markdown: string, diffFor?: (file: string) => s
   const summary: string[] = [];
   const steps: Array<ChangeGuideStep & { body: string[] }> = [];
   let inFence = false;
-  for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (FENCE.test(line)) inFence = !inFence;
     const heading = inFence ? null : line.match(HEADING);
-    const located = heading ? parseStepHeading(heading[2]) : null;
+    let located = heading ? parseStepHeading(heading[2]) : null;
+    if (heading && !located) {
+      let under = i + 1;
+      while (under < lines.length && !lines[under].trim()) under++;
+      const place = LOCATION_ALONE.test(lines[under] ?? "") ? parseStepHeading(lines[under]) : null;
+      if (place) {
+        located = { ...place, title: heading[2] || place.file };
+        i = under;
+      }
+    }
     if (located) {
       steps.push({ ...located, why: "", body: [] });
       continue;
@@ -180,7 +193,7 @@ export function parseChangeGuide(markdown: string, diffFor?: (file: string) => s
     (steps.length ? steps[steps.length - 1].body : summary).push(line);
   }
   if (!steps.length) {
-    throw new Error("the guide needs a heading per step with its location on the heading line, e.g. ## Parse the guide `src/guide.ts:40-120`");
+    throw new Error("the guide needs a heading per step with its location on the heading line or alone on the line under it, e.g. ## Parse the guide `src/guide.ts:40-120`");
   }
   const diffs = new Map<string, string | null>();
   const ranged = steps.filter((s) => s.start !== undefined && s.end !== undefined) as Array<{ file: string; start: number; end: number }>;

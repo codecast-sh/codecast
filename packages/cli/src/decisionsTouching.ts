@@ -48,12 +48,18 @@ export function conversationIdsFromTrailers(text: string): string[] {
 /** Where `right` left `left`. A local branch can sit thousands of commits behind the upstream it tracks (a checkout whose
  *  work all happens in worktrees never pulls its main), and measured from there a change takes in everything landed
  *  since, so the merge base with the upstream wins when it is the later one. A `right` the upstream already holds keeps
- *  the local base: measured from the upstream it would change nothing. */
+ *  the local base: measured from the upstream it would change nothing. A branch that tracks nothing is measured against
+ *  origin's branch of the same name. */
 function forkPoint(git: (args: string[]) => string, left: string, right: string): string {
   const base = git(["merge-base", left, right]).trim();
   if (left === "HEAD") return base;
+  const upstream = (): string => {
+    try { return git(["rev-parse", "--verify", `${left}@{upstream}`]).trim(); } catch {}
+    git(["rev-parse", "--verify", `refs/heads/${left}`]); // a tag or a commit has no branch on origin to follow
+    return `refs/remotes/origin/${left}`;
+  };
   try {
-    const later = git(["merge-base", `${left}@{upstream}`, right]).trim();
+    const later = git(["merge-base", upstream(), right]).trim();
     if (later === git(["rev-parse", `${right}^{commit}`]).trim()) return base;
     git(["merge-base", "--is-ancestor", base, later]);
     return later;

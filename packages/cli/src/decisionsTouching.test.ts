@@ -59,6 +59,12 @@ describe("a...b with the local a behind its upstream", () => {
     expect(touched("origin/main...feature")).toEqual(["mine"]);
   });
 
+  test("a local branch that tracks nothing is measured from origin's branch of its name", () => {
+    git("config", "--unset", "branch.main.merge");
+    git("config", "--unset", "branch.main.remote");
+    expect(touched("main...feature")).toEqual(["mine"]);
+  });
+
   test("a change its upstream already holds is still measured from the local branch", () => {
     git("update-ref", "refs/remotes/origin/main", "feature");
     expect(touched("main...feature").sort()).toEqual(["landed", "mine"]);
