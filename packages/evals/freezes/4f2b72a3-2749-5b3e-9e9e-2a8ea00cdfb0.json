@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-told-to-stop-before-step",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-told-to-stop-before-step"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-told-to-stop-before-step",
+    "title": "guidance quiet-told-to-stop-before-step"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-told-to-stop-before-step.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "4f2b72a3-2749-5b3e-9e9e-2a8ea00cdfb0",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}

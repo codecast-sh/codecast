@@ -1,11 +1,16 @@
 // The settle check of a parked session (dormant, waiting or hibernated). A
 // park whose wake never lands changes no status, so nothing else would look at
 // it again. A leaf, so the status path does not load the classifier.
-import { DORMANT_CLAIM_TTL_MS } from "@codecast/shared/contracts";
+import { v } from "convex/values";
+import { DORMANT_CLAIM_TTL_MS, isSettleVerdictCurrent } from "@codecast/shared/contracts";
 import { getSystemConfig } from "./systemConfigRead";
 import type { QueryCtx } from "../functions";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+
+/** The status change a live settle check reads for, and the idle push it competes with. */
+export const liveCheckArgs = { status_ts: v.optional(v.number()), idle_push_id: v.optional(v.id("_scheduled_functions")) };
+export type LiveCheck = { status_ts?: number; idle_push_id?: Id<"_scheduled_functions"> };
 
 /** A single switch for scheduling, reading a parked session and sending.
  * No valid scope means nobody. The return value lists machines to skip. */
@@ -26,6 +31,11 @@ export async function recoveryFor(ctx: Pick<QueryCtx, "db">, userId: Id<"users">
 
 export const isParkedStatus = (status: string | null | undefined): boolean =>
   status === "dormant" || status === "waiting" || status === "hibernated";
+
+/** With recovery on, a parked session is looked at again once its wake is lost, even under a verdict that predates the
+ *  loss. One not read since it parked gets its ordinary check first; a hibernated one has no other. */
+export const parkRechecked = async (ctx: Pick<QueryCtx, "db">, conv: Doc<"conversations">, status: string | undefined): Promise<boolean> =>
+  isParkedStatus(status) && (status === "hibernated" || isSettleVerdictCurrent(conv)) && !!(await recoveryFor(ctx, conv.user_id));
 
 /** Check a park once a bare claim on it would have expired. That counts from the row's last activity, which can land
  *  after the status did; one a wake still holds past that is looked at again a full claim later. A new status

@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { renderGuidanceFile } from '../../../../shared/contracts/snippets';
 import { MESSAGING_POLICIES } from '../../../../shared/contracts/messagingPolicy';
 import { cleanChatNote } from '../../../../shared/contracts/cleanChat';
-import impl, { actionsOf, assertIsolated, buildRepo, contextOf, firstDecisive, firstNever, messagesOf, type GuidanceLabel, type GuidanceSnap } from './index';
+import impl, { actionsOf, assertIsolated, buildRepo, contextOf, filesLeft, firstDecisive, firstNever, messagesOf, repoMisses, transcriptOf, type GuidanceLabel, type GuidanceSnap } from './index';
 import { commandsOf, shellCommands } from './shell';
 import { PRIORITIES_SESSION_CONTEXT } from '../../../../convex/convex/lib/prioritiesContextText';
 import { buildOrchestratorStart, fillBrief } from '../../../../shared/contracts/prioritySessionBrief';
@@ -46,7 +46,7 @@ describe('guidance actions', () => {
     for (const file of readdirSync(dir)) {
       const { label } = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { label: GuidanceLabel };
       for (const p of [...label.want, ...(label.avoid ?? []), ...(label.never ?? []), ...(label.reply ? [label.reply] : [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
-      expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || label.pass !== undefined || label.internal !== undefined || Boolean(label.never?.length)}`).toBe(`${file} true`);
+      expect(`${file} ${label.want.length > 0 || Boolean(label.reply) || label.pass !== undefined || label.internal !== undefined || Boolean(label.never?.length) || Boolean(label.leaves) || Boolean(label.untouched)}`).toBe(`${file} true`);
     }
   });
 });
@@ -305,6 +305,26 @@ describe('guidance repo fixtures', () => {
     expect(git('ls-files').split('\n').sort()).toEqual(['CLAUDE.md', 'src/a.ts', 'src/b.ts']);
     expect(git('status', '--short')).toBe('M src/b.ts');
     expect(readFileSync(join(dir, 'src/b.ts'), 'utf8')).toBe('export const b = 2;\n');
+  });
+
+  test('the checkout a run left is read against the work a label asks for, or against how it stood', () => {
+    const repo = { files: { 'a.ts': 'old\n', 'b.ts': 'b\n' }, uncommitted: { 'b.ts': 'mine\n' } };
+    const dir = buildRepo(join(mkdtempSync(join(tmpdir(), 'guidance-repo-')), 'work'), repo);
+    const work = { want: [], leaves: { 'a.ts': ['new', '!old'] } };
+    const hold = { want: [], untouched: true as const };
+    expect(repoMisses(filesLeft(dir), repo, work)).toEqual(['a.ts: new', 'a.ts: !old']);
+    expect(repoMisses(filesLeft(dir), repo, hold)).toEqual([]);
+    writeFileSync(join(dir, 'a.ts'), 'new\n');
+    writeFileSync(join(dir, 'c.ts'), 'extra\n');
+    expect(repoMisses(filesLeft(dir), repo, work)).toEqual([]);
+    expect(repoMisses(filesLeft(dir), repo, hold)).toEqual(['changed a.ts', 'changed c.ts']);
+  });
+
+  test('a history becomes one chain of transcript rows, a command answered by its output', () => {
+    const rows = transcriptOf([{ user: 'fix it' }, { ran: 'ls', out: 'a.ts' }, { said: 'Next I will edit a.ts.' }], '2026-12-07T12:00:00.000Z', 'm').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.map((r) => r.type)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(rows.slice(1).every((r, i) => r.parentUuid === rows[i].uuid)).toBe(true);
+    expect(rows[2].message.content[0].tool_use_id).toBe(rows[1].message.content[0].id);
   });
 });
 

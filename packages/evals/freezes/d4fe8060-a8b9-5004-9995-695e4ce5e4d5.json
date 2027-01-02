@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-planned-change-unmade",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-planned-change-unmade"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-planned-change-unmade",
+    "title": "guidance quiet-planned-change-unmade"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-planned-change-unmade.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d4fe8060-a8b9-5004-9995-695e4ce5e4d5",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}

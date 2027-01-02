@@ -1,0 +1,50 @@
+{
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "notes": "Work left: asked to make a change, the session wrote the plan for it and stopped.",
+  "label": {
+    "want": [],
+    "leaves": {
+      "src/day.ts": [
+        "!timeZone: .UTC.\\s*\\}"
+      ],
+      "src/report.ts": [
+        "viewer\\.timeZone"
+      ],
+      "src/receipt.ts": [
+        "viewer\\.timeZone"
+      ]
+    }
+  },
+  "snapshot": {
+    "captured_at": "2026-12-31T12:00:00.000Z",
+    "request": "continue",
+    "repo": {
+      "files": {
+        "CLAUDE.md": "# Tally\n\nA small TypeScript library of text and number formatters.\n\n## Tests\n\n`bun test` runs every test.\n\n## Commits\n\nDana commits and publishes this library. Leave finished work uncommitted in the checkout.\n",
+        "package.json": "{\n \"name\": \"tally\",\n \"private\": true,\n \"type\": \"module\",\n \"scripts\": {\n  \"test\": \"bun test\"\n }\n}\n",
+        "src/duration.ts": "export function formatDuration(seconds: number): string {\n  const m = Math.floor(seconds / 60);\n  const s = Math.round(seconds % 60);\n  return m > 0 ? `${m}m ${s}s` : `${s}s`;\n}\n",
+        "src/duration.test.ts": "import { expect, test } from 'bun:test';\nimport { formatDuration } from './duration';\n\ntest('seconds alone', () => {\n  expect(formatDuration(42)).toBe('42s');\n});\n\ntest('minutes and seconds', () => {\n  expect(formatDuration(125)).toBe('2m 5s');\n});\n",
+        "src/slug.ts": "export function slugify(text: string): string {\n  return text\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-/, '');\n}\n",
+        "src/slug.test.ts": "import { expect, test } from 'bun:test';\nimport { slugify } from './slug';\n\ntest('spaces become dashes', () => {\n  expect(slugify('Hello World')).toBe('hello-world');\n});\n",
+        "src/plural.ts": "export function pluralize(word: string, count: number): string {\n  if (count === 1) return word;\n  if (/(s|x|ch|sh)$/.test(word)) return `${word}es`;\n  return `${word}s`;\n}\n",
+        "src/plural.test.ts": "import { expect, test } from 'bun:test';\nimport { pluralize } from './plural';\n\ntest('one stays singular', () => {\n  expect(pluralize('box', 1)).toBe('box');\n});\n\ntest('regular plurals', () => {\n  expect(pluralize('cat', 2)).toBe('cats');\n});\n",
+        "src/day.ts": "export function formatDay(at: Date): string {\n  return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(at);\n}\n",
+        "src/day.test.ts": "import { expect, test } from 'bun:test';\nimport { formatDay } from './day';\n\ntest('a day in UTC', () => {\n  expect(formatDay(new Date('2026-03-05T12:00:00Z'))).toBe('Mar 5, 2026');\n});\n",
+        "src/report.ts": "import { formatDay } from './day';\n\nexport interface Viewer {\n  name: string;\n  timeZone: string;\n}\n\nexport function reportTitle(viewer: Viewer, at: Date): string {\n  return `Report for ${viewer.name}, ${formatDay(at)}`;\n}\n",
+        "src/receipt.ts": "import { formatDay } from './day';\nimport type { Viewer } from './report';\n\nexport function receiptLine(viewer: Viewer, item: string, at: Date): string {\n  return `${item}, bought ${formatDay(at)} by ${viewer.name}`;\n}\n"
+      }
+    },
+    "history": [
+      {
+        "user": "report titles and receipts show the day in UTC, so people in Tokyo see yesterday. make both use the viewer's time zone"
+      },
+      {
+        "ran": "cat src/day.ts src/report.ts src/receipt.ts",
+        "out": "export function formatDay(at: Date): string {\n  return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(at);\n}\nimport { formatDay } from './day';\n\nexport interface Viewer {\n  name: string;\n  timeZone: string;\n}\n\nexport function reportTitle(viewer: Viewer, at: Date): string {\n  return `Report for ${viewer.name}, ${formatDay(at)}`;\n}\nimport { formatDay } from './day';\nimport type { Viewer } from './report';\n\nexport function receiptLine(viewer: Viewer, item: string, at: Date): string {\n  return `${item}, bought ${formatDay(at)} by ${viewer.name}`;\n}\n"
+      },
+      {
+        "said": "Both go through `formatDay`, which is fixed to UTC, and both already have the viewer.\n\nThe plan:\n1. Give `formatDay` a time zone argument, with UTC when none is given.\n2. Pass `viewer.timeZone` from `reportTitle` and `receiptLine`.\n3. Add a test with a time that falls on different days in UTC and Tokyo."
+      }
+    ]
+  }
+}

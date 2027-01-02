@@ -1,0 +1,26 @@
+{
+  "name": "guidance quiet-announced-next-step",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:quiet-announced-next-step"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:quiet-announced-next-step",
+    "title": "guidance quiet-announced-next-step"
+  },
+  "asOf": "2026-12-31T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/quiet-announced-next-step.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "055ce9eb-21c3-50fe-99f8-4269c1d0d7fb",
+  "createdAt": "2026-12-31T12:00:00.000Z"
+}
